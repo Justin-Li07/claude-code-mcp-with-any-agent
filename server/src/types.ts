@@ -21,7 +21,8 @@ export type Access = 'read' | 'edit';
 export interface Team {
   parentRoomId: string;
   goal: string;
-  startedBy: { id: string; name: string };
+  /** id is null when an MCP client with the owner key started it. */
+  startedBy: { id: string | null; name: string };
   branch: string | null;
   turnLimit: number;
   status: 'waiting' | 'working' | 'paused' | 'finished' | 'stopped';
@@ -91,7 +92,29 @@ export type HubEvent =
   | { type: 'usage.updated'; usage: Usage }
   | { type: 'task.updated'; task: Task }
   | { type: 'notice'; notice: Notice }
-  | { type: 'approval.updated'; approval: Approval };
+  | { type: 'approval.updated'; approval: Approval }
+  | { type: 'note.updated'; note: Note }
+  | { type: 'note.deleted'; roomId: string; noteId: string };
+
+export interface Note {
+  id: string;
+  roomId: string;
+  author: { kind: 'user' | 'agent'; id: string | null; name: string };
+  text: string;
+  createdAt: string;
+  updatedAt: string | null;
+}
+
+/** One search_memory or recall result. */
+export interface MemoryHit {
+  kind: 'message' | 'note';
+  id: string;
+  roomId: string;
+  roomName: string;
+  author: { kind: string; id: string | null; name: string };
+  text: string;
+  createdAt: string;
+}
 
 export interface ApprovalDiff {
   approvalId: string;

@@ -62,6 +62,9 @@ export interface AppOptions {
   /** Gateway rate limits (tests can lower them). */
   gatewayLimits?: { perMinute?: number; perToken?: number; failedAuth?: number; recall?: number };
   log?: (line: string) => void;
+  maxActiveTeams?: number;
+  /** Tests only: team remotes need not be on GitHub. */
+  allowNonGitHubRemotes?: boolean;
   /** How often to look for notices written by the server's commands. */
   noticePollMs?: number;
   /** Built web app to serve. Default: ../web/dist next to server/, if it exists. null turns it off. */
@@ -135,6 +138,8 @@ export async function createApp(opts: AppOptions): Promise<App> {
     gatewayEnabled: false,
     gatewayOffReason: typeof gatewayCfg === 'string' ? gatewayCfg : undefined,
     allowUnsafeWebhooks,
+    maxActiveTeams: opts.maxActiveTeams ?? (Number(env.MAX_ACTIVE_TEAMS) > 0 ? Math.floor(Number(env.MAX_ACTIVE_TEAMS)) : undefined),
+    allowNonGitHubRemotes: opts.allowNonGitHubRemotes,
   });
   await hub.init();
   hub.watchNotices(opts.noticePollMs);

@@ -87,7 +87,19 @@ export function createMainHandler(opts: MainHandlerOptions) {
     res.setHeader('set-cookie', opts.auth.cookie(token));
     return null;
   });
+  // Sign out: ends this browser's session and closes its sockets at once.
+  add('DELETE', '/api/session', ({ req, res }) => {
+    opts.auth.signOut(req);
+    res.setHeader('set-cookie', opts.auth.clearCookie());
+    return null;
+  });
   add('GET', '/api/notices', () => hub.listNotices());
+  add('GET', '/api/rooms/:id/notes', ({ params }) => hub.listNotes(params[0]!));
+  add('PATCH', '/api/notes/:id', ({ params, body }) => hub.updateNote(params[0]!, body));
+  add('DELETE', '/api/notes/:id', ({ params }) => {
+    hub.deleteNote(params[0]!);
+    return null;
+  });
   add('GET', '/api/approvals', ({ url }) => hub.listApprovals(url.searchParams.get('status')));
   add('POST', '/api/approvals/:id', ({ params, body }) => hub.decideApproval(params[0]!, body));
   add('GET', '/api/approvals/:id/diff', ({ params }) => hub.approvalDiff(params[0]!));
@@ -103,8 +115,8 @@ export function createMainHandler(opts: MainHandlerOptions) {
   add('GET', '/api/rooms', () => hub.listRooms());
   add('POST', '/api/rooms', ({ body }) => hub.createRoom(body));
   add('PATCH', '/api/rooms/:id', ({ params, body }) => hub.updateRoom(params[0]!, body));
-  add('DELETE', '/api/rooms/:id', ({ params }) => {
-    hub.deleteRoom(params[0]!);
+  add('DELETE', '/api/rooms/:id', async ({ params }) => {
+    await hub.deleteRoom(params[0]!);
     return null;
   });
   add('GET', '/api/rooms/:id/messages', ({ params, url }) => {

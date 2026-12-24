@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import type { Access, Approval, ApprovalPush, ApprovalStatus, Author, Message, MessageStatus, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
+import type { Access, Approval, ApprovalPush, ApprovalStatus, Author, MemoryHit, Message, MessageStatus, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
 
 /** An agent as stored. Status is computed by the hub. */
 export interface AgentRecord {
@@ -58,7 +58,23 @@ interface RoomRow {
   recall: number;
   had_grokbot: number;
   team: string | null;
+  share_to_github: number;
   created_at: string;
+}
+
+/** What the hub keeps about a team besides the public Team fields. Never sent to clients. */
+export interface TeamInternal {
+  roomId: string;
+  leadId: string;
+  /** The agent that started it, or null for an MCP client with the owner key. */
+  starterAgentId: string | null;
+  /** SHA-256 of the finishKey given to an owner-key client. */
+  finishKeyHash: string | null;
+  worktreePath: string | null;
+  worktreeRoot: string | null;
+  baseCommit: string | null;
+  /** Name of the Git remote for share_branch and merge_bot_branch, such as origin. */
+  remoteName: string | null;
 }
 
 interface MessageRow {
@@ -101,7 +117,7 @@ function toRoom(r: RoomRow): Room {
     createdAt: r.created_at,
     access: r.access,
     recall: r.recall === 1,
-    shareToGitHub: false,
+    shareToGitHub: r.share_to_github === 1,
     team: r.team ? (JSON.parse(r.team) as Team) : null,
   };
 }
@@ -128,6 +144,21 @@ function toTask(r: TaskRow): Task {
     status: r.status,
     createdAt: r.created_at,
   };
+}
+
+interface NoteRow {
+  id: string;
+  room_id: string;
+  author_kind: 'user' | 'agent';
+  author_id: string | null;
+  author_name: string;
+  text: string;
+  created_at: string;
+  updated_at: string | null;
+}
+
+function toNote(r: NoteRow): Note {
+  return { id: r.id, roomId: r.room_id, author: { kind: r.author_kind, id: r.author_id, name: r.author_name }, text: r.text, createdAt: r.created_at, updatedAt: r.updated_at };
 }
 
 interface ApprovalRow {
@@ -237,6 +268,22 @@ export class Store {
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS teams (
+        room_id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS notes (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        author_kind TEXT NOT NULL,
+        author_id TEXT,
+        author_name TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS notes_room ON notes(room_id, seq);
       CREATE TABLE IF NOT EXISTS approvals (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         id TEXT NOT NULL UNIQUE,
@@ -267,6 +314,70 @@ export class Store {
     const cols = (this.db.prepare('PRAGMA table_info(rooms)').all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes('recall')) this.db.exec('ALTER TABLE rooms ADD COLUMN recall INTEGER NOT NULL DEFAULT 1');
     if (!cols.includes('had_grokbot')) this.db.exec('ALTER TABLE rooms ADD COLUMN had_grokbot INTEGER NOT NULL DEFAULT 0');
+    if (!cols.includes('share_to_github')) this.db.exec('ALTER TABLE rooms ADD COLUMN share_to_github INTEGER NOT NULL DEFAULT 0');
+    if (!cols.includes('teams_since_owner')) this.db.exec('ALTER TABLE rooms ADD COLUMN teams_since_owner INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // Notes ----------------------------------------------------------------------------------------
+
+  insertNote(n: Note): void {
+    this.db
+      .prepare('INSERT INTO notes (id, room_id, author_kind, author_id, author_name, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(n.id, n.roomId, n.author.kind, n.author.id, n.author.name, n.text, n.createdAt, n.updatedAt);
+  }
+
+  getNote(id: string): Note | null {
+    const r = this.db.prepare('SELECT * FROM notes WHERE id = ?').get(id) as NoteRow | undefined;
+    return r ? toNote(r) : null;
+  }
+
+  /** Oldest first. */
+  listNotes(roomId: string): Note[] {
+    return (this.db.prepare('SELECT * FROM notes WHERE room_id = ? ORDER BY seq').all(roomId) as NoteRow[]).map(toNote);
+  }
+
+  countNotes(roomId: string): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM notes WHERE room_id = ?').get(roomId) as { n: number }).n;
+  }
+
+  updateNoteText(id: string, text: string, updatedAt: string): void {
+    this.db.prepare('UPDATE notes SET text = ?, updated_at = ? WHERE id = ?').run(text, updatedAt, id);
+  }
+
+  deleteNote(id: string): void {
+    this.db.prepare('DELETE FROM notes WHERE id = ?').run(id);
+  }
+
+  /**
+   * Messages and notes in the given rooms whose text contains every word of the query (ignoring
+   * case), newest first.
+   */
+  searchMemory(roomIds: string[], words: string[], limit: number): MemoryHit[] {
+    if (!roomIds.length || !words.length) return [];
+    const rooms = roomIds.map(() => '?').join(', ');
+    const like = words.map(() => "text LIKE ? ESCAPE '\\'").join(' AND ');
+    const patterns = words.map((w) => '%' + w.replace(/[\\%_]/g, (c) => '\\' + c) + '%');
+    const sql = `
+      SELECT 'message' AS kind, m.id AS id, m.room_id AS room_id, r.name AS room_name, m.author_kind AS author_kind, m.author_id AS author_id, m.author_name AS author_name, m.text AS text, m.created_at AS created_at
+        FROM messages m JOIN rooms r ON r.id = m.room_id
+        WHERE m.room_id IN (${rooms}) AND m.status IN ('complete', 'stopped') AND ${like.replace(/text/g, 'm.text')}
+      UNION ALL
+      SELECT 'note' AS kind, n.id AS id, n.room_id AS room_id, r.name AS room_name, n.author_kind AS author_kind, n.author_id AS author_id, n.author_name AS author_name, n.text AS text, n.created_at AS created_at
+        FROM notes n JOIN rooms r ON r.id = n.room_id
+        WHERE n.room_id IN (${rooms}) AND ${like.replace(/text/g, 'n.text')}
+      ORDER BY created_at DESC LIMIT ?`;
+    const rows = this.db.prepare(sql).all(...roomIds, ...patterns, ...roomIds, ...patterns, limit) as {
+      kind: 'message' | 'note'; id: string; room_id: string; room_name: string; author_kind: string; author_id: string | null; author_name: string; text: string; created_at: string;
+    }[];
+    return rows.map((r) => ({
+      kind: r.kind,
+      id: r.id,
+      roomId: r.room_id,
+      roomName: r.room_name,
+      author: { kind: r.author_kind, id: r.author_id, name: r.author_name },
+      text: r.text,
+      createdAt: r.created_at,
+    }));
   }
 
   // Approvals ----------------------------------------------------------------------------------
@@ -343,6 +454,10 @@ export class Store {
 
   hasSession(hash: string, now: number): boolean {
     return !!this.db.prepare('SELECT 1 FROM sessions WHERE hash = ? AND expires_at > ?').get(hash, now);
+  }
+
+  deleteSession(hash: string): void {
+    this.db.prepare('DELETE FROM sessions WHERE hash = ?').run(hash);
   }
 
   deleteExpiredSessions(now: number): void {
@@ -432,7 +547,7 @@ export class Store {
   insertRoom(room: Room): void {
     this.db
       .prepare(
-        'INSERT INTO rooms (id, name, project_path, agent_ids, paused, access, recall, team, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO rooms (id, name, project_path, agent_ids, paused, access, recall, team, share_to_github, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .run(
         room.id,
@@ -443,14 +558,37 @@ export class Store {
         room.access,
         room.recall ? 1 : 0,
         room.team ? JSON.stringify(room.team) : null,
+        room.shareToGitHub ? 1 : 0,
         room.createdAt,
       );
   }
 
+  getTeamInternal(roomId: string): TeamInternal | null {
+    const r = this.db.prepare('SELECT data FROM teams WHERE room_id = ?').get(roomId) as { data: string } | undefined;
+    return r ? (JSON.parse(r.data) as TeamInternal) : null;
+  }
+
+  setTeamInternal(t: TeamInternal): void {
+    this.db.prepare('INSERT INTO teams (room_id, data) VALUES (?, ?) ON CONFLICT(room_id) DO UPDATE SET data = excluded.data').run(t.roomId, JSON.stringify(t));
+  }
+
+  deleteTeamInternal(roomId: string): void {
+    this.db.prepare('DELETE FROM teams WHERE room_id = ?').run(roomId);
+  }
+
+  getTeamsSinceOwner(id: string): number {
+    return (this.db.prepare('SELECT teams_since_owner AS n FROM rooms WHERE id = ?').get(id) as { n: number } | undefined)?.n ?? 0;
+  }
+
+  setTeamsSinceOwner(id: string, n: number): void {
+    this.db.prepare('UPDATE rooms SET teams_since_owner = ? WHERE id = ?').run(n, id);
+  }
+
   updateRoom(
     id: string,
-    fields: { name?: string; agentIds?: string[]; paused?: boolean; access?: Access; recall?: boolean; team?: Team | null },
+    fields: { name?: string; agentIds?: string[]; paused?: boolean; access?: Access; recall?: boolean; team?: Team | null; shareToGitHub?: boolean },
   ): void {
+    if (fields.shareToGitHub !== undefined) this.db.prepare('UPDATE rooms SET share_to_github = ? WHERE id = ?').run(fields.shareToGitHub ? 1 : 0, id);
     if (fields.recall !== undefined) this.db.prepare('UPDATE rooms SET recall = ? WHERE id = ?').run(fields.recall ? 1 : 0, id);
     if (fields.access !== undefined) this.db.prepare('UPDATE rooms SET access = ? WHERE id = ?').run(fields.access, id);
     if (fields.team !== undefined)

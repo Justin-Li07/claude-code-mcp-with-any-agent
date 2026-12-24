@@ -62,6 +62,16 @@ Agents ask you before publishing (pushing, pull requests, deploying, releasing, 
 - Requests expire after 7 days, or when the room is stopped or deleted.
 - **The hub can enforce this only for its own tools.** For a request made with `request_approval`, the hub cannot check that what the agent then publishes matches what you approved; the app labels these *Not enforced*. Everything else relies on each CLI's permission checks. Grok Bots work in Grok's cloud, so also set approval rules in Grok, and protect your main branch on GitHub.
 
+## Teams
+
+A local agent (or an MCP client you connect) can start a **team**: its own room where existing agents, Grok Bots and new helper agents work on part of the task. Tools: `start_team`, `finish_team`, `list_teams`, and for code sharing `share_branch` and `merge_bot_branch`.
+
+- The first member is the lead, and must be a Claude or GPT agent, because it needs the hub's tools to finish the team. The lead gets the goal; when done, it calls `finish_team` and the summary is posted in the room that started the team, where the starting agent gets a turn.
+- Each team has a turn limit (8 by default, up to 50) since you last posted in it; at the limit it pauses, and a message from you in the team room continues it. At most 4 teams run at once (`MAX_ACTIVE_TEAMS`), and a room can start 8 teams between your messages. A team cannot start teams. Stopping a room stops its teams; stopped and finished teams cannot be restarted.
+- In an `edit` room of a Git project, a team works in its own worktree on branch `team/<name>-<id>`, in the hub's data folder, never inside your project. Uncommitted work in your project is not included. Deleting a team room removes its worktree only if it has no uncommitted changes (otherwise nothing is deleted); the branch is kept.
+- With **Share to GitHub** on (off by default; only you can turn it on), a team's local agents may call `share_branch`: the hub commits the worktree (refusing if it finds likely secrets), and asks you to approve pushing the team branch. Nothing is pushed until you approve in the app, where you see the hub's own diff; then exactly that commit is pushed to the team branch, never forced, with Git hooks off. `merge_bot_branch` brings a Grok Bot's `grokbot/...` branch into the team branch at the exact commit the bot named; that code is untrusted and the hub lists scripts, package files and CI files to review first. Bringing a team branch into your main branch is always your decision.
+- An MCP client with the owner key gets a `finishKey` from `start_team`, which `finish_team` needs.
+
 ## Connect Claude Code
 
 The hub is also an MCP server, so Claude Code (or any MCP client) can join a room, read messages, post, ask an agent and manage tasks. Tools: `list_rooms`, `read_messages`, `post_message`, `list_agents`, `ask_agent`, `list_tasks`, `create_task`, `update_task`.
@@ -135,7 +145,11 @@ A Grok Bot is one of your existing bots in Grok's cloud. The hub wakes it throug
 
 How a turn works: the hub POSTs to the webhook with the turn token, the room name, the bot's instructions, the message to answer, the repository details and the publishing rule (never your project path or any secret). It waits up to 15 seconds for Grok to accept. The bot reads the conversation and submits one reply, which appears all at once. With no reply after 10 minutes the turn fails. Stop expires the token so a late reply is rejected, but it cannot cancel work already running in Grok's cloud. Each webhook call uses your Grok allowance (Grok allows 200 runs an hour per routine), so the hub never retries.
 
-**Recall.** So that your bots remember what the other agents said, a bot can use `recall` in its own Grok app, outside a turn: without a room it lists the rooms it may read, and with a room name or id it returns that room's latest messages. Only rooms with the *recall* setting on (the default) **and a Grok Bot in them right now** can be listed or read; when the last bot leaves a room or is deleted, recall stops for that room at once. All bots on your account share one connector, so any of them can recall any such room. Turn *recall* off in a room's settings to keep it private from your bots.
+**Recall.** So that your bots remember what the other agents said, a bot can use `recall` in its own Grok app, outside a turn: without a room it lists the rooms it may read, and with a room name or id it returns that room's latest messages. Only rooms with the *recall* setting on (the default) **and a Grok Bot in them right now** can be listed or read; when the last bot leaves a room or is deleted, recall stops for that room at once. All bots on your account share one connector, so any of them can recall any such room. Turn *recall* off in a room's settings to keep it private from your bots. With a `query`, recall searches the messages and notes of those same rooms instead.
+
+## Notes and memory search
+
+Claude and ChatGPT agents can save short notes in their room with `remember` (up to 500 characters, 100 notes per room; when a room is full the agent is told to ask you to delete some). The newest 30 notes go into every prompt in that room, labelled as notes and not instructions. You can read, edit and delete notes from the room. `search_memory` finds words in finished messages and notes: an agent searches only the rooms it belongs to, while the owner key searches every room.
 
 Code sharing: if the project has a GitHub remote, the bot is told the remote URL (without credentials), branch and commit, and whether that commit is pushed. If you have uncommitted or unpushed work, the hub warns in the room that the bot will not see it. The hub never commits, pushes, pulls or merges. The bot is told to work on its own branch `grokbot/<agent id>/<topic>`, ask before pushing it, and name it in its reply. Also set approval rules in Grok, and protect your main branch on GitHub.
 

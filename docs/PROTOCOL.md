@@ -56,7 +56,7 @@ interface Room {
   team: Team | null; // null for an ordinary room
 }
 interface Team {
-  parentRoomId: string; goal: string; startedBy: { id: string; name: string };
+  parentRoomId: string; goal: string; startedBy: { id: string | null; name: string }; // id null: an MCP client with the owner key
   branch: string | null; turnLimit: number;
   status: 'waiting' | 'working' | 'paused' | 'finished' | 'stopped'; summary: string | null;
 }
@@ -266,9 +266,10 @@ A team lets Claude, or any other local agent, start helpers that work with Grok 
 ### Starting and finishing
 
 - MCP tools: `start_team { roomId, name, goal, members, turnLimit? }` returns the team's `Room`; `finish_team { roomId, summary }` ends it; `list_teams { roomId }` lists a room's teams.
-- Each member is an existing agent, `{ agentId }`, or a new helper, `{ name, provider, model?, instructions }`. A helper cannot be a `grokbot`. The first member is the lead and must be a local agent. The hub starts the team by giving the lead the goal. A team has 1 to 10 members.
+- Each member is an existing agent, `{ agentId }`, or a new helper, `{ name, provider, model?, instructions }`. A helper cannot be a `grokbot`. The first member is the lead and must be a local agent that gets the hub's tools during its turns (Claude or GPT), so that it can call `finish_team`. The hub starts the team by giving the lead the goal. A team has 1 to 10 members.
 - Helpers appear in `GET /api/agents` with `teamRoomId` set, and work only in their team's room. They are deleted with that room, not when the team finishes.
 - When a team finishes, its summary is posted in the parent room with the lead as author, and the agent that started it gets a turn there. If a team pauses or stops without finishing, the parent room gets a system message saying so, and no agent gets a turn. Mentions in system messages and summaries never start turns.
+- System messages never contain text written by an agent, a helper, a team or a Grok Bot, such as approval titles, team names and goals, commit messages, file or branch names, or unknown mentions in a reply. They name only what the hub made or checked (agent names, ids, counts) and point to where the details are, such as the Approvals list. A team's goal is posted in the team room as a message from whoever started it.
 
 ### Who is calling
 
@@ -406,7 +407,7 @@ interface Notice {
 - Notes: `GET /api/rooms/:id/notes` returns `Note[]`, oldest first. `PATCH /api/notes/:id` takes `{ text }` and returns the `Note`. `DELETE /api/notes/:id` returns 204. Text that is empty or over 500 characters returns 400 `invalid_text`. When a room has 100 notes, `remember` returns the error `notes_full`; none is removed silently.
 - Note events, on the room's socket: `{ type: 'note.updated'; note: Note }` when created or changed, and `{ type: 'note.deleted'; roomId: string; noteId: string }`.
 - `GET /api/approvals/:id/diff` returns `ApprovalDiff`, or 404 `no_diff` if the approval has no push. `GET /api/approvals` without `status` returns all, newest first.
-- The sign-in link is `http://127.0.0.1:<port>/#signin=<code>`. `POST /api/session` returns 204 and sets the cookie. An unknown, used or expired code returns 401 `invalid_code`, with no difference between them. A code expires after 5 minutes. A `/ws` upgrade without a session is refused.
+- The sign-in link is `http://127.0.0.1:<port>/#signin=<code>`. `POST /api/session` returns 204 and sets the cookie. An unknown, used or expired code returns 401 `invalid_code`, with no difference between them. A code expires after 5 minutes. A `/ws` upgrade without a session is refused. `DELETE /api/session` signs this browser out: it ends the session, clears the cookie and returns 204, even without a session. When a session ends, by sign-out or expiry, its sockets close with code 4401; do not reconnect until signed in again.
 - `GET /api/notices` returns the last 50, newest first. The app-wide socket sends `{ type: 'notice'; notice: Notice }`.
 - Teams have no REST of their own. The owner changes a team room's `access` and `shareToGitHub` with `PATCH /api/rooms/:id`, stops it with `POST /api/rooms/:id/stop`, and continues a paused team by posting there.
 

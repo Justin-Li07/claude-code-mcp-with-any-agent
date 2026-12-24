@@ -11,7 +11,15 @@ import { CODE_TTL_MS, createSignInCode, OWNER_KEY_ACCOUNT, SESSION_COOKIE } from
 import { newId, nowIso } from '../src/db.js';
 import { MemorySecretStore } from '../src/secrets.js';
 import type { Notice } from '../src/types.js';
+import { CLOSE_SIGNED_OUT } from '../src/ws.js';
 import { openSocket, startTestApp, type TestApp } from './helpers.js';
+
+/** Signs in a second browser and returns its cookie. */
+async function createSession(t: TestApp): Promise<string> {
+  const code = t.app.auth.newSignInCode();
+  const r = await fetch(t.base + '/api/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
+  return r.headers.get('set-cookie')!.split(';')[0]!;
+}
 
 const SERVER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let t: TestApp | undefined;
@@ -51,6 +59,28 @@ describe('owner session', () => {
     expect(await socketStatus({})).toBe(401);
     expect(await socketStatus({ cookie: `${SESSION_COOKIE}=nope` })).toBe(401);
     expect(await socketStatus({ cookie: t.cookie })).toBe(101);
+  });
+
+  it('signing out ends the session and closes its sockets at once; other sessions keep theirs', async () => {
+    t = await startTestApp();
+    const room = (await t.api<{ id: string }>('POST', '/api/rooms', { name: 'R', agentIds: ['mock-a'] })).body;
+    const other = await createSession(t);
+    const appSock = await openSocket(t);
+    const roomSock = await openSocket(t, room.id);
+    const otherSock = await openSocket({ ...t, cookie: other });
+    const out = await fetch(t.base + '/api/session', { method: 'DELETE', headers: { cookie: t.cookie } });
+    expect(out.status).toBe(204);
+    expect(out.headers.get('set-cookie')).toMatch(new RegExp(`^${SESSION_COOKIE}=; .*Max-Age=0`));
+    expect(await appSock.closeCode).toBe(CLOSE_SIGNED_OUT);
+    expect(await roomSock.closeCode).toBe(CLOSE_SIGNED_OUT);
+    expect((await t.api('GET', '/api/agents')).status).toBe(401);
+    expect(await socketStatus({ cookie: t.cookie })).toBe(401);
+    // Another browser's session is untouched.
+    expect(otherSock.ws.readyState).toBe(WebSocket.OPEN);
+    expect((await t.api('GET', '/api/agents', undefined, { cookie: other })).status).toBe(200);
+    // Signing out without a session is harmless.
+    expect((await t.api('DELETE', '/api/session', undefined, { cookie: '' })).status).toBe(204);
+    otherSock.close();
   });
 
   it('accepts each code once, within 5 minutes, and sets an HttpOnly SameSite=Strict cookie', async () => {

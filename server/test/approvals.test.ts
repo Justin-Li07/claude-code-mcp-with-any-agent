@@ -55,7 +55,9 @@ describe('approvals', () => {
     expect(again.text).toMatch(/^approval_pending/);
     // Another agent in the same room may ask.
     expect((await ask(t.app.hub.issueTurnToken('mock-b', room.id), room.id)).agentId).toBe('mock-b');
-    expect((await messages(t, room.id)).some((m) => m.author.kind === 'system' && /asked the owner to approve: Push branch/.test(m.text))).toBe(true);
+    expect((await messages(t, room.id)).some((m) => m.author.kind === 'system' && /Mock A asked the owner for an approval\. The request is in the Approvals list\.$/.test(m.text))).toBe(true);
+    // The agent's title never appears in a system message.
+    expect((await messages(t, room.id)).some((m) => m.author.kind === 'system' && m.text.includes('Push branch'))).toBe(false);
   });
 
   it('the owner key cannot ask or decide, and a token stops working when the turn ends', async () => {
@@ -117,7 +119,7 @@ describe('approvals', () => {
     // Rejection works the same way.
     const b = await ask(t.app.hub.issueTurnToken('mock-a', room.id), room.id, 'Deploy');
     expect((await t.api<Approval>('POST', `/api/approvals/${b.id}`, { decision: 'reject', note: 'Not today' })).body.status).toBe('rejected');
-    await until(async () => (await messages(t!, room.id)).some((m) => m.author.kind === 'system' && /owner rejected the request "Deploy".*Not today/.test(m.text)));
+    await until(async () => (await messages(t!, room.id)).some((m) => m.author.kind === 'system' && new RegExp(`owner rejected request ${b.id} from Mock A.*Not today`).test(m.text)));
     appSock.close();
     roomSock.close();
   });

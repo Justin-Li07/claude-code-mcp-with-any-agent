@@ -1,0 +1,255 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AppOptions } from '../src/app.js';
+import type { Agent, Approval, ApprovalDiff, Message, Room } from '../src/types.js';
+import { createRoom, idle, messages, startTestApp, until, type TestApp } from './helpers.js';
+
+vi.setConfig({ testTimeout: 90_000 });
+
+let t: TestApp | undefined;
+const clients: Client[] = [];
+const dirs: string[] = [];
+afterEach(async () => {
+  for (const c of clients.splice(0)) await c.close().catch(() => {});
+  await t?.close();
+  t = undefined;
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+});
+
+async function start(opts: Partial<AppOptions> = {}): Promise<TestApp> {
+  t = await startTestApp(opts);
+  return t;
+}
+
+async function connect(token: string): Promise<Client> {
+  const c = new Client({ name: 'tester', version: '1.0.0' });
+  await c.connect(new StreamableHTTPClientTransport(new URL(`${t!.base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
+  clients.push(c);
+  return c;
+}
+
+async function call(c: Client, name: string, args: Record<string, unknown> = {}) {
+  const r = (await c.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
+  const text = r.content.map((p) => p.text).join('');
+  return { isError: !!r.isError, text, json: r.isError ? null : JSON.parse(text) };
+}
+
+const room = async (id: string) => (await t!.api<Room[]>('GET', '/api/rooms')).body.find((r) => r.id === id)!;
+
+describe('teams', () => {
+  it('an owner-key client starts a team with a helper, and finishes it with its finishKey', async () => {
+    await start();
+    const parent = await createRoom(t!, { name: 'Parent' });
+    const owner = await connect(t!.ownerKey);
+    const r = await call(owner, 'start_team', {
+      roomId: parent.id,
+      name: 'Research',
+      goal: '[mock:say on it]',
+      members: [{ agentId: 'mock-a' }, { name: 'Helper', provider: 'mock', instructions: 'Check facts' }],
+    });
+    expect(r.isError, r.text).toBe(false);
+    const team = r.json as Room & { finishKey: string };
+    expect(team.finishKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(team.team).toMatchObject({ parentRoomId: parent.id, goal: '[mock:say on it]', startedBy: { id: null, name: 'tester (MCP)' }, branch: null, turnLimit: 8, summary: null });
+    const helper = (await t!.api<Agent[]>('GET', '/api/agents')).body.find((a) => a.name === 'Helper')!;
+    expect(helper.teamRoomId).toBe(team.id);
+    expect(team.agentIds).toEqual(['mock-a', helper.id]);
+    // The lead gets the goal.
+    await until(async () => (await messages(t!, team.id)).some((m) => m.author.id === 'mock-a' && m.text === 'on it'));
+    expect((await room(team.id)).team!.status).toBe('working');
+    expect((await messages(t!, parent.id)).some((m) => m.author.kind === 'system' && m.text.startsWith(`tester (MCP) started a team (${team.id}) with Mock A, `))).toBe(true);
+    // The goal is posted as the starter's words, not as a system message.
+    expect((await messages(t!, team.id))[0]!.author).toEqual({ kind: 'agent', id: null, name: 'tester (MCP)' });
+    expect((await call(owner, 'list_teams', { roomId: parent.id })).json.map((x: Room) => x.id)).toEqual([team.id]);
+    // A helper works only in its own team's room.
+    expect((await t!.api('PATCH', `/api/rooms/${parent.id}`, { agentIds: ['mock-a', helper.id] })).status).toBe(400);
+
+    expect((await call(owner, 'finish_team', { roomId: team.id, summary: 'x', finishKey: 'wrong' })).text).toMatch(/^invalid_finish_key/);
+    const done = await call(owner, 'finish_team', { roomId: team.id, summary: 'Found three sources. @mock-b see the list.', finishKey: team.finishKey });
+    expect(done.json.team).toMatchObject({ status: 'finished', summary: 'Found three sources. @mock-b see the list.' });
+    await idle(t!, parent.id);
+    const pm = await messages(t!, parent.id);
+    const summary = pm.find((m) => m.text.startsWith('Team "Research" finished.'))!;
+    expect(summary.author).toEqual({ kind: 'agent', id: 'mock-a', name: 'Mock A' });
+    // Mentions in a summary start no turns, and no agent started it, so nobody replies.
+    expect(pm.slice(pm.indexOf(summary) + 1).filter((m) => m.author.kind === 'agent')).toEqual([]);
+    expect((await call(owner, 'finish_team', { roomId: team.id, summary: 'again', finishKey: team.finishKey })).text).toMatch(/^team_ended/);
+    // An owner message in a finished team starts nothing.
+    await t!.api('POST', `/api/rooms/${team.id}/messages`, { text: '@mock-a more?' });
+    await idle(t!, team.id);
+    expect((await messages(t!, team.id)).at(-1)!.text).toMatch(/cannot be restarted/);
+
+    // Deleting the team room deletes its helpers.
+    expect((await t!.api('DELETE', `/api/rooms/${team.id}`)).status).toBe(204);
+    expect((await t!.api<Agent[]>('GET', '/api/agents')).body.some((a) => a.id === helper.id)).toBe(false);
+  });
+
+  it('an agent starts a team from its own room; the lead finishes it and the starter gets a turn', async () => {
+    await start();
+    const parent = await createRoom(t!, { name: 'Parent' });
+    const a = await connect(t!.app.hub.issueTurnToken('mock-a', parent.id));
+    expect((await call(a, 'start_team', { name: 'Bad', goal: 'g', members: [{ agentId: 'mock-b' }], turnLimit: 51 })).text).toMatch(/^invalid_request/);
+    expect((await call(a, 'start_team', { name: 'Bad', goal: 'g', members: [] })).text).toMatch(/^invalid_request/);
+    expect((await call(a, 'start_team', { name: 'Bad', goal: 'g', members: Array.from({ length: 11 }, () => ({ agentId: 'mock-b' })) })).text).toMatch(/^invalid_request/);
+    expect((await call(a, 'start_team', { name: 'Bad', goal: 'g', members: [{ name: 'B', provider: 'grokbot', instructions: 'x' }] })).isError).toBe(true);
+    const r = await call(a, 'start_team', { name: 'Build', goal: 'make it', members: [{ agentId: 'mock-b' }] });
+    expect(r.isError, r.text).toBe(false);
+    const team = r.json as Room & { finishKey?: string };
+    expect(team.finishKey).toBeUndefined();
+    expect(team.team!.startedBy).toEqual({ id: 'mock-a', name: 'Mock A' });
+    await idle(t!, team.id);
+
+    // A team cannot start teams, and only the lead can finish.
+    const inTeam = await connect(t!.app.hub.issueTurnToken('mock-b', team.id));
+    expect((await call(inTeam, 'start_team', { name: 'Sub', goal: 'g', members: [{ agentId: 'mock-b' }] })).text).toMatch(/^teams_cannot_start_teams/);
+    expect((await call(a, 'finish_team', { roomId: team.id, summary: 's' })).text).toMatch(/^not_the_lead/);
+    // The starter may read its team.
+    expect((await call(a, 'read_messages', { roomId: team.id })).isError).toBe(false);
+
+    expect((await call(inTeam, 'finish_team', { summary: 'Built the page in index.html.' })).isError).toBe(false);
+    await until(async () => (await messages(t!, parent.id)).some((m) => m.author.id === 'mock-a' && /echo: Team "Build" finished/.test(m.text)));
+  });
+
+  it('pauses at its own turn limit and continues when the owner posts in the team room', async () => {
+    await start();
+    const parent = await createRoom(t!, { name: 'Parent' });
+    const owner = await connect(t!.ownerKey);
+    const team = (await call(owner, 'start_team', { roomId: parent.id, name: 'Loop', goal: '@mock-b [mock:loop]', members: [{ agentId: 'mock-a' }, { agentId: 'mock-b' }], turnLimit: 3 })).json as Room;
+    await until(async () => (await room(team.id)).team!.status === 'paused');
+    await idle(t!, team.id);
+    expect((await messages(t!, team.id)).filter((m) => m.author.kind === 'agent' && m.author.id)).toHaveLength(3);
+    expect((await messages(t!, parent.id)).some((m) => m.text.startsWith(`Team ${team.id} paused`))).toBe(true);
+    await t!.api('POST', `/api/rooms/${team.id}/messages`, { text: '@mock-a [mock:say resumed]' });
+    await until(async () => (await messages(t!, team.id)).some((m) => m.text === 'resumed'));
+    expect((await room(team.id)).team!.status).toBe('working');
+  });
+
+  it('runs at most MAX_ACTIVE_TEAMS at once, limits starts between owner messages, and stops with its parent', async () => {
+    await start({ maxActiveTeams: 1 });
+    const parent = await createRoom(t!, { name: 'Parent' });
+    const owner = await connect(t!.ownerKey);
+    const mk = async (name: string) => call(owner, 'start_team', { roomId: parent.id, name, goal: '[mock:say hi]', members: [{ agentId: 'mock-a' }] });
+    const one = (await mk('One')).json as Room & { finishKey: string };
+    const two = (await mk('Two')).json as Room;
+    expect((await room(one.id)).team!.status).toBe('working');
+    expect((await room(two.id)).team!.status).toBe('waiting');
+    await call(owner, 'finish_team', { roomId: one.id, summary: 'done', finishKey: one.finishKey });
+    await until(async () => (await messages(t!, two.id)).some((m) => m.text === 'hi'));
+    expect((await room(two.id)).team!.status).toBe('working');
+
+    for (let i = 3; i <= 8; i++) expect((await mk(`T${i}`)).isError).toBe(false);
+    expect((await mk('Nine')).text).toMatch(/^too_many_teams/);
+    await t!.api('POST', `/api/rooms/${parent.id}/messages`, { text: 'carry on' });
+    await idle(t!, parent.id);
+    expect((await mk('Nine')).isError).toBe(false);
+
+    expect((await t!.api('POST', `/api/rooms/${parent.id}/stop`)).status).toBe(204);
+    const teams: Room[] = (await call(owner, 'list_teams', { roomId: parent.id })).json;
+    expect(teams.filter((x) => x.team!.status !== 'finished').every((x) => x.team!.status === 'stopped')).toBe(true);
+    expect((await messages(t!, parent.id)).some((m) => m.text === `Team ${two.id} was stopped before it finished.`)).toBe(true);
+  });
+});
+
+describe('team worktrees and GitHub sharing', () => {
+  function git(cwd: string, ...args: string[]): string {
+    return execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+
+  function repoWithRemote(): { project: string; bare: string } {
+    const base = mkdtempSync(path.join(tmpdir(), 'hub-team-'));
+    dirs.push(base);
+    const bare = path.join(base, 'remote.git');
+    const project = path.join(base, 'project');
+    git(base, 'init', '-q', '--bare', '-b', 'main', bare);
+    git(base, 'init', '-q', '-b', 'main', project);
+    git(project, 'config', 'user.name', 'Owner');
+    git(project, 'config', 'user.email', 'owner@example.com');
+    writeFileSync(path.join(project, 'README.md'), '# Project\n');
+    git(project, 'add', '.');
+    git(project, 'commit', '-q', '-m', 'init');
+    git(project, 'remote', 'add', 'origin', bare);
+    git(project, 'push', '-q', 'origin', 'main');
+    return { project, bare };
+  }
+
+  it('works in its own worktree, shares the branch only after approval, merges a bot branch, and protects uncommitted work', async () => {
+    const { project, bare } = repoWithRemote();
+    await start({ allowNonGitHubRemotes: true });
+    const parent = await createRoom(t!, { name: 'Parent', projectPath: project, access: 'edit', shareToGitHub: true });
+    expect(parent.shareToGitHub).toBe(true);
+    const owner = await connect(t!.ownerKey);
+    const team = (await call(owner, 'start_team', { roomId: parent.id, name: 'Web Page', goal: '[mock:say ok]', members: [{ agentId: 'mock-a' }] })).json as Room;
+    expect(team.team!.branch).toMatch(/^team\/web-page-[a-z0-9]+$/);
+    expect(team).toMatchObject({ access: 'edit', shareToGitHub: true, projectPath: project });
+    await idle(t!, team.id);
+    const wt = t!.app.hub.roomFolder(await room(team.id));
+    expect(path.resolve(wt).startsWith(path.resolve(t!.dataDir))).toBe(true);
+    expect(git(wt, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe(team.team!.branch);
+
+    // The lead "builds" a page, then shares the branch.
+    writeFileSync(path.join(wt, 'index.html'), '<h1>Hi</h1>\n');
+    const lead = await connect(t!.app.hub.issueTurnToken('mock-a', team.id));
+    const shared = await call(lead, 'share_branch', { message: 'Add the page' });
+    expect(shared.isError, shared.text).toBe(false);
+    const approval = shared.json as Approval;
+    expect(approval.push).toMatchObject({ branch: team.team!.branch, files: ['index.html'] });
+    expect(approval.push!.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(git(project, 'ls-remote', 'origin', team.team!.branch!).trim()).toBe('');
+    const diff = (await t!.api<ApprovalDiff>('GET', `/api/approvals/${approval.id}/diff`)).body;
+    expect(diff).toMatchObject({ approvalId: approval.id, branch: team.team!.branch, commit: approval.push!.commit, truncated: false });
+    expect(diff.files).toEqual([{ path: 'index.html', oldPath: null, status: 'added', additions: 1, deletions: 0, binary: false }]);
+    expect(diff.patch).toContain('<h1>Hi</h1>');
+
+    expect((await t!.api<Approval>('POST', `/api/approvals/${approval.id}`, { decision: 'approve' })).body.status).toBe('approved');
+    expect(git(project, 'ls-remote', 'origin', team.team!.branch!).trim().split(/\s+/)[0]).toBe(approval.push!.commit);
+    await idle(t!, team.id);
+
+    // A Grok Bot pushed its own branch; the lead merges it at the named commit.
+    const clone = path.join(path.dirname(bare), 'bot');
+    git(path.dirname(bare), 'clone', '-q', '-b', team.team!.branch!, bare, clone);
+    git(clone, 'checkout', '-q', '-b', 'grokbot/bot-a/style');
+    writeFileSync(path.join(clone, 'package.json'), '{ "scripts": { "postinstall": "echo hi" } }\n');
+    git(clone, 'add', '.');
+    git(clone, '-c', 'user.name=Bot', '-c', 'user.email=bot@example.com', 'commit', '-q', '-m', 'bot work');
+    git(clone, 'push', '-q', 'origin', 'grokbot/bot-a/style');
+    const botCommit = git(clone, 'rev-parse', 'HEAD').trim();
+    expect((await call(lead, 'merge_bot_branch', { branch: 'main', commit: botCommit })).text).toMatch(/^invalid_request/);
+    const merged = await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot-a/style', commit: botCommit });
+    expect(merged.isError, merged.text).toBe(false);
+    expect(merged.json.files).toEqual([{ path: 'package.json', status: 'added', review: 'package' }]);
+    expect((await messages(t!, team.id)).some((m: Message) => m.author.kind === 'system' && /1 changed file\. .*\n1 of them need review/.test(m.text))).toBe(true);
+    expect((await messages(t!, team.id)).some((m: Message) => m.author.kind === 'system' && /package\.json|grokbot\//.test(m.text))).toBe(false);
+
+    // Uncommitted work in a team worktree blocks deleting the parent; nothing is deleted.
+    writeFileSync(path.join(wt, 'draft.txt'), 'wip\n');
+    const refused = await t!.api('DELETE', `/api/rooms/${parent.id}`);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ error: { code: 'uncommitted_changes' } });
+    expect(await room(team.id)).toBeTruthy();
+    rmSync(path.join(wt, 'draft.txt'));
+    expect((await t!.api('DELETE', `/api/rooms/${parent.id}`)).status).toBe(204);
+    expect(existsSync(wt)).toBe(false);
+    expect((await t!.api<Room[]>('GET', '/api/rooms')).body).toEqual([]);
+    // The branch is kept.
+    expect(git(project, 'branch', '--list', team.team!.branch!).trim()).not.toBe('');
+  });
+
+  it('share_branch needs sharing on, and only the owner can turn it on', async () => {
+    const { project } = repoWithRemote();
+    await start({ allowNonGitHubRemotes: true });
+    const parent = await createRoom(t!, { name: 'Parent', projectPath: project, access: 'edit' });
+    const owner = await connect(t!.ownerKey);
+    const team = (await call(owner, 'start_team', { roomId: parent.id, name: 'T', goal: 'g', members: [{ agentId: 'mock-a' }] })).json as Room;
+    await idle(t!, team.id);
+    const lead = await connect(t!.app.hub.issueTurnToken('mock-a', team.id));
+    expect((await call(lead, 'share_branch', { message: 'm' })).text).toMatch(/^sharing_off/);
+    expect((await call(owner, 'share_branch', { roomId: team.id, message: 'm' })).text).toMatch(/^not_an_agent/);
+    expect((await t!.api<Room>('PATCH', `/api/rooms/${team.id}`, { shareToGitHub: true })).body.shareToGitHub).toBe(true);
+    expect((await call(lead, 'share_branch', { message: 'm' })).text).toMatch(/^nothing_to_commit/);
+  });
+});
