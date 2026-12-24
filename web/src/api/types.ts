@@ -1,5 +1,5 @@
-// Mirrors docs/PROTOCOL.md v1.18: phase 1 (frozen at v1.6 plus fixes) and phase 2 (Teams, approvals,
-// sign-in, notes). Keep in sync with the contract.
+// Mirrors docs/PROTOCOL.md v1.19: phase 1 (frozen at v1.6 plus fixes), phase 2 (Teams, approvals,
+// sign-in, notes) and phase 3 (AFK mode). Keep in sync with the contract.
 
 export type Provider = 'claude' | 'gemini' | 'grok' | 'grokbot' | 'gpt' | 'mock';
 
@@ -99,7 +99,9 @@ export type HubEvent =
   | { type: 'approval.updated'; approval: Approval } // room socket and app-wide socket
   | { type: 'note.updated'; note: Note } // room socket; created or changed
   | { type: 'note.deleted'; roomId: string; noteId: string } // room socket
-  | { type: 'notice'; notice: Notice }; // app-wide socket only
+  | { type: 'notice'; notice: Notice } // app-wide socket only
+  // Phase 3
+  | { type: 'afk.updated'; session: AfkSession }; // room socket and app-wide socket
 
 /** WebSocket close code: room is missing or deleted. Never reconnect after it. */
 export const CLOSE_ROOM_GONE = 4404;
@@ -125,7 +127,20 @@ export type ApiErrorCode =
   | 'invalid_code'
   | 'invalid_text'
   | 'api_key_not_supported'
-  | 'no_diff';
+  | 'no_diff'
+  // Phase 3
+  | 'invalid_request'
+  | 'invalid_lead'
+  | 'needs_edit_access'
+  | 'not_a_repository'
+  | 'sharing_off'
+  | 'room_busy'
+  | 'afk_running'
+  | 'team_room'
+  | 'unsafe_git_config'
+  | 'worktree_redirected'
+  | 'afk_ended'
+  | 'not_found';
 
 /** Agents that belong to a team (phase 2) are not offered in ordinary rooms. */
 export function isTeamHelper(a: Agent): boolean {
@@ -196,6 +211,11 @@ export interface Note {
   text: string;
   createdAt: string;
   updatedAt: string | null;
+  /**
+   * Phase 3: a lesson the lead recorded with record_lesson. Lessons have their own limits and do not
+   * count toward the 100 notes. Optional so phase 2 fixtures stay valid; test with `=== true`.
+   */
+  lesson?: boolean;
 }
 
 export const NOTE_MAX_LENGTH = 500;
@@ -218,4 +238,64 @@ export function isTeamRoom(r: Room): r is Room & { team: Team } {
 /** Push approvals are enforced by the hub; others are labelled "Not enforced". */
 export function isEnforced(a: Approval): a is Approval & { push: ApprovalPush } {
   return a.push !== null;
+}
+
+// ------------------------------------------------------------------ phase 3: AFK mode
+
+export type AfkStatus = 'running' | 'finished' | 'stopped' | 'limit' | 'stuck';
+export type AfkPublish = 'hold' | 'team-branches';
+
+export interface AfkSession {
+  id: string;
+  roomId: string;
+  /** The owner's own words. */
+  goal: string;
+  /** The agent that drives the session and may call finish_afk. */
+  leadId: string;
+  /** team/afk-<short id>, made by the hub. */
+  branch: string;
+  /** Agent turns in the room and its teams during the session. */
+  turnsUsed: number;
+  turnsByAgent: { agentId: string; turns: number }[];
+  /** The owner's own settings. */
+  allowedCommands: string[];
+  publish: AfkPublish;
+  /** At their usage limit; until is null when the reset time is unknown. */
+  restingAgents: { agentId: string; until: string | null }[];
+  status: AfkStatus;
+  /** Plain words written by the hub; set when status is not running. */
+  endReason: string | null;
+  /** Exactly what the lead wrote with finish_afk: untrusted Markdown. */
+  leadReport: string | null;
+  /** null until the session ends. */
+  hubReport: AfkHubReport | null;
+  startedAt: string;
+  endedAt: string | null;
+}
+
+export type AfkReportKind = 'ending' | 'work' | 'teams' | 'approvals' | 'questions' | 'decisions' | 'blocked' | 'reviews' | 'lessons' | 'turns';
+
+export interface AfkHubReport {
+  /** In the contract's order, each present. A kind this app does not know may appear from a newer hub. */
+  sections: { kind: AfkReportKind | (string & {}); entries: AfkReportEntry[] }[];
+}
+
+export interface AfkReportEntry {
+  /** Plain text written only by the hub: never agent text, names, ids, agent-chosen branches, commit messages or file paths. */
+  text: string;
+  /** Every piece of agent-supplied text. text may be '' when the entry only names the agent. */
+  quote: { agentId: string | null; agentName: string; text: string } | null;
+}
+
+/** Providers whose agents can use the hub's tools, and so can lead a session. */
+export const AFK_LEAD_PROVIDERS: Provider[] = ['claude', 'gpt', 'mock'];
+
+export const AFK_GOAL_MAX = 5000;
+export const AFK_COMMANDS_MAX = 20;
+export const AFK_COMMAND_MAX = 200;
+export const LESSON_MAX_LENGTH = 2000;
+export const LESSONS_TOTAL_MAX = 10000;
+
+export function isLesson(n: Note): boolean {
+  return n.lesson === true;
 }

@@ -1,5 +1,5 @@
 import { ApiError, isSignedOutError, type AgentCreate, type AgentPatch, type Api, type ApprovalDecision } from '../api/client';
-import type { Agent, Approval, ApprovalDiff, HubEvent, Notice, Room } from '../api/types';
+import type { AfkSession, Agent, Approval, ApprovalDiff, HubEvent, Notice, Room } from '../api/types';
 import { LiveSocket, type WebSocketCtor } from './liveSocket';
 import { Store } from './store';
 
@@ -26,6 +26,9 @@ export interface AppState {
   approvalHistoryLoaded: boolean;
   /** Newest first, at most 50. */
   notices: Notice[];
+  // Phase 3
+  /** Each ordinary room's newest AFK session, by room id, so the sidebar shows running ones from any project. */
+  afk: Record<string, AfkSession>;
 }
 
 export function applyAppEvent(s: AppState, e: HubEvent): AppState {
@@ -42,9 +45,18 @@ export function applyAppEvent(s: AppState, e: HubEvent): AppState {
       };
     case 'room.updated':
       return { ...s, rooms: upsertById(s.rooms, e.room) };
-    case 'room.deleted':
+    case 'room.deleted': {
       // A deleted parent takes its team rooms with it; the hub sends room.deleted for each.
-      return { ...s, rooms: s.rooms.filter((r) => r.id !== e.roomId) };
+      const afk = { ...s.afk };
+      delete afk[e.roomId];
+      return { ...s, rooms: s.rooms.filter((r) => r.id !== e.roomId), afk };
+    }
+    case 'afk.updated': {
+      const held = s.afk[e.session.roomId];
+      // Keep the newest session per room; an update to an older one does not replace it.
+      if (held && held.id !== e.session.id && held.startedAt > e.session.startedAt) return s;
+      return { ...s, afk: { ...s.afk, [e.session.roomId]: e.session } };
+    }
     case 'approval.updated':
       return { ...s, approvals: upsertNewestFirst(s.approvals, e.approval) };
     case 'notice':
@@ -86,6 +98,13 @@ export function pendingApprovals(s: AppState, roomId?: string): Approval[] {
   return s.approvals.filter((a) => a.status === 'pending' && (roomId === undefined || a.roomId === roomId));
 }
 
+/** Running AFK sessions, oldest start first. */
+export function runningAfk(s: AppState): AfkSession[] {
+  return Object.values(s.afk)
+    .filter((x) => x.status === 'running' && s.rooms.some((r) => r.id === x.roomId))
+    .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
+}
+
 export function approvalsForRoom(s: AppState, roomId: string): Approval[] {
   return s.approvals.filter((a) => a.roomId === roomId);
 }
@@ -111,6 +130,7 @@ export class AppController {
     approvals: [],
     approvalHistoryLoaded: false,
     notices: [],
+    afk: {},
   });
   private socket: LiveSocket;
   private probing = false;
@@ -156,6 +176,8 @@ export class AppController {
             approvals: pending ? mergeApprovals(s.approvals, pending) : s.approvals,
             notices: notices ? notices.slice(0, MAX_NOTICES) : s.notices,
           }));
+          // After the rooms: every ordinary room's sessions, so the sidebar is right after a reconnect.
+          void this.refreshAfk(rooms);
         } catch (err) {
           if (isSignedOutError(err)) this.signedOut();
           throw err;
@@ -289,7 +311,7 @@ export class AppController {
     this.store.update((s) =>
       s.auth === 'signedOut'
         ? s
-        : { ...s, auth: 'signedOut', agents: [], rooms: [], approvals: [], approvalHistoryLoaded: false, notices: [], loaded: false },
+        : { ...s, auth: 'signedOut', agents: [], rooms: [], approvals: [], approvalHistoryLoaded: false, notices: [], afk: {}, loaded: false },
     );
   }
 
@@ -373,6 +395,52 @@ export class AppController {
   async refreshApprovals() {
     const pending = await this.api.approvals({ status: 'pending' });
     this.store.update((s) => ({ ...s, approvals: mergeApprovals(s.approvals, pending) }));
+  }
+
+  // ---------------------------------------------------------------- phase 3
+
+  private afkGeneration = 0;
+
+  /**
+   * Fetch the newest session of each ordinary room with a project folder (the only rooms that can
+   * have one), a few at a time. A failure for one room keeps what we hold for it.
+   */
+  async refreshAfk(rooms: Room[] = this.store.get().rooms) {
+    const gen = ++this.afkGeneration;
+    const ids = rooms.filter((r) => !r.team && r.projectPath).map((r) => r.id);
+    const found: Record<string, AfkSession> = {};
+    const failed = new Set<string>();
+    let next = 0;
+    const worker = async () => {
+      while (next < ids.length) {
+        const id = ids[next++];
+        try {
+          const list = await this.api.afkSessions(id);
+          if (list[0]) found[id] = list[0];
+        } catch (err) {
+          if (isSignedOutError(err)) throw err;
+          failed.add(id);
+        }
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+    } catch {
+      return;
+    }
+    if (gen !== this.afkGeneration) return;
+    // Events that arrived while fetching are as new as what we fetched; flush them first, then merge.
+    this.flushEvents();
+    this.store.update((s) => {
+      const afk: Record<string, AfkSession> = {};
+      for (const id of ids) {
+        const held = s.afk[id];
+        const got = found[id];
+        const pick = failed.has(id) ? held : got && held && held.id !== got.id && held.startedAt > got.startedAt ? held : got ?? (held?.status === 'running' ? undefined : held);
+        if (pick) afk[id] = pick;
+      }
+      return { ...s, afk };
+    });
   }
 
   /** Load every approval (history), newest first. */

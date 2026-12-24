@@ -1,7 +1,7 @@
-import { ApiError, isSignedOutError, type Api } from '../api/client';
+import { ApiError, isSignedOutError, type AfkStart, type Api } from '../api/client';
 import type { HubEvent, Task } from '../api/types';
 import { LiveSocket, type WebSocketCtor } from './liveSocket';
-import { applyEvent, applySnapshot, upsertNote, initialRoomState, prependOlder, upsertMessage, type RoomState } from './roomState';
+import { applyEvent, applySnapshot, applySnapshotAfk, upsertNote, initialRoomState, prependOlder, upsertMessage, type RoomState } from './roomState';
 import { Store } from './store';
 
 export interface RoomControllerDeps {
@@ -74,21 +74,23 @@ export class RoomController {
   private async sync() {
     const { api } = this.deps;
     const id = this.roomId;
-    const [rooms, agents, messages, tasks, usage, notes] = await Promise.all([
+    const [rooms, agents, messages, tasks, usage, notes, afk] = await Promise.all([
       api.rooms(),
       api.agents(),
       api.messages(id, { limit: this.pageSize }),
       api.tasks(id),
       api.usage(id),
       // Phase 2: notes must not hold up the chat if they fail; a 401 still ends the sync.
-      optionalNotes(api, id),
+      optional(() => api.notes(id)),
+      // Phase 3: refetched after every reconnect, as the contract asks.
+      optional(() => api.afkSessions(id)),
     ]);
     const room = rooms.find((r) => r.id === id);
     if (!room) {
       this.store.update((s) => ({ ...s, deleted: true, conn: 'gone' }));
       return;
     }
-    this.store.update((s) => applySnapshot(s, { room, agents, messages, tasks, usage, notes, pageSize: this.pageSize }));
+    this.store.update((s) => applySnapshot(s, { room, agents, messages, tasks, usage, notes, afk, pageSize: this.pageSize }));
   }
 
   async loadOlder() {
@@ -175,11 +177,47 @@ export class RoomController {
     await this.deps.api.deleteNote(id);
     this.store.update((s) => ({ ...s, notes: s.notes.filter((n) => n.id !== id) }));
   }
+
+  // ---------------------------------------------------------------- phase 3: AFK mode
+
+  /** Start a session. Errors are the hub's (see afkErrorText); nothing starts without this call. */
+  async startAfk(body: AfkStart) {
+    const session = await this.deps.api.startAfk(this.roomId, body);
+    this.onEvent({ type: 'afk.updated', session });
+    return session;
+  }
+
+  /** Stop a running session. On 409 afk_ended the sessions are fetched again, since ours was out of date. */
+  async stopAfk(id: string) {
+    try {
+      const session = await this.deps.api.stopAfk(id);
+      this.onEvent({ type: 'afk.updated', session });
+      return session;
+    } catch (err) {
+      if (err instanceof ApiError && (err.code === 'afk_ended' || err.status === 404)) void this.refreshAfk();
+      throw err;
+    }
+  }
+
+  async refreshAfk() {
+    try {
+      const list = await this.deps.api.afkSessions(this.roomId);
+      this.store.update((s) => applySnapshotAfk(s, list));
+    } catch {
+      // The next sync tries again.
+    }
+  }
+
+  /** Delete every lesson in the room (DELETE /api/rooms/:id/lessons). */
+  async clearLessons() {
+    await this.deps.api.clearLessons(this.roomId);
+    this.store.update((s) => ({ ...s, notes: s.notes.filter((n) => n.lesson !== true) }));
+  }
 }
 
-function optionalNotes(api: Api, roomId: string) {
+function optional<T>(fn: () => Promise<T>): Promise<T | null> | null {
   try {
-    return api.notes(roomId).catch((err: unknown) => {
+    return fn().catch((err: unknown) => {
       if (isSignedOutError(err)) throw err;
       return null;
     });

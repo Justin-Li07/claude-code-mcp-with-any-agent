@@ -1,5 +1,5 @@
 import { authHeader, isValidToken, memorySession, type SessionStore } from './session';
-import type { Agent, Approval, ApprovalDiff, Message, Note, Notice, Provider, Room, Task, Usage } from './types';
+import type { AfkPublish, AfkSession, Agent, Approval, ApprovalDiff, Message, Note, Notice, Provider, Room, Task, Usage } from './types';
 
 export interface AgentCreate {
   name: string;
@@ -33,6 +33,14 @@ export interface RoomPatch {
   recall?: boolean;
   shareToGitHub?: boolean;
   webAccess?: boolean;
+}
+
+/** Phase 3: POST /api/rooms/:id/afk. Settings cannot change after the start. */
+export interface AfkStart {
+  goal: string;
+  allowedCommands?: string[];
+  publish?: AfkPublish;
+  leadId?: string;
 }
 
 export interface ApprovalDecision {
@@ -178,6 +186,15 @@ export function createApi(opts: ApiOptions = {}) {
     deleteNote: (id: string) => request<void>('DELETE', `/notes/${enc(id)}`),
     /** The last 50, newest first. */
     notices: () => request<Notice[]>('GET', '/notices'),
+
+    // Phase 3: AFK mode. Only the browser session can use these.
+    /** Newest first. */
+    afkSessions: (roomId: string) => request<AfkSession[]>('GET', `/rooms/${enc(roomId)}/afk`),
+    startAfk: (roomId: string, body: AfkStart) => request<AfkSession>('POST', `/rooms/${enc(roomId)}/afk`, body),
+    /** 409 afk_ended if it is not running. */
+    stopAfk: (id: string) => request<AfkSession>('POST', `/afk/${enc(id)}/stop`),
+    /** Deletes every lesson in the room. */
+    clearLessons: (roomId: string) => request<void>('DELETE', `/rooms/${enc(roomId)}/lessons`),
   };
 }
 

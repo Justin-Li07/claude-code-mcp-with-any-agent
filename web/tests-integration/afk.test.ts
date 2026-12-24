@@ -1,0 +1,139 @@
+// @vitest-environment node
+// Phase 3: AFK mode on the fake hub, through the app's own API client and controllers.
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ApiError } from '../src/api/client';
+import type { AfkSession } from '../src/api/types';
+import { AppController } from '../src/state/appController';
+import { RoomController } from '../src/state/roomController';
+import { WS, rawSocket, startHarness, waitFor, type Harness } from './helpers';
+
+let h: Harness;
+const disposers: (() => void)[] = [];
+beforeEach(async () => {
+  h = await startHarness({ afkTurnGapMs: 5, afkFinishAfter: 5 });
+});
+afterEach(async () => {
+  for (const d of disposers.splice(0)) d();
+  await h.close();
+});
+
+async function code(p: Promise<unknown>) {
+  try {
+    await p;
+  } catch (e) {
+    if (e instanceof ApiError) return `${e.status} ${e.code}`;
+    throw e;
+  }
+  return 'ok';
+}
+
+async function editRoom(name: string, extra: Record<string, unknown> = {}) {
+  return h.api.createRoom({ name, projectPath: 'C:\\Users\\owner\\code\\afk-test', agentIds: ['mock-a', 'mock-b'], access: 'edit', ...extra });
+}
+
+describe('AFK sessions on the fake hub', () => {
+  it('lists seeded sessions newest first, with the hub report split from the lead report', async () => {
+    const list = await h.api.afkSessions('tessera-chat-ui');
+    expect(list.map((s) => s.status)).toEqual(['finished', 'stopped']);
+    const f = list[0];
+    expect(f.leadReport).toContain('<script>');
+    expect(f.hubReport!.sections.slice(0, 10).map((s) => s.kind)).toEqual(['ending', 'work', 'teams', 'approvals', 'questions', 'decisions', 'blocked', 'reviews', 'lessons', 'turns']);
+    // Hub text never carries the agents' words: those are only in quotes.
+    for (const sec of f.hubReport!.sections) for (const e of sec.entries) expect(e.text).not.toMatch(/<script>|onerror|javascript:/);
+    const running = await h.api.afkSessions('afk-night-shift');
+    expect(running[0]).toMatchObject({ status: 'running', publish: 'team-branches', hubReport: null });
+  });
+
+  it('refuses each documented case with its code', async () => {
+    expect(await code(h.api.startAfk('tessera-release-notes', { goal: 'x' }))).toBe('409 needs_edit_access');
+    expect(await code(h.api.startAfk('scratch-not-repo', { goal: 'x' }))).toBe('409 not_a_repository');
+    expect(await code(h.api.startAfk('afk-night-shift', { goal: 'x' }))).toBe('409 afk_running');
+    const team = (await h.api.rooms()).find((r) => r.team)!;
+    expect(await code(h.api.startAfk(team.id, { goal: 'x' }))).toBe('409 team_room');
+    const r = await editRoom('AFK refusals');
+    expect(await code(h.api.startAfk(r.id, { goal: '' }))).toBe('400 invalid_request');
+    expect(await code(h.api.startAfk(r.id, { goal: 'x'.repeat(5001) }))).toBe('400 invalid_request');
+    expect(await code(h.api.startAfk(r.id, { goal: 'x', allowedCommands: ['rm -rf (x)'] }))).toBe('400 invalid_request');
+    expect(await code(h.api.startAfk(r.id, { goal: 'x', allowedCommands: ['-x'] }))).toBe('400 invalid_request');
+    expect(await code(h.api.startAfk(r.id, { goal: 'x', leadId: 'grok' }))).toBe('400 invalid_lead');
+    expect(await code(h.api.startAfk(r.id, { goal: 'x', publish: 'team-branches' }))).toBe('409 sharing_off');
+    expect(await code(h.api.stopAfk('afk-2b9x1m'))).toBe('409 afk_ended');
+    expect(await code(h.api.stopAfk('afk-nope'))).toBe('404 not_found');
+    await h.api.sendMessage(r.id, { text: '@mock-a [mock:slow]' });
+    expect(await code(h.api.startAfk(r.id, { goal: 'x' }))).toBe('409 room_busy');
+  });
+
+  it('runs a session to finished, with afk.updated on the room and app-wide sockets', async () => {
+    const r = await editRoom('AFK run', { shareToGitHub: true });
+    const roomWs = rawSocket(h.server.wsUrl(r.id));
+    const appWs = rawSocket(h.server.wsUrl());
+    await Promise.all([roomWs.opened, appWs.opened]);
+    const s = await h.api.startAfk(r.id, { goal: 'Make it better', allowedCommands: ['npm test', 'npm test', '  npm   run lint '], publish: 'team-branches' });
+    expect(s).toMatchObject({ status: 'running', leadId: 'mock-a', allowedCommands: ['npm test', 'npm run lint'], publish: 'team-branches' });
+    expect(s.branch).toMatch(/^team\/afk-/);
+    const ended = await waitFor(
+      () => roomWs.events.find((e): e is { type: 'afk.updated'; session: AfkSession } => e.type === 'afk.updated' && e.session.status === 'finished'),
+      5000,
+      'finished',
+    );
+    expect(appWs.events.some((e) => e.type === 'afk.updated' && e.session.status === 'finished')).toBe(true);
+    const fin = ended.session;
+    expect(fin.turnsUsed).toBeGreaterThan(0);
+    expect(fin.leadReport).toContain('Done');
+    expect(fin.hubReport!.sections.map((x) => x.kind)).toHaveLength(10);
+    // The standing approval and the push it covered.
+    const all = await h.api.approvals();
+    const standing = all.find((a) => a.roomId === r.id && a.push === null && a.title.startsWith('AFK session: push'))!;
+    expect(standing.status).toBe('approved');
+    const covered = all.filter((a) => a.roomId === r.id && a.push && a.note?.includes(standing.id));
+    expect(covered).toHaveLength(1);
+    expect(covered[0].status).toBe('approved');
+    // A lesson was recorded, separate from the 100 notes.
+    const notes = await h.api.notes(r.id);
+    expect(notes.filter((n) => n.lesson)).toHaveLength(1);
+    // The goal is posted as the owner's message.
+    const msgs = await h.api.messages(r.id, { limit: 200 });
+    expect(msgs.some((m) => m.author.kind === 'user' && m.text === 'AFK goal: Make it better')).toBe(true);
+    roomWs.close();
+    appWs.close();
+  });
+
+  it('stops, rests and ends as limit; lessons are edited and cleared', async () => {
+    const r = await editRoom('AFK stop');
+    const s = await h.api.startAfk(r.id, { goal: 'Wait [mock:idle]' });
+    await waitFor(() => h.server.hub.idle(), 3000, 'idle');
+    const stopped = await h.api.stopAfk(s.id);
+    expect(stopped).toMatchObject({ status: 'stopped', endReason: 'The owner stopped the session.' });
+    expect(stopped.hubReport).not.toBeNull();
+
+    const s2 = await h.api.startAfk(r.id, { goal: 'Again [mock:idle]' });
+    await waitFor(() => h.server.hub.idle(), 3000, 'idle');
+    h.server.hub.restAgent(r.id, 'mock-a', null);
+    expect((await h.api.afkSessions(r.id))[0]).toMatchObject({ id: s2.id, status: 'running', restingAgents: [{ agentId: 'mock-a', until: null }] });
+    h.server.hub.restAgent(r.id, 'mock-b', new Date(Date.now() + 60_000).toISOString());
+    expect((await h.api.afkSessions(r.id))[0]).toMatchObject({ id: s2.id, status: 'limit' });
+
+    await h.api.startAfk(r.id, { goal: 'Lessons [mock:idle]' });
+    const lesson = h.server.hub.recordLesson(r.id, undefined, 'Keep commits small.');
+    expect(await code(h.api.updateNote(lesson.id, 'x'.repeat(2000)))).toBe('ok');
+    expect(await code(h.api.updateNote(lesson.id, 'x'.repeat(2001)))).toBe('400 invalid_text');
+    await h.api.clearLessons(r.id);
+    expect((await h.api.notes(r.id)).filter((n) => n.lesson)).toHaveLength(0);
+  });
+
+  it('controllers refetch sessions after a reconnect', async () => {
+    const r = await editRoom('AFK reconnect');
+    const ctl = new RoomController(r.id, { api: h.api, wsUrl: h.server.wsUrl, WebSocketImpl: WS, delays: [20] });
+    const app = new AppController(h.api, h.server.wsUrl(), WS, [20], 0);
+    disposers.push(() => ctl.dispose(), () => app.dispose());
+    app.start();
+    ctl.start();
+    await waitFor(() => ctl.state.afkLoaded && app.store.get().afk['afk-night-shift'], 3000, 'loaded');
+    expect(app.store.get().afk['afk-night-shift'].status).toBe('running');
+    h.server.dropSockets();
+    // Changed while both sockets are down: only the refetch can tell them.
+    const s = h.server.hub.startAfk(r.id, { goal: 'While away [mock:idle]' });
+    await waitFor(() => ctl.state.afk[0]?.id === s.id, 3000, 'room refetch');
+    await waitFor(() => app.store.get().afk[r.id]?.id === s.id, 3000, 'app refetch');
+  });
+});

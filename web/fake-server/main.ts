@@ -3,6 +3,7 @@
 // FAKE_GROKBOT_TIMEOUT_MS, FAKE_MOCK_AGENTS (default 1), FAKE_GATEWAY (default 1), FAKE_QUIET=1,
 // FAKE_STATIC=<folder> to serve a built app (e.g. dist) from the hub's own address.
 // FAKE_SIGN_IN=1 requires the owner's browser session (phase 2) and prints sign-in links.
+// FAKE_AFK_GAP_MS and FAKE_AFK_FINISH_AFTER pace the scripted AFK lead (phase 3).
 
 import { startFakeServer } from './server';
 
@@ -24,6 +25,8 @@ const server = await startFakeServer({
   slowMs: num('FAKE_SLOW_MS'),
   grokbotDelayMs: num('FAKE_GROKBOT_DELAY_MS'),
   grokbotTimeoutMs: num('FAKE_GROKBOT_TIMEOUT_MS'),
+  afkTurnGapMs: num('FAKE_AFK_GAP_MS'),
+  afkFinishAfter: num('FAKE_AFK_FINISH_AFTER'),
   mockAgents: process.env.FAKE_MOCK_AGENTS !== '0',
   gatewayOn: process.env.FAKE_GATEWAY !== '0',
   staticDir: process.env.FAKE_STATIC || undefined,

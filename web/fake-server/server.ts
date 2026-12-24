@@ -198,6 +198,11 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     ['PATCH', /^\/api\/notes\/([^/]+)$/, (m, b) => [200, hub.updateNote(dec(m[1]), b)]],
     ['DELETE', /^\/api\/notes\/([^/]+)$/, (m) => (hub.deleteNote(dec(m[1])), [204])],
     ['GET', /^\/api\/notices$/, () => [200, hub.listNotices()]],
+    // Phase 3
+    ['GET', /^\/api\/rooms\/([^/]+)\/afk$/, (m) => [200, hub.listAfk(dec(m[1]))]],
+    ['POST', /^\/api\/rooms\/([^/]+)\/afk$/, (m, b) => [201, hub.startAfk(dec(m[1]), b)]],
+    ['POST', /^\/api\/afk\/([^/]+)\/stop$/, (m) => [200, hub.stopAfk(dec(m[1]))]],
+    ['DELETE', /^\/api\/rooms\/([^/]+)\/lessons$/, (m) => (hub.clearLessons(dec(m[1])), [204])],
   ];
   const controlRoutes: [string, RegExp, Handler][] = [
     ['POST', /^\/__fake\/drop-sockets$/, (_m, b) => [200, { dropped: dropSockets(b.roomId as string | null | undefined) }]],
@@ -228,6 +233,13 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
         return [200, hub.remember(String(b.roomId ?? ''), { kind: 'agent', id, name: a.name }, b.text)];
       },
     ],
+    // Phase 3: what the session's agents would do through MCP tools, and endings that take long to reach.
+    ['POST', /^\/__fake\/afk-note$/, (_m, b) => [200, hub.afkNote(String(b.roomId ?? ''), String(b.agentId ?? ''), b.kind, b.text)]],
+    ['POST', /^\/__fake\/record-lesson$/, (_m, b) => [200, hub.recordLesson(String(b.roomId ?? ''), b.agentId === undefined ? undefined : String(b.agentId), b.text)]],
+    ['POST', /^\/__fake\/record-review$/, (_m, b) => [200, hub.recordReview(String(b.roomId ?? ''), String(b.agentId ?? ''), b.summary)]],
+    ['POST', /^\/__fake\/finish-afk$/, (_m, b) => [200, hub.finishAfk(String(b.roomId ?? ''), b.agentId === undefined ? undefined : String(b.agentId), b.report)]],
+    ['POST', /^\/__fake\/afk-rest$/, (_m, b) => (hub.restAgent(String(b.roomId ?? ''), String(b.agentId ?? ''), typeof b.until === 'string' ? b.until : null), [204])],
+    ['POST', /^\/__fake\/afk-end$/, (_m, b) => [200, hub.endAfkForTest(String(b.roomId ?? ''), b.status, b.reason)]],
     ['GET', /^\/__fake\/state$/, () => [200, { sockets: clients.size, idle: hub.idle(), upgrades: Object.fromEntries(upgrades) }]],
   ];
 
@@ -373,8 +385,8 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
         if (c.roomId === scope.roomId) deliver(ws, e);
         continue;
       }
-      // Room and approval events go to the app-wide sockets and that room's; notices only app-wide.
-      const isRoomEvent = e.type === 'room.updated' || e.type === 'room.deleted' || e.type === 'approval.updated';
+      // Room, approval and AFK events go to the app-wide sockets and that room's; notices only app-wide.
+      const isRoomEvent = e.type === 'room.updated' || e.type === 'room.deleted' || e.type === 'approval.updated' || e.type === 'afk.updated';
       if (e.type === 'notice') {
         if (c.roomId === null) deliver(ws, e);
       } else if (!isRoomEvent || c.roomId === null || c.roomId === scope.roomId) deliver(ws, e);

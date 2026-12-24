@@ -1,4 +1,5 @@
-import type { Agent, HubEvent, Message, Note, Room, Task, Usage } from '../api/types';
+import type { AfkSession, Agent, HubEvent, Message, Note, Room, Task, Usage } from '../api/types';
+import { upsertSession } from './afk';
 
 /** A message the user typed that the hub has not confirmed yet. */
 export interface PendingSend {
@@ -33,6 +34,10 @@ export interface RoomState {
   notes: Note[];
   /** False until notes have loaded once; they load with the room but cannot hold it up. */
   notesLoaded: boolean;
+  /** Phase 3: the room's AFK sessions, newest first. */
+  afk: AfkSession[];
+  /** False until sessions have loaded once; like notes, they cannot hold the room up. */
+  afkLoaded: boolean;
 }
 
 export function initialRoomState(roomId: string): RoomState {
@@ -52,6 +57,8 @@ export function initialRoomState(roomId: string): RoomState {
     deleted: false,
     notes: [],
     notesLoaded: false,
+    afk: [],
+    afkLoaded: false,
   };
 }
 
@@ -64,6 +71,8 @@ export interface Snapshot {
   pageSize: number;
   /** null: could not load this time; keep what we hold. */
   notes?: Note[] | null;
+  /** null: could not load this time; keep what we hold. */
+  afk?: AfkSession[] | null;
 }
 
 /**
@@ -111,7 +120,12 @@ export function applySnapshot(s: RoomState, snap: Snapshot): RoomState {
     loaded: true,
     syncError: null,
     ...(snap.notes ? { notes: snap.notes, notesLoaded: true } : {}),
+    ...(snap.afk ? { afk: snap.afk.reduce(upsertSession, [] as AfkSession[]), afkLoaded: true } : {}),
   };
+}
+
+export function applySnapshotAfk(s: RoomState, list: AfkSession[]): RoomState {
+  return { ...s, afk: list.reduce(upsertSession, [] as AfkSession[]), afkLoaded: true };
 }
 
 export function prependOlder(s: RoomState, older: Message[], pageSize: number): RoomState {
@@ -190,6 +204,9 @@ export function applyEvent(s: RoomState, e: HubEvent): EventResult {
     case 'note.deleted':
       if (e.roomId !== s.roomId) return { state: s, refetch: false };
       return { state: { ...s, notes: s.notes.filter((n) => n.id !== e.noteId) }, refetch: false };
+    case 'afk.updated':
+      if (e.session.roomId !== s.roomId) return { state: s, refetch: false };
+      return { state: { ...s, afk: upsertSession(s.afk, e.session) }, refetch: false };
     default:
       return { state: s, refetch: false };
   }
