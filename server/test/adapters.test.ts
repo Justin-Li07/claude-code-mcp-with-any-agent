@@ -210,6 +210,10 @@ describe('vendor adapters with fake CLIs', () => {
     expect(run.args.join(' ')).not.toContain('calc');
     expect(run.billing).toEqual([]);
     expect((run as unknown as { keep: string }).keep).toBe('yes');
+    // With web research off in the room, both web tools are denied instead of allowed.
+    await a.run(turn({ webAccess: false }));
+    const noWeb = logLines().filter((l) => l.name === 'claude' && l.stdin !== undefined).at(-1)!;
+    expect(noWeb.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'plan', '--disallowedTools', 'WebSearch', 'WebFetch']);
     expect(path.resolve(run.cwd).toLowerCase()).toBe(path.resolve(work).toLowerCase());
     await a.run(turn({ access: 'edit', model: 'opus' }));
     const edit = logLines().filter((l) => l.name === 'claude' && l.stdin !== undefined).at(-1)!;
@@ -301,6 +305,10 @@ describe('vendor adapters with fake CLIs', () => {
     expect(run.args).toEqual(['exec', '--json', '--cd', work, '--sandbox', 'read-only', '--skip-git-repo-check', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-']);
     expect(run.args.join(' ')).not.toContain('sandbox_workspace_write');
     expect(run.billing).toEqual([]);
+    // With web research off in the room, Codex's search tool is disabled.
+    await a.run(turn({ webAccess: false }));
+    const noWeb = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
+    expect(noWeb.args.slice(noWeb.args.indexOf('--web-search'), noWeb.args.indexOf('--web-search') + 2)).toEqual(['--web-search', 'disabled']);
     await a.run(turn({ access: 'edit', hubFolder: false }));
     run = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
     // Edit access is the project folder only: the temp folders workspace-write allows by default are excluded.

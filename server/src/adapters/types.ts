@@ -36,6 +36,8 @@ export interface TurnInput {
   onDelta: (text: string) => void;
   /** Posts a system message in the room (used by the Grok Bot driver). */
   postSystem: (text: string) => void;
+  /** Whether the agent may use its own web search and page reading. Default true. */
+  webAccess?: boolean;
   /** Grok Bot only: the routine webhook and its key. */
   webhook?: { url: string; key: string };
   /**

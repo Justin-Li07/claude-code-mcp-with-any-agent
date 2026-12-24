@@ -125,7 +125,9 @@ export class ClaudeAdapter extends VendorDriver {
     args.push('--permission-mode', input.access === 'edit' ? 'acceptEdits' : 'plan');
     // Web research: let its own WebSearch and WebFetch tools run without a prompt. This gives
     // shell commands no network access; Bash still needs approval, which -p cannot give.
-    args.push('--allowedTools', 'WebSearch', 'WebFetch');
+    // With web research off in the room, both tools are denied outright.
+    if (input.webAccess === false) args.push('--disallowedTools', 'WebSearch', 'WebFetch');
+    else args.push('--allowedTools', 'WebSearch', 'WebFetch');
     if (input.mcp) {
       // The hub's tools for this turn. The token stays in the environment: Claude Code expands
       // ${VAR} in MCP configuration, so neither the command line nor any file holds it.
@@ -474,8 +476,8 @@ export class GptAdapter extends VendorDriver {
     // paid provider set there is never used.
     args.push('-c', 'model_provider="openai"');
     // Web research with Codex's own search tool. This is separate from the sandbox's network
-    // access, which stays off.
-    args.push('--web-search', 'live');
+    // access, which stays off. With web research off in the room, the search tool is disabled.
+    args.push('--web-search', input.webAccess === false ? 'disabled' : 'live');
     if (input.mcp) {
       // The hub's tools for this turn; Codex reads the bearer token from the named variable.
       args.push('-c', `mcp_servers.${TURN_MCP_SERVER_CODEX}.url=${JSON.stringify(input.mcp.url)}`);

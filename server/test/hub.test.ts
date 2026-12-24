@@ -519,7 +519,7 @@ describe('restart', () => {
       mkdirSync(dataDir, { recursive: true });
       const store = new Store(path.join(dataDir, 'hub.sqlite'));
       const now = new Date().toISOString();
-      store.insertRoom({ id: 'room_1', name: 'r', projectPath: null, agentIds: ['mock-a'], paused: false, createdAt: now, access: 'read', recall: true, shareToGitHub: false, team: null });
+      store.insertRoom({ id: 'room_1', name: 'r', projectPath: null, agentIds: ['mock-a'], paused: false, createdAt: now, access: 'read', recall: true, shareToGitHub: false, webAccess: true, team: null });
       store.insertMessage({ id: 'msg_1', roomId: 'room_1', author: { kind: 'agent', id: 'mock-a', name: 'Mock A' }, text: 'half', status: 'streaming', error: null, replyTo: null, createdAt: now });
       store.close();
       const second = await startTestApp({ dataDir });

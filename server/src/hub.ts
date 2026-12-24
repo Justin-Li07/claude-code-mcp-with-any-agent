@@ -23,6 +23,10 @@ const AUTH_FAILURE_MS = 2 * 60_000;
 export const APPROVAL_TTL_MS = 7 * 24 * 60 * 60_000;
 /** Providers whose CLI gets the hub's MCP tools for each turn. */
 const MCP_PROVIDERS: ReadonlySet<Provider> = new Set(['claude', 'gpt']);
+/** recall notices: at most one per room in this time. */
+const RECALL_NOTICE_MS = 10 * 60_000;
+/** Providers whose web tools the hub can switch off for a room with webAccess false. */
+const WEB_SWITCH_PROVIDERS = new Set<string>(['claude', 'gpt', 'mock']);
 
 /** Who is calling the MCP tools: the owner (owner key) or an agent during its turn. */
 export type Caller = { kind: 'owner' } | { kind: 'agent'; agentId: string; roomId: string };
@@ -344,7 +348,25 @@ export class Hub extends EventEmitter {
       if (matches.length > 1) throw new HubError(409, 'ambiguous_room', 'Several rooms have that name. Call recall without room to list them, then use the id');
       rooms = matches;
     }
-    return this.store.searchMemory(rooms.map((r) => r.id), words, limit).map((h) => ({ ...h, text: clip(h.text, 2000) }));
+    const hits = this.store.searchMemory(rooms.map((r) => r.id), words, limit);
+    this.noteRecall(rooms.filter((r) => hits.some((h) => h.roomId === r.id)));
+    return hits.map((h) => ({ ...h, text: clip(h.text, 2000) }));
+  }
+
+  private lastRecallNotice = new Map<string, number>();
+
+  /**
+   * recall runs outside any turn, so its reads are shown as notices: at most one per room every
+   * 10 minutes. Team names are written by agents, so a team room is named by its id.
+   */
+  private noteRecall(rooms: Room[]): void {
+    const now = Date.now();
+    for (const r of rooms) {
+      const last = this.lastRecallNotice.get(r.id);
+      if (last !== undefined && now - last < RECALL_NOTICE_MS) continue;
+      this.lastRecallNotice.set(r.id, now);
+      this.addNotice('recall_used', `A Grok Bot used recall to read ${r.team ? `team ${r.id}` : `the room "${r.name}"`}.`);
+    }
   }
 
   // Teams --------------------------------------------------------------------------------------
@@ -465,6 +487,7 @@ export class Hub extends EventEmitter {
       access: parent.access,
       recall: parent.recall,
       shareToGitHub: parent.shareToGitHub,
+      webAccess: parent.webAccess,
       team: { parentRoomId: parentId, goal, startedBy, branch: worktree?.branch ?? null, turnLimit, status: 'waiting', summary: null },
     };
     let finishKey: string | undefined;
@@ -1117,6 +1140,7 @@ export class Hub extends EventEmitter {
     if (!matches.length) matches = rooms.filter((r) => r.name.trim().toLowerCase() === ref.trim().toLowerCase());
     if (!matches.length) throw new HubError(404, 'unknown_room', 'No room with that name or id can be recalled');
     if (matches.length > 1) throw new HubError(409, 'ambiguous_room', 'Several rooms have that name. Call recall without room to list them, then use the id');
+    this.noteRecall([matches[0]!]);
     const msgs = this.store.listMessages(matches[0]!.id, null, limit + 5) ?? [];
     return msgs.filter((m) => !(m.status === 'streaming' && !this.liveText.get(m.id))).map((m) => this.withLive(m)).slice(-limit);
   }
@@ -1136,6 +1160,7 @@ export class Hub extends EventEmitter {
     const access = body.access === undefined ? 'read' : this.accessField(body.access);
     const recall = body.recall === undefined ? true : this.recallField(body.recall);
     const shareToGitHub = body.shareToGitHub === undefined ? false : boolField(body.shareToGitHub, 'shareToGitHub');
+    const webAccess = body.webAccess === undefined ? true : boolField(body.webAccess, 'webAccess');
     const room: Room = {
       id: newId('room'),
       name,
@@ -1146,6 +1171,7 @@ export class Hub extends EventEmitter {
       access,
       recall,
       shareToGitHub,
+      webAccess,
       team: null,
     };
     if (!projectPath) mkdirSync(this.roomFolder(room), { recursive: true });
@@ -1157,10 +1183,11 @@ export class Hub extends EventEmitter {
 
   updateRoom(id: string, body: Record<string, unknown>): Room {
     const room = this.mustRoom(id);
-    const fields: { name?: string; agentIds?: string[]; access?: Access; recall?: boolean; shareToGitHub?: boolean } = {};
+    const fields: { name?: string; agentIds?: string[]; access?: Access; recall?: boolean; shareToGitHub?: boolean; webAccess?: boolean } = {};
     if (body.name !== undefined) fields.name = str(body.name, 'name', { max: 200 }).trim();
     if (body.agentIds !== undefined) fields.agentIds = this.agentIdsField(body.agentIds, id);
     if (body.shareToGitHub !== undefined) fields.shareToGitHub = boolField(body.shareToGitHub, 'shareToGitHub');
+    if (body.webAccess !== undefined) fields.webAccess = boolField(body.webAccess, 'webAccess');
     if (body.access !== undefined) fields.access = this.accessField(body.access);
     if (body.recall !== undefined) fields.recall = this.recallField(body.recall);
     if (fields.agentIds) {
@@ -1228,6 +1255,15 @@ export class Hub extends EventEmitter {
     this.store.insertMessage(m);
     this.emitEvent({ type: 'message.created', message: m }, roomId);
     return m;
+  }
+
+  /**
+   * With web research off, only agents whose CLI the hub can tell to turn its web tools off may
+   * reply: Claude and ChatGPT. Gemini, Grok and Grok Bots fail the turn with this reason.
+   */
+  private webAccessProblem(room: Room, agent: AgentRecord): string | null {
+    if (room.webAccess || WEB_SWITCH_PROVIDERS.has(agent.provider)) return null;
+    return `Web research is off in this room, and the hub cannot turn off ${agent.name}'s own web search, so it does not reply here. Turn web research on in the room's settings, or use Claude or ChatGPT.`;
   }
 
   postSystem(roomId: string, text: string): Message {
@@ -1509,7 +1545,7 @@ export class Hub extends EventEmitter {
       }
       this.store.setStreak(room.id, this.store.getStreak(room.id) + 1);
       const author: Author = { kind: 'agent', id: agent.id, name: agent.name };
-      const reason = this.unavailableReason(agent);
+      const reason = this.unavailableReason(agent) ?? this.webAccessProblem(current, agent);
       if (reason) {
         const failed = this.insert(room.id, author, '', trigger.id, 'failed', reason);
         turn.waiter?.onStart(failed);
@@ -1563,7 +1599,9 @@ export class Hub extends EventEmitter {
             roomId: room.id,
             team: this.teamPromptInfo(current, agent.id),
             notes: this.store.listNotes(room.id).slice(-PROMPT_NOTES),
+            webAccess: current.webAccess,
           }),
+          webAccess: current.webAccess,
           trigger: { id: trigger.id, authorName: trigger.author.name, authorKind: trigger.author.kind, text: trigger.text },
           roomAgents,
           cwd,
