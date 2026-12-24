@@ -144,6 +144,12 @@ export function fakeApi(hub: FakeHub, session: SessionStore = memorySession(TEST
     updateNote: notImpl,
     deleteNote: notImpl,
     notices: () => Promise.resolve([]),
+    grokbotConnection: notImpl,
+    grokbotConnectionOn: notImpl,
+    grokbotConnectionOff: notImpl,
+    grokbotNewPassword: notImpl,
+    grokbotSetAutoStart: notImpl,
+    grokbotAuthorization: notImpl,
   } as Api;
 }
 

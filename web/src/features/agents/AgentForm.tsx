@@ -62,6 +62,8 @@ export function AgentForm(props: AgentFormProps) {
   const [errors, setErrors] = useState<Errors>({});
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
+  /** The webhook fields sit under "Set up by hand"; they stay mounted (only hidden) so typed values are kept. */
+  const [byHand, setByHand] = useState(false);
   const urlRef = useRef<HTMLInputElement>(null);
   const keyRef = useRef<HTMLInputElement>(null);
   const isBot = provider === 'grokbot';
@@ -89,6 +91,7 @@ export function AgentForm(props: AgentFormProps) {
     }
     if (Object.keys(next).length) {
       setErrors(next);
+      if (next.webhookUrl || next.webhookKey) setByHand(true);
       return;
     }
     setErrors({});
@@ -124,6 +127,7 @@ export function AgentForm(props: AgentFormProps) {
       props.onSaved?.();
     } catch (err) {
       const fe = toFieldError(err);
+      if (fe.field === 'webhookUrl' || fe.field === 'webhookKey') setByHand(true);
       setErrors({ [fe.field && fe.field in fieldIds ? fe.field : 'form']: fe.message });
     } finally {
       setBusy(false);
@@ -230,8 +234,24 @@ export function AgentForm(props: AgentFormProps) {
       </Field>
 
       {isBot ? (
-        <fieldset className="tf-fieldset">
-          <legend className="tf-legend">Grok Bot connection</legend>
+        <div className="tf-field">
+          <p className="tf-hint">
+            Grok Bots also need the Grok Bot connection turned on. Use the Connect Grok Bot button on the Agents screen.
+          </p>
+          <button
+            type="button"
+            className="tf-linkbtn"
+            aria-expanded={byHand}
+            aria-controls={`${uid}-byhand`}
+            onClick={() => setByHand((v) => !v)}
+          >
+            {byHand ? 'Hide set up by hand' : 'Set up by hand'}
+          </button>
+        </div>
+      ) : null}
+      {isBot ? (
+        <fieldset className="tf-fieldset" id={`${uid}-byhand`} hidden={!byHand}>
+          <legend className="tf-legend">Set up by hand: the bot’s webhook</legend>
           <p className="tf-hint">
             Create a webhook routine for the bot in Grok first, then paste its address and key here. Both are write-only: once
             saved they are never shown again.

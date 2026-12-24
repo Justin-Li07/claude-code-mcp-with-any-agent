@@ -99,7 +99,9 @@ export type HubEvent =
   | { type: 'approval.updated'; approval: Approval } // room socket and app-wide socket
   | { type: 'note.updated'; note: Note } // room socket; created or changed
   | { type: 'note.deleted'; roomId: string; noteId: string } // room socket
-  | { type: 'notice'; notice: Notice }; // app-wide socket only
+  | { type: 'notice'; notice: Notice } // app-wide socket only
+  // Contract v1.19
+  | { type: 'grokbot.connection'; connection: GrokBotConnection }; // app-wide socket, on every change
 
 /** WebSocket close code: room is missing or deleted. Never reconnect after it. */
 export const CLOSE_ROOM_GONE = 4404;
@@ -205,7 +207,7 @@ export const NOTES_PER_ROOM = 100;
 export interface Notice {
   id: string;
   /** recall_used: a Grok Bot used recall outside a turn; at most one per room every 10 minutes, naming the room. */
-  kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used';
+  kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used' | 'grokbot_connection';
   text: string;
   createdAt: string;
 }
@@ -218,4 +220,52 @@ export function isTeamRoom(r: Room): r is Room & { team: Team } {
 /** Push approvals are enforced by the hub; others are labelled "Not enforced". */
 export function isEnforced(a: Approval): a is Approval & { push: ApprovalPush } {
   return a.push !== null;
+}
+
+// ------------------------------------------------------------------ contract v1.19: Grok Bot connection
+
+/** Why turning on the Grok Bot connection failed. Others may appear; show plain help and `message`. */
+export type GrokBotConnectionError =
+  | 'ngrok_missing'
+  | 'ngrok_signed_out'
+  | 'ngrok_busy'
+  | 'ngrok_inspecting'
+  | 'no_internet'
+  | 'port_busy'
+  | 'address_check_failed'
+  | 'tunnel_lost'
+  | 'credential_store'
+  | 'environment_invalid'
+  | 'ngrok_failed';
+
+export const GROKBOT_CONNECTION_ERRORS: GrokBotConnectionError[] = [
+  'ngrok_missing',
+  'ngrok_signed_out',
+  'ngrok_busy',
+  'ngrok_inspecting',
+  'no_internet',
+  'port_busy',
+  'address_check_failed',
+  'tunnel_lost',
+  'credential_store',
+  'environment_invalid',
+  'ngrok_failed',
+];
+
+/** The gateway that lets Grok Bots read and answer, turned on from the app. Never holds the password. */
+export interface GrokBotConnection {
+  state: 'off' | 'starting' | 'waiting' | 'connected' | 'failed';
+  /** Set only when failed. `message` is plain words from the hub, but treat it as untrusted text. */
+  error: { code: GrokBotConnectionError | (string & {}); message: string } | null;
+  /** "https://<public host>/mcp" while waiting or connected, else null. Untrusted text from ngrok. */
+  serverUrl: string | null;
+  headerName: 'Authorization';
+  hasPassword: boolean;
+  autoStart: boolean;
+  setBy: 'app' | 'environment';
+  tunnel: 'hub' | 'owner' | null;
+  serverUrlChanged: boolean;
+  previousServerUrl: string | null;
+  lastConnectedAt: string | null;
+  notice: string | null;
 }

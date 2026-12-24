@@ -121,6 +121,8 @@ export class AppController {
    * by one cost N renders of a growing list and stalled the page for seconds.
    */
   private queued: HubEvent[] = [];
+  /** Parts with their own state (such as the Grok Bot connection) listen to raw app-wide events here. */
+  private eventListeners = new Set<(e: HubEvent) => void>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
@@ -163,6 +165,7 @@ export class AppController {
       },
       onSignedOut: () => this.signedOut(),
       onEvent: (e) => {
+        for (const l of this.eventListeners) l(e);
         this.queued.push(e);
         if (this.batchMs <= 0) this.flushEvents();
         else this.flushTimer ??= setTimeout(() => this.flushEvents(), this.batchMs);
@@ -211,6 +214,12 @@ export class AppController {
       if (!token) this.signedOut();
       else if (this.store.get().auth !== 'signedIn') void this.recheck();
     });
+  }
+
+  /** Listen to every event from the app-wide socket as it arrives. Returns the unsubscribe function. */
+  subscribeEvents(l: (e: HubEvent) => void): () => void {
+    this.eventListeners.add(l);
+    return () => this.eventListeners.delete(l);
   }
 
   /** Hide the "link did not work" message. */

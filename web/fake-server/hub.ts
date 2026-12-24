@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 import type { Agent, Approval, ApprovalDiff, ApprovalDiffFile, HubEvent, Message, Note, Notice, Provider, Room, Task, Usage } from '../src/api/types';
 import { buildSeed } from './seed';
 import { EXPIRED_SIGN_IN_CODE } from './seed2';
+import { FakeGrokConnection, type ConnectionStart } from './grokbotConnection';
 import { chunkText, parseMentions, slugifyAgentId, validProjectPath, webhookHostOf } from './util';
 
 export interface HubOptions {
@@ -26,8 +27,12 @@ export interface HubOptions {
   mockAgents?: boolean;
   /** Start with seed data. Default true. */
   seed?: boolean;
-  /** Whether the Grok Bot gateway is "on". Default true. */
+  /** Whether the Grok Bot gateway is "on" at startup. Default true. Ignored when grokbotConnection is set. */
   gatewayOn?: boolean;
+  /** Contract v1.19: the Grok Bot connection's state at startup. Default: connected if gatewayOn, else off. */
+  grokbotConnection?: ConnectionStart;
+  /** How long turning the connection on stays `starting`. Default 4 s. */
+  grokbotConnectMs?: number;
   /** Log sink. Lines never contain keys, webhook URLs, turn tokens, sign-in codes or session ids. */
   log?: (line: string) => void;
   /** Phase 2: /api (except health and session) and /ws need a session token. Default false. */
@@ -129,6 +134,8 @@ export class FakeHub {
       mockAgents: true,
       seed: true,
       gatewayOn: true,
+      grokbotConnection: options.grokbotConnection ?? (options.gatewayOn === false ? 'off' : 'connected'),
+      grokbotConnectMs: 4000,
       requireSignIn: false,
       signInCodeMs: 5 * 60_000,
       maxActiveTeams: 4,
@@ -138,7 +145,18 @@ export class FakeHub {
       log: options.log ?? ((line) => console.log(line)),
     };
     if (this.opts.seed) this.loadSeed();
+    this.grokbot = new FakeGrokConnection({
+      start: this.opts.grokbotConnection,
+      startMs: this.opts.grokbotConnectMs,
+      changed: (connection) => {
+        this.emit({ type: 'grokbot.connection', connection }, { kind: 'app' });
+        for (const [id, s] of this.agents) if (s.agent.provider === 'grokbot') this.emitAgent(id);
+      },
+    });
   }
+
+  /** Contract v1.19: the Grok Bot connection (REST under /api/grokbot/connection). */
+  readonly grokbot: FakeGrokConnection;
 
   // ---------------------------------------------------------------- events
 
@@ -216,9 +234,9 @@ export class FakeHub {
       } else if (!this.webhooks.has(id)) {
         unavailable = true;
         statusReason = 'No webhook key is stored for this Grok Bot';
-      } else if (!this.opts.gatewayOn) {
+      } else if (!this.grokbot.gatewayOn) {
         unavailable = true;
-        statusReason = 'The Grok Bot gateway is off. Set GATEWAY_TOKEN and GATEWAY_PUBLIC_HOST';
+        statusReason = 'The Grok Bot connection is off. Turn it on with Connect Grok Bot on the Agents screen.';
       }
     }
     return {
@@ -1383,6 +1401,7 @@ export class FakeHub {
 
   /** Stop every turn and timer. */
   shutdown() {
+    this.grokbot.shutdown();
     for (const id of this.runtime.keys()) this.stopRoom(id);
     this.tokens.clear();
     this.closed = true;

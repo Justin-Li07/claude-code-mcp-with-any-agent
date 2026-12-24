@@ -1,5 +1,5 @@
 import { authHeader, isValidToken, memorySession, type SessionStore } from './session';
-import type { Agent, Approval, ApprovalDiff, Message, Note, Notice, Provider, Room, Task, Usage } from './types';
+import type { Agent, Approval, ApprovalDiff, GrokBotConnection, Message, Note, Notice, Provider, Room, Task, Usage } from './types';
 
 export interface AgentCreate {
   name: string;
@@ -178,6 +178,19 @@ export function createApi(opts: ApiOptions = {}) {
     deleteNote: (id: string) => request<void>('DELETE', `/notes/${enc(id)}`),
     /** The last 50, newest first. */
     notices: () => request<Notice[]>('GET', '/notices'),
+
+    // Contract v1.19: Grok Bot connection
+    grokbotConnection: () => request<GrokBotConnection>('GET', '/grokbot/connection'),
+    /** Resolves once `waiting` or `failed`, which can take about a minute. There is no client timeout. */
+    grokbotConnectionOn: (body: { autoStart?: boolean } = {}) => request<GrokBotConnection>('POST', '/grokbot/connection/on', body),
+    grokbotConnectionOff: () => request<GrokBotConnection>('POST', '/grokbot/connection/off', {}),
+    grokbotNewPassword: () => request<GrokBotConnection>('POST', '/grokbot/connection/new-password', {}),
+    grokbotSetAutoStart: (autoStart: boolean) => request<GrokBotConnection>('PATCH', '/grokbot/connection', { autoStart }),
+    /**
+     * The Authorization value for Grok's custom connector. Call only to put it straight on the
+     * clipboard; never keep, show, log or store it. 404 no_password if there is none.
+     */
+    grokbotAuthorization: () => request<{ headerName: 'Authorization'; value: string }>('GET', '/grokbot/connection/authorization'),
   };
 }
 

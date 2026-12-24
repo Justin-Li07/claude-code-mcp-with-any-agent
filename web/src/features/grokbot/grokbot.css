@@ -1,0 +1,324 @@
+/* Connect Grok Bot. Uses only --t-* theme tokens, so it follows the dark and light themes. */
+
+.gc {
+  background: var(--t-surface);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius);
+  padding: var(--t-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-3);
+  min-width: 0;
+  font-family: var(--t-font);
+  font-size: var(--t-text-base);
+  color: var(--t-text);
+  max-width: 52rem;
+}
+
+.gc p {
+  margin: 0;
+}
+
+.gc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+}
+
+.gc-title {
+  margin: 0;
+  font-size: var(--t-text-lg);
+}
+
+.gc-title:focus-visible {
+  outline: 2px solid var(--t-focus);
+  outline-offset: 2px;
+}
+
+.gc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-2);
+  padding: 2px var(--t-space-3);
+  border-radius: 999px;
+  border: 1px solid var(--t-border-strong);
+  font-size: var(--t-text-sm);
+  font-weight: 600;
+  background: var(--t-surface-2);
+}
+
+.gc-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--t-text-faint);
+  flex: none;
+}
+
+.gc-pill-connected .gc-dot {
+  background: var(--t-ok);
+}
+.gc-pill-waiting .gc-dot,
+.gc-pill-starting .gc-dot {
+  background: var(--t-busy);
+}
+.gc-pill-failed {
+  border-color: var(--t-danger);
+  color: var(--t-danger);
+}
+.gc-pill-failed .gc-dot {
+  background: var(--t-danger);
+}
+
+.gc-body,
+.gc-steps-wrap,
+.gc-manage,
+.gc-opens {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+.gc-strong {
+  font-weight: 600;
+}
+
+.gc-muted {
+  color: var(--t-text-muted);
+  font-size: var(--t-text-sm);
+}
+
+.gc-wrap {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.gc-list {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+}
+
+.gc-box {
+  padding: var(--t-space-3);
+  border-radius: var(--t-radius-sm);
+  border: 1px solid var(--t-border);
+  border-left-width: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gc-box-info {
+  background: var(--t-info-soft);
+  border-left-color: var(--t-iris);
+}
+.gc-box-ok {
+  background: var(--t-surface-2);
+  border-left-color: var(--t-ok);
+}
+.gc-box-warn {
+  background: var(--t-warn-soft);
+  border-color: var(--t-warn);
+  border-left-width: 6px;
+}
+.gc-box-error {
+  background: var(--t-danger-soft);
+  border-left-color: var(--t-danger);
+}
+
+.gc-changed .gc-strong {
+  font-size: var(--t-text-lg);
+}
+
+.gc-urls {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+.gc-urls dt {
+  font-weight: 600;
+  font-size: var(--t-text-sm);
+}
+.gc-urls dd {
+  margin: 0;
+  min-width: 0;
+}
+.gc-old {
+  text-decoration: line-through;
+  color: var(--t-text-muted);
+}
+
+.gc-actions-start {
+  justify-content: flex-start;
+}
+
+.gc-big {
+  font-size: var(--t-text-lg);
+  padding: var(--t-space-2) var(--t-space-5);
+  min-height: 2.75rem;
+}
+
+.gc-progress-row {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+}
+
+.gc-progress {
+  width: 100%;
+  max-width: 28rem;
+  height: 0.5rem;
+  accent-color: var(--t-accent);
+}
+
+.gc-steps {
+  margin: 0;
+  padding-left: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.gc-steps > li {
+  padding-left: var(--t-space-1);
+  min-width: 0;
+}
+
+.gc-sub {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  margin-top: var(--t-space-2);
+}
+
+.gc-menu {
+  font-weight: 700;
+}
+
+.gc-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) var(--t-space-2);
+  min-width: 0;
+}
+
+.gc-value-label {
+  font-weight: 600;
+}
+
+.gc-value-text {
+  font-family: var(--t-font-mono);
+  background: var(--t-bg-sunken);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  padding: 2px var(--t-space-2);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.gc-plain {
+  font-family: var(--t-font);
+  word-break: normal;
+}
+
+.gc-hidden-value {
+  letter-spacing: 0.1em;
+  user-select: none;
+}
+
+.gc-copy-ok {
+  color: var(--t-ok);
+  font-size: var(--t-text-sm);
+}
+
+.gc-copy-failed {
+  color: var(--t-danger);
+  font-size: var(--t-text-sm);
+  flex-basis: 100%;
+}
+
+.gc-full {
+  flex-basis: 100%;
+}
+
+.gc-details {
+  font-size: var(--t-text-sm);
+}
+
+.gc-more summary {
+  cursor: pointer;
+  color: var(--t-text-muted);
+  font-size: var(--t-text-sm);
+  padding: var(--t-space-1) 0;
+}
+.gc-more summary:focus-visible {
+  outline: 2px solid var(--t-focus);
+  outline-offset: 2px;
+}
+.gc-more[open] > :not(summary) {
+  margin-top: var(--t-space-2);
+}
+
+.gc-setting {
+  border-top: 1px solid var(--t-border);
+  padding-top: var(--t-space-2);
+}
+
+.gc-manage {
+  border-top: 1px solid var(--t-border);
+  padding-top: var(--t-space-3);
+}
+
+/* On a Grok Bot card whose connection is off. */
+.gc-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  padding: var(--t-space-2) var(--t-space-3);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-warn-soft);
+  border-left: 3px solid var(--t-warn);
+  font-size: var(--t-text-sm);
+}
+
+.gc-card p {
+  margin: 0;
+}
+
+.gc-link {
+  font: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--t-text);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.gc-link:focus-visible {
+  outline: 2px solid var(--t-focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+  .gc {
+    padding: var(--t-space-3);
+  }
+  .gc-big {
+    width: 100%;
+  }
+  .gc-steps {
+    padding-left: 1.1rem;
+  }
+}
