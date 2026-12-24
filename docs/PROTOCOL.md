@@ -1,9 +1,13 @@
-# Backend/frontend contract (v1.12)
+# Backend/frontend contract (v1.13)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
 Build order: phase 1 is everything except the Teams section; phase 2 is Teams; phase 3 is AFK mode. Phase 1 is frozen at v1.6: only fixes for contradictions, security or an owner decision from here.
 This file is the source of truth. The backend owns it; propose changes to the backend before relying on them.
+
+## The owner's test of success
+
+The owner connects their agents, has them chat briefly about something simple, then opens an agent's own app, asks what the others said, and gets the same answer as the chat shows. This belongs to phase 1.
 
 ## Layout
 
@@ -44,6 +48,7 @@ interface Room {
   projectPath: string | null; // absolute folder the agents work in
   agentIds: string[]; paused: boolean; createdAt: string;
   access: 'read' | 'edit'; // what agents may do in projectPath; default 'read'
+  recall: boolean; // Grok Bots may look this room up later; default false
   shareToGitHub: boolean; // always false in phase 1; phase 2 adds it to POST and PATCH rooms
   team: Team | null; // null for an ordinary room
 }
@@ -81,8 +86,8 @@ JSON under `/api`. Errors: `{ "error": { "code": string, "message": string } }` 
 | `PATCH /api/agents/:id` | `{ name?, model?, instructions?, webhookUrl?, webhookKey? }` | `Agent` |
 | `DELETE /api/agents/:id` | | 204 |
 | `GET /api/rooms` | | `Room[]` |
-| `POST /api/rooms` | `{ name, projectPath?, agentIds, access? }` | `Room` |
-| `PATCH /api/rooms/:id` | `{ name?, agentIds?, access? }` | `Room` |
+| `POST /api/rooms` | `{ name, projectPath?, agentIds, access?, recall? }` | `Room` |
+| `PATCH /api/rooms/:id` | `{ name?, agentIds?, access?, recall? }` | `Room` |
 | `DELETE /api/rooms/:id` | | 204 |
 | `GET /api/rooms/:id/messages?before=<id>&limit=50` | | `Message[]`, oldest first |
 | `POST /api/rooms/:id/messages` | `{ text, replyTo? }` | `Message` |
@@ -184,6 +189,12 @@ Publishing means anything that leaves the project for others to see or use: push
 - `ask_agent` takes `{ roomId, agentId, text, timeoutSeconds? }` and waits for the reply: 120 seconds by default, 600 at most. A value outside 1 to 600 returns an error. On timeout it returns the message as it stands and the turn continues. In a paused room it returns an error.
 - The stdio server is a thin client of the running hub, so both transports share one hub and database. If the hub is not running, its tools return an error that says so.
 
+### Asking from an agent's own app
+
+- Codex and Claude Code connect to the stdio server on this computer and use `list_rooms` and `read_messages`. Their descriptions tell the agent to use them when the owner asks what other agents said. Neither needs a tunnel.
+- Grok Bots use `recall` through the gateway.
+- The ChatGPT website and phone app run in the cloud and cannot reach this computer, so they are not covered. The owner uses Codex for GPT.
+
 ## Host and Origin checks
 
 - They cover `/api`, `/mcp` and the `/ws` upgrade. Failures return 403 `forbidden_host` or `forbidden_origin`.
@@ -217,6 +228,8 @@ Official references: `docs.grok.com/grok-bot/routine-triggers`, `/mcp`, `/comput
 - A missing or wrong bearer token returns 401. A wrong `Host` or any `Origin` returns 403. An unknown, expired or used `turnToken` always gives the same tool error, `invalid_turn`.
 - Limits: 256 KB per request (413), 100,000 characters per reply (tool error), 120 requests a minute in total and 30 a minute per `turnToken` (429). They are not per address, because every tunnel request comes from the same one. Failed bearer checks have their own limit of 30 a minute, so they cannot use up the allowance of valid requests.
 - Tools: `read_turn { turnToken, limit? }` returns the latest messages in that room, 1 to 50 and 50 by default; other values return an error. It includes system messages but not the bot's own empty message, and no tasks, usage or agent details. `submit_reply { turnToken, text }` accepts one reply. Neither exposes files, other rooms, settings or `projectPath`.
+- `recall { room?, limit? }` lets a Grok Bot answer the owner in its own app, outside a turn, so it takes no `turnToken`. Without `room` it lists the names of rooms with `recall` on; with a room's name it returns the latest messages there, with the same limits and content as `read_turn`. Rooms with `recall` off are never listed, and asking for one gives the same error as a room that does not exist. If names repeat, it returns an error asking for the id, which the list includes.
+- All Grok Bots on the owner's account share one connector, so any of them can look up a room with `recall` on. The setting says so. It is off by default, can be turned on only while a room has a `grokbot`, and only the owner can change it.
 
 ### Setup
 
