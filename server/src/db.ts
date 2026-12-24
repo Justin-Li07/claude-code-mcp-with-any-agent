@@ -185,6 +185,8 @@ interface ApprovalRow {
   note: string | null;
   created_at: string;
   decided_at: string | null;
+  standing: number | null;
+  covered_by: string | null;
 }
 
 function toApproval(r: ApprovalRow): Approval {
@@ -199,6 +201,8 @@ function toApproval(r: ApprovalRow): Approval {
     note: r.note,
     createdAt: r.created_at,
     decidedAt: r.decided_at,
+    standing: !!r.standing,
+    coveredBy: r.covered_by ?? null,
   };
 }
 
@@ -368,6 +372,9 @@ export class Store {
     const approvalCols = (this.db.prepare('PRAGMA table_info(approvals)').all() as { name: string }[]).map((c) => c.name);
     // The exact remote URL a push was requested for. Never returned by the API.
     if (!approvalCols.includes('push_url')) this.db.exec('ALTER TABLE approvals ADD COLUMN push_url TEXT');
+    // Phase 3: set only by the hub, for AFK sessions' standing approvals and the pushes they covered.
+    if (!approvalCols.includes('standing')) this.db.exec('ALTER TABLE approvals ADD COLUMN standing INTEGER NOT NULL DEFAULT 0');
+    if (!approvalCols.includes('covered_by')) this.db.exec('ALTER TABLE approvals ADD COLUMN covered_by TEXT');
     // Phase 3: lessons from AFK sessions are notes marked as such. Older builds ignore the column.
     const noteCols = (this.db.prepare('PRAGMA table_info(notes)').all() as { name: string }[]).map((c) => c.name);
     if (!noteCols.includes('lesson')) this.db.exec('ALTER TABLE notes ADD COLUMN lesson INTEGER NOT NULL DEFAULT 0');
@@ -473,8 +480,8 @@ export class Store {
 
   insertApproval(a: Approval, pushUrl: string | null = null): void {
     this.db
-      .prepare('INSERT INTO approvals (id, room_id, agent_id, title, details, push, status, note, created_at, decided_at, push_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(a.id, a.roomId, a.agentId, a.title, a.details, a.push ? JSON.stringify(a.push) : null, a.status, a.note, a.createdAt, a.decidedAt, pushUrl);
+      .prepare('INSERT INTO approvals (id, room_id, agent_id, title, details, push, status, note, created_at, decided_at, push_url, standing, covered_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(a.id, a.roomId, a.agentId, a.title, a.details, a.push ? JSON.stringify(a.push) : null, a.status, a.note, a.createdAt, a.decidedAt, pushUrl, a.standing ? 1 : 0, a.coveredBy);
   }
 
   /** The exact remote URL recorded when a push was requested, or null. */

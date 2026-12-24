@@ -893,6 +893,16 @@ export class Hub extends EventEmitter {
     return this.store.listAfk<AfkInternal>(roomId).map((s) => publicAfk(this.afkRunning.get(roomId)?.id === s.id ? this.afkRunning.get(roomId)! : s));
   }
 
+  /** GET /api/afk?status=: sessions in every room, newest first. */
+  listAllAfk(status: unknown): AfkSession[] {
+    if (status !== null && status !== undefined && !['running', 'finished', 'stopped', 'limit', 'stuck'].includes(status as string))
+      throw new HubError(400, 'invalid_request', 'status must be running, finished, stopped, limit or stuck');
+    return this.store
+      .listAfk<AfkInternal>()
+      .map((x) => publicAfk(this.afkRunning.get(x.roomId)?.id === x.id ? this.afkRunning.get(x.roomId)! : x))
+      .filter((x) => !status || x.status === status);
+  }
+
   /** Agents whose CLI gets the hub's tools, so they can drive a session. */
   private canDrive(agentId: string): boolean {
     const a = this.record(agentId);
@@ -981,6 +991,8 @@ export class Hub extends EventEmitter {
           note: `Standing approval for AFK session ${id}`,
           createdAt: s.startedAt,
           decidedAt: s.startedAt,
+          standing: true,
+          coveredBy: null,
         };
         this.store.insertApproval(a);
         this.emitApproval(a);
@@ -1175,21 +1187,40 @@ export class Hub extends EventEmitter {
    * Ends a session. Queued turns in its room are dropped (the running one is stopped only when
    * the owner stops it); running turns in its teams finish. The worktree and branch are kept.
    */
-  private async endAfk(s: AfkInternal, status: Exclude<AfkSession['status'], 'running'>, reason: string, abortRoomTurn = false): Promise<AfkSession> {
+  private async endAfk(s: AfkInternal, status: Exclude<AfkSession['status'], 'running'>, reason: string, ownerStop = false): Promise<AfkSession> {
     if (s.status !== 'running') return publicAfk(s);
     s.status = status;
     s.endReason = reason;
     s.endedAt = nowIso();
+    if (ownerStop) {
+      // The owner's stop really stops: turns in the room and the session's teams are cancelled
+      // with the room Stop's own code, and those teams stop. Files already changed stay.
+      s.cancelled = [];
+      for (const r of this.afkRooms(s)) {
+        const rt = this.runtimes.get(r);
+        if (!rt) continue;
+        if (rt.running) s.cancelled.push({ roomId: r, agentId: rt.running.agentId, running: true });
+        for (const q of rt.queue) s.cancelled.push({ roomId: r, agentId: q.agentId, running: false });
+      }
+      for (const id of s.teamIds) {
+        const team = this.store.getRoom(id);
+        if (!team?.team) continue;
+        if (!teamEnded(team)) {
+          this.setTeam(id, { status: 'stopped' });
+          this.postSystem(team.team.parentRoomId, `Team ${id} was stopped before it finished.`);
+        }
+        this.cancelTurns(id, 'The owner stopped the AFK session');
+      }
+      this.cancelTurns(s.roomId, 'The owner stopped the AFK session');
+      this.activateTeams();
+    }
     if (this.afkRunning.get(s.roomId) === s) this.afkRunning.delete(s.roomId);
     for (const t of this.afkTimers.get(s.id)?.values() ?? []) clearTimeout(t);
     this.afkTimers.delete(s.id);
     this.afkAwake.get(s.id)?.();
     this.afkAwake.delete(s.id);
     const rt = this.runtimes.get(s.roomId);
-    if (rt) {
-      this.dropQueued(rt, () => true, 'The AFK session ended');
-      if (abortRoomTurn) rt.running?.abort.abort();
-    }
+    if (rt) this.dropQueued(rt, () => true, 'The AFK session ended');
     if (this.store.getRoom(s.roomId)) this.store.setStreak(s.roomId, 0);
     s.hubReport = buildHubReport(s, await this.afkReportContext(s));
     this.saveAfk(s);
@@ -1366,8 +1397,8 @@ export class Hub extends EventEmitter {
     if (!standing) this.approvalSlot(agentId, roomId, title);
     const created = nowIso();
     const a: Approval = standing
-      ? { id: newId('apr'), roomId, agentId, title, details, push, status: 'approved', note: `Approved in advance by the AFK session's standing approval ${standing}`, createdAt: created, decidedAt: created }
-      : { id: newId('apr'), roomId, agentId, title, details, push, status: 'pending', note: null, createdAt: created, decidedAt: null };
+      ? { id: newId('apr'), roomId, agentId, title, details, push, status: 'approved', note: `Approved in advance by the AFK session's standing approval ${standing}`, createdAt: created, decidedAt: created, standing: false, coveredBy: standing }
+      : { id: newId('apr'), roomId, agentId, title, details, push, status: 'pending', note: null, createdAt: created, decidedAt: null, standing: false, coveredBy: null };
     this.store.insertApproval(a, pushUrl);
     this.emitApproval(a);
     if (standing) return a;
@@ -2109,9 +2140,14 @@ export class Hub extends EventEmitter {
         this.activateTeams();
       }
     }
+    this.cancelTurns(roomId, 'The room was stopped');
+  }
+
+  /** Drops a room's queued turns and cancels its running one. Grok Bot tokens expire with the turn. */
+  private cancelTurns(roomId: string, reason: string): void {
     const rt = this.runtimes.get(roomId);
     if (!rt) return;
-    this.dropQueued(rt, () => true, 'The room was stopped');
+    this.dropQueued(rt, () => true, reason);
     rt.running?.abort.abort();
   }
 

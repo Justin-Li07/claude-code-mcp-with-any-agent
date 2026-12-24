@@ -191,6 +191,10 @@ export interface Approval {
   note: string | null;
   createdAt: string;
   decidedAt: string | null;
+  /** Phase 3: true only for an AFK session's standing approval. Set only by the hub. */
+  standing: boolean;
+  /** Phase 3: the standing approval that approved this push. Set only by the hub. */
+  coveredBy: string | null;
 }
 
 export interface Notice {
