@@ -42,7 +42,33 @@ export interface ConnectionControl {
   environmentInvalid?: boolean;
   /** The authorization route fails with 500 the next time (a credential store failure). */
   failAuthorization?: boolean;
+  /** Contract v1.21: the next `on` acts as if ngrok refused the pasted token (only with one stored). */
+  refuseToken?: boolean;
+  /** The next PUT or DELETE of the ngrok token fails with 503 (a credential store failure). */
+  failTokenStore?: boolean;
 }
+
+/** Same rules as the hub's parseNgrokToken: the token alone, or the dashboard's whole command. */
+export function parseNgrokToken(text: unknown): string | null {
+  if (typeof text !== 'string' || text.length > 1000) return null;
+  const words = text
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.replace(/^["']+|["']+$/g, ''))
+    .filter(Boolean);
+  let token: string | undefined;
+  const i = words.findIndex((w) => w.toLowerCase() === 'add-authtoken');
+  if (i >= 0) {
+    if (i < 2 || words[i - 1]!.toLowerCase() !== 'config' || !/(^|[\\/])ngrok(\.exe)?$/i.test(words[i - 2]!) || words.length !== i + 2) return null;
+    token = words[i + 1];
+  } else if (words.length === 1) {
+    token = words[0];
+  }
+  return token && /^[A-Za-z0-9_-]{20,200}$/.test(token) ? token : null;
+}
+
+const TOKEN_REFUSED =
+  'ngrok did not accept the token you pasted in the app. Copy it again from "Your Authtoken" (dashboard.ngrok.com/get-started/your-authtoken), paste it under Grok Bot connection, then try again.';
 
 const DEFAULT_MESSAGES: Record<GrokBotConnectionError, string> = {
   ngrok_missing: 'ngrok was not found on this computer.',
@@ -65,6 +91,10 @@ export class FakeGrokConnection {
   private nextError: { code: string; message: string } | null = null;
   private ownerTunnelNext = false;
   private failAuthorizationNext = false;
+  /** The pasted ngrok token: kept only in this object, never logged, returned or put in an event. */
+  private ngrokToken: string | null = null;
+  private refuseTokenNext = false;
+  private failTokenStoreNext = false;
   private starting: Promise<GrokBotConnection> | null = null;
   private resolveStart: ((c: GrokBotConnection) => void) | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -80,6 +110,7 @@ export class FakeGrokConnection {
       serverUrl: null,
       headerName: 'Authorization',
       hasPassword: false,
+      hasNgrokToken: false,
       autoStart: false,
       setBy: 'app',
       tunnel: null,
@@ -151,8 +182,11 @@ export class FakeGrokConnection {
 
   private finishStart(autoStart: boolean): GrokBotConnection {
     if (!this.password) this.makePassword();
-    const err = this.nextError;
+    let err = this.nextError;
     this.nextError = null;
+    if (this.refuseTokenNext && this.ngrokToken) err = { code: 'ngrok_signed_out', message: TOKEN_REFUSED };
+    else if (err?.code === 'ngrok_signed_out' && this.ngrokToken) err = { code: 'ngrok_signed_out', message: TOKEN_REFUSED };
+    this.refuseTokenNext = false;
     if (err) {
       this.set({ state: 'failed', error: err, serverUrl: null, tunnel: null });
       return this.view();
@@ -218,6 +252,34 @@ export class FakeGrokConnection {
     return { headerName: 'Authorization', value: `Bearer ${this.password}` };
   }
 
+  /** PUT /api/grokbot/connection/ngrok-token. Neither turns the connection on nor off. */
+  setNgrokToken(body: Record<string, unknown>): GrokBotConnection {
+    this.requireApp();
+    const token = parseNgrokToken(body.text);
+    // The message never repeats what was pasted.
+    if (!token)
+      throw new HubError(400, 'invalid_ngrok_token', 'That does not look like an ngrok authtoken. Copy the token, or the whole "ngrok config add-authtoken" line, from your ngrok dashboard');
+    if (this.failTokenStoreNext) {
+      this.failTokenStoreNext = false;
+      throw new HubError(503, 'credential_store_unavailable', 'The token could not be saved in the credential store.');
+    }
+    this.ngrokToken = token;
+    this.set({ hasNgrokToken: true });
+    return this.view();
+  }
+
+  /** DELETE /api/grokbot/connection/ngrok-token */
+  deleteNgrokToken(): GrokBotConnection {
+    this.requireApp();
+    if (this.failTokenStoreNext) {
+      this.failTokenStoreNext = false;
+      throw new HubError(503, 'credential_store_unavailable', 'The token could not be removed from the credential store.');
+    }
+    this.ngrokToken = null;
+    this.set({ hasNgrokToken: false });
+    return this.view();
+  }
+
   private markConnected(emit = true) {
     this.lastUsedUrl = this.c.serverUrl;
     const next = {
@@ -276,6 +338,8 @@ export class FakeGrokConnection {
     if (typeof b.startMs === 'number' && b.startMs >= 0) this.startMs = b.startMs;
     if (b.ownerTunnel !== undefined) this.ownerTunnelNext = b.ownerTunnel === true;
     if (b.failAuthorization !== undefined) this.failAuthorizationNext = b.failAuthorization === true;
+    if (b.refuseToken !== undefined) this.refuseTokenNext = b.refuseToken === true;
+    if (b.failTokenStore !== undefined) this.failTokenStoreNext = b.failTokenStore === true;
     if (b.environment !== undefined) this.setEnvironment(b.environment === true, b.environmentInvalid === true);
     if (b.restart) {
       this.cancelStart();

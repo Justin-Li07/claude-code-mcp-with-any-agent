@@ -9,29 +9,30 @@ export interface ErrorHelp {
   retry: string;
   /** Show the hub's own message as details (ngrok_failed and unknown codes). */
   showDetails?: boolean;
-  /**
-   * GAP: server/README.md gives the steps (Microsoft Store, then `ngrok config add-authtoken ...`
-   * from the ngrok dashboard) but no link, so no link is shown. The root README links ngrok.com;
-   * add a link only once the contract or server/README.md gives one.
-   */
-  gap?: true;
 }
+
+/** Links from the contract, section "ngrok sign-in in the app". Opened in a new tab with noopener noreferrer. */
+export const NGROK_LINKS = {
+  /** Microsoft Store page for ngrok (the link on ngrok's own download page). */
+  store: 'https://apps.microsoft.com/detail/9mvs1j51gmk6',
+  download: 'https://ngrok.com/download',
+  /** Where the owner's authtoken is, after signing in to ngrok. */
+  token: 'https://dashboard.ngrok.com/get-started/your-authtoken',
+} as const;
 
 /** No setting names, commands or links that the contract and server README do not give. */
 export const ERROR_HELP: Record<GrokBotConnectionError, ErrorHelp> = {
   ngrok_missing: {
     title: 'ngrok is not installed',
     what: 'The app uses a free program called ngrok to make the web address Grok uses. It could not find ngrok on this computer.',
-    next: 'Install ngrok from the Microsoft Store, then press Try again. If ngrok then needs signing in, this page will say how.',
+    next: 'Get ngrok from the Microsoft Store with the button below, then press Try again. If ngrok then needs signing in, this page will show you how.',
     retry: 'Try again',
-    gap: true,
   },
   ngrok_signed_out: {
     title: 'ngrok is not signed in',
     what: 'ngrok is installed, but it is not signed in to an ngrok account, so it cannot make a web address.',
-    next: 'Sign ngrok in once: on your ngrok dashboard, copy the line that starts with ngrok config add-authtoken, paste it into a Command Prompt and press Enter. Then press Try again.',
+    next: 'Paste your ngrok token below, once. The app keeps it safe and uses it each time it starts ngrok.',
     retry: 'Try again',
-    gap: true,
   },
   ngrok_busy: {
     title: 'Another ngrok is already running',

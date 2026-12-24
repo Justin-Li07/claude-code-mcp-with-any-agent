@@ -1,5 +1,5 @@
 import { authHeader, isValidToken, memorySession, type SessionStore } from './session';
-import type { Agent, AgentOption, Approval, ApprovalDiff, GrokBotConnection, Message, Note, Notice, Provider, Room, Task, Usage } from './types';
+import type { Agent, AgentOption, Approval, ApprovalDiff, GrokBotConnection, GrokBotInvite, Message, Note, Notice, PendingGrokBot, Provider, Room, Task, Usage } from './types';
 
 export interface AgentCreate {
   name: string;
@@ -201,6 +201,25 @@ export function createApi(opts: ApiOptions = {}) {
      * clipboard; never keep, show, log or store it. 404 no_password if there is none.
      */
     grokbotAuthorization: () => request<{ headerName: 'Authorization'; value: string }>('GET', '/grokbot/connection/authorization'),
+
+    // Contract v1.21: ngrok sign-in in the app
+    /**
+     * Stores the owner's ngrok authtoken (the token alone, or the dashboard's whole command).
+     * Write-only: pass it straight through; never keep, show, log or store it. 400 invalid_ngrok_token.
+     */
+    grokbotSetNgrokToken: (text: string) => request<GrokBotConnection>('PUT', '/grokbot/connection/ngrok-token', { text }),
+    grokbotDeleteNgrokToken: () => request<GrokBotConnection>('DELETE', '/grokbot/connection/ngrok-token'),
+
+    // Contract v1.22: adding a Grok Bot by one message
+    grokbotInvite: () => request<GrokBotInvite>('GET', '/grokbot/invite'),
+    /** Opens a 10-minute join window and returns the message. 409 connection_off. */
+    grokbotOpenInvite: () => request<GrokBotInvite>('POST', '/grokbot/invite', {}),
+    grokbotCloseInvite: () => request<void>('DELETE', '/grokbot/invite'),
+    grokbotPending: () => request<PendingGrokBot[]>('GET', '/grokbot/pending'),
+    /** The one box. Write-only text (it may hold the webhook key): never keep, show, log or store it. */
+    grokbotPaste: (id: string, text: string) => request<PendingGrokBot>('POST', `/grokbot/pending/${enc(id)}/paste`, { text }),
+    grokbotAllow: (id: string, name?: string) => request<Agent>('POST', `/grokbot/pending/${enc(id)}/allow`, name ? { name } : {}),
+    grokbotRefuse: (id: string) => request<void>('DELETE', `/grokbot/pending/${enc(id)}`),
   };
 }
 

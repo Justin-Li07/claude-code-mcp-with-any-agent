@@ -103,7 +103,11 @@ export type HubEvent =
   // Contract v1.19
   | { type: 'grokbot.connection'; connection: GrokBotConnection } // app-wide socket, on every change
   // Contract v1.20
-  | { type: 'agent-options.updated'; options: AgentOption[] }; // app-wide socket, after a check that changed anything
+  | { type: 'agent-options.updated'; options: AgentOption[] } // app-wide socket, after a check that changed anything
+  // Contract v1.22: adding a Grok Bot by one message (app-wide socket)
+  | { type: 'grokbot.invite'; invite: GrokBotInvite } // message is always null in events
+  | { type: 'grokbot.pending'; pending: PendingGrokBot }
+  | { type: 'grokbot.pending.deleted'; id: string };
 
 /** WebSocket close code: room is missing or deleted. Never reconnect after it. */
 export const CLOSE_ROOM_GONE = 4404;
@@ -263,6 +267,8 @@ export interface GrokBotConnection {
   serverUrl: string | null;
   headerName: 'Authorization';
   hasPassword: boolean;
+  /** Contract v1.21: the owner pasted an ngrok authtoken into the app. The token is never returned. */
+  hasNgrokToken: boolean;
   autoStart: boolean;
   setBy: 'app' | 'environment';
   tunnel: 'hub' | 'owner' | null;
@@ -297,4 +303,30 @@ export interface AgentOption {
   /** The owner's existing agents of this provider (not team helpers). */
   agentIds: string[];
   setup: { install: SetupStep; signIn: SetupStep };
+}
+
+// ------------------------------------------------------------------ contract v1.22: adding a Grok Bot by one message
+
+export interface GrokBotInvite {
+  /** A join window is open. */
+  open: boolean;
+  /** 10 minutes after Add Grok Bot was clicked. */
+  expiresAt: string | null;
+  /** The message to paste to the bot: only in the POST response, null everywhere else. Holds no secret. */
+  message: string | null;
+}
+
+export interface PendingGrokBot {
+  /** "pending-..."; not an agent id. */
+  id: string;
+  /** Written by the bot: untrusted text, shown as plain text only. */
+  name: string;
+  /** Host of the routine's POST to address, once known. */
+  webhookHost: string | null;
+  has: { url: boolean; key: boolean };
+  /** What the owner still needs to paste; empty means Allow is possible. */
+  missing: ('url' | 'key')[];
+  createdAt: string;
+  /** Pending bots are dropped after 24 hours. */
+  expiresAt: string;
 }

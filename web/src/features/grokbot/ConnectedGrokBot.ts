@@ -12,6 +12,8 @@ export function grokConnectionDeps(api: Api, app: AppController): GrokConnection
     newPassword: () => api.grokbotNewPassword(),
     setAutoStart: (v) => api.grokbotSetAutoStart(v),
     authorization: () => api.grokbotAuthorization(),
+    setNgrokToken: (text) => api.grokbotSetNgrokToken(text),
+    deleteNgrokToken: () => api.grokbotDeleteNgrokToken(),
     subscribe: (cb) => {
       const offEvents = app.subscribeEvents((e) => {
         if (e.type === 'grokbot.connection') cb(e.connection);

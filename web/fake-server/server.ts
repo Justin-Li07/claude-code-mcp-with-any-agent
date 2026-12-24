@@ -218,6 +218,8 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     ['POST', /^\/api\/grokbot\/connection\/off$/, () => [200, hub.grokbot.off()]],
     ['POST', /^\/api\/grokbot\/connection\/new-password$/, () => [200, hub.grokbot.newPassword()]],
     ['GET', /^\/api\/grokbot\/connection\/authorization$/, () => [200, hub.grokbot.authorization()]],
+    ['PUT', /^\/api\/grokbot\/connection\/ngrok-token$/, (_m, b) => [200, hub.grokbot.setNgrokToken(b)]],
+    ['DELETE', /^\/api\/grokbot\/connection\/ngrok-token$/, () => [200, hub.grokbot.deleteNgrokToken()]],
   ];
   const controlRoutes: [string, RegExp, Handler][] = [
     ['POST', /^\/__fake\/drop-sockets$/, (_m, b) => [200, { dropped: dropSockets(b.roomId as string | null | undefined) }]],

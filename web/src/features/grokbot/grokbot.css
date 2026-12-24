@@ -311,12 +311,64 @@
   outline-offset: 2px;
 }
 
+/* ngrok sign-in in the app (contract v1.21). */
+.gc-ngrok,
+.gc-token {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+.gc-outlink {
+  text-decoration: none;
+}
+.gc a:not(.tf-btn) {
+  color: var(--t-text);
+  text-decoration: underline;
+}
+.gc a:focus-visible {
+  outline: 2px solid var(--t-focus);
+  outline-offset: 2px;
+}
+.gc-token-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  align-items: center;
+  margin-top: var(--t-space-1);
+}
+.gc-token-input {
+  flex: 1 1 14rem;
+  min-width: 0;
+  font: inherit;
+  color: var(--t-text);
+  background: var(--t-bg-sunken);
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  padding: var(--t-space-2) var(--t-space-3);
+}
+.gc-token-input:focus-visible {
+  outline: 2px solid var(--t-focus);
+  outline-offset: 1px;
+}
+.gc-token-input[aria-invalid='true'] {
+  border-color: var(--t-danger);
+}
+.gc-copy-failed:empty {
+  display: none;
+}
+
 @media (max-width: 480px) {
   .gc {
     padding: var(--t-space-3);
   }
   .gc-big {
     width: 100%;
+  }
+  .gc-token-row > .tf-btn,
+  .gc-outlink {
+    width: 100%;
+    justify-content: center;
   }
   .gc-steps {
     padding-left: 1.1rem;
