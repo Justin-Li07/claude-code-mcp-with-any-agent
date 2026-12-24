@@ -553,3 +553,44 @@ describe('restart', () => {
     }
   });
 });
+
+describe('web app', () => {
+  it('shows a short page when web/dist is missing', async () => {
+    t = await startTestApp({ webDist: null });
+    const r = await fetch(`${t.base}/`);
+    expect(r.status).toBe(200);
+    expect(await r.text()).toContain('npm run build');
+    expect((await fetch(`${t.base}/api/nope`)).body).toBeTruthy();
+    expect((await fetch(`${t.base}/api/nope`)).status).toBe(404);
+  });
+
+  it('serves web/dist with a CSP, falls back to index.html, and blocks traversal', async () => {
+    const dist = mkdtempSync(path.join(tmpdir(), 'hub-web-'));
+    try {
+      mkdirSync(path.join(dist, 'assets'));
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(path.join(dist, 'index.html'), '<!doctype html><title>app</title>');
+      writeFileSync(path.join(dist, 'assets', 'app.js'), 'console.log(1)');
+      t = await startTestApp({ webDist: dist });
+      const index = await fetch(`${t.base}/`);
+      expect(index.status).toBe(200);
+      expect(await index.text()).toContain('<title>app</title>');
+      const csp = index.headers.get('content-security-policy')!;
+      expect(csp).toContain("default-src 'self'");
+      expect(csp).toContain("frame-ancestors 'none'");
+      expect(csp).toContain(`ws://127.0.0.1:${t.port}`);
+      const js = await fetch(`${t.base}/assets/app.js`);
+      expect(js.headers.get('content-type')).toMatch(/javascript/);
+      expect((await fetch(`${t.base}/rooms/abc`)).status).toBe(200);
+      expect((await fetch(`${t.base}/missing.js`)).status).toBe(404);
+      expect((await rawRequest(t.port, { path: '/..%2f..%2fpackage.json', headers: { host: `127.0.0.1:${t.port}` } })).status).toBe(404);
+      expect((await rawRequest(t.port, { path: '/', headers: { host: 'evil.example' } })).status).toBe(403);
+      expect((await fetch(`${t.base}/api/health`)).status).toBe(200);
+      expect((await fetch(`${t.base}/api/nope`)).status).toBe(404);
+    } finally {
+      await t?.close();
+      t = undefined;
+      rmSync(dist, { recursive: true, force: true });
+    }
+  });
+});

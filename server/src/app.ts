@@ -58,6 +58,8 @@ export interface AppOptions {
   /** Gateway rate limits (tests can lower them). */
   gatewayLimits?: { perMinute?: number; perToken?: number; failedAuth?: number };
   log?: (line: string) => void;
+  /** Built web app to serve. Default: ../web/dist next to server/, if it exists. null turns it off. */
+  webDist?: string | null;
 }
 
 export interface App {
@@ -129,7 +131,8 @@ export async function createApp(opts: AppOptions): Promise<App> {
 
   let port = opts.port;
   const mcp = createMcpHttpHandler(hub);
-  const handler = createMainHandler({ hub, version: packageVersion(), port: () => port, mcp: mcp.handle });
+  const webDist = opts.webDist === undefined ? (env.WEB_DIST ? path.resolve(env.WEB_DIST) : path.resolve(SERVER_ROOT, '..', 'web', 'dist')) : opts.webDist;
+  const handler = createMainHandler({ hub, version: packageVersion(), port: () => port, mcp: mcp.handle, webDist });
   const server = createServer((req, res) => void handler(req, res));
   server.requestTimeout = 0; // ask_agent can wait up to 10 minutes
   const ws = attachWebSocket(server, hub, () => port);
