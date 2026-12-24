@@ -1,6 +1,10 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 
-/** Accessible modal: labelled, Escape closes, focus moves in and returns, Tab stays inside. */
+/**
+ * Accessible modal: labelled, Escape closes, focus moves in and returns, Tab stays inside.
+ * A route change (a link, the sidebar, Back) closes it without saving, so a dialog never stays
+ * on top of another page or acts on the room the user left.
+ */
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -34,9 +38,12 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
         }
       }
     };
+    const onRoute = () => closeRef.current();
     document.addEventListener('keydown', onKey);
+    window.addEventListener('hashchange', onRoute);
     return () => {
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('hashchange', onRoute);
       prev?.focus?.();
     };
   }, []);
