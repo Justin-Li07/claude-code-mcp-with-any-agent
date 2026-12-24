@@ -254,28 +254,25 @@ describe('RoomForm recall', () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ agentIds: ['claude', 'grokbot'], recall: false }));
   });
 
-  it('removing the last Grok Bot keeps the setting visible and leaves the saved value alone', async () => {
+  it('removing the last Grok Bot hides recall, drops the "still on" note and leaves the saved value alone', async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn().mockResolvedValue(room());
     render(
       <RoomForm mode="edit" room={room({ agentIds: ['claude', 'grokbot'], recall: true })} agents={agents} onSubmit={onSubmit} />,
     );
-    await user.click(screen.getByRole('checkbox', { name: /^grok bot/i }));
     expect(recallBox()).toBeChecked();
-    expect(screen.getByText(/removing the last grok bot/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: /^grok bot/i }));
+    expect(recallBox()).toBeNull();
+    expect(screen.queryByText(/still look up this room/i)).toBeNull();
+    expect(screen.getByText(/no grok bot can look this room up/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /save changes/i }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ agentIds: ['claude'] }));
   });
 
-  it('lets the owner turn it off while removing the last Grok Bot, in the same save', async () => {
+  it('shows the saved value (off), not a fresh default, when a Grok Bot is added back', async () => {
     const user = userEvent.setup();
-    const onSubmit = vi.fn().mockResolvedValue(room());
-    render(
-      <RoomForm mode="edit" room={room({ agentIds: ['claude', 'grokbot'], recall: true })} agents={agents} onSubmit={onSubmit} />,
-    );
+    render(<RoomForm mode="edit" room={room({ agentIds: ['claude'], recall: false })} agents={agents} onSubmit={vi.fn()} />);
     await user.click(screen.getByRole('checkbox', { name: /^grok bot/i }));
-    await user.click(recallBox()!);
-    await user.click(screen.getByRole('button', { name: /save changes/i }));
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ agentIds: ['claude'], recall: false }));
+    expect(recallBox()).not.toBeChecked();
   });
 });

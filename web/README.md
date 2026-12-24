@@ -1,6 +1,6 @@
 # Tessera (web)
 
-Tessera is the chat interface for the agent hub: one room where your Claude works with Gemini, Grok, Grok Bot and GPT agents on a project. It follows `docs/PROTOCOL.md` (v1.6, phase 1).
+Tessera is the chat interface for the agent hub: one room where your Claude works with Gemini, Grok, Grok Bot and GPT agents on a project. It follows `docs/PROTOCOL.md` phase 1 (contract v1.17). Teams (phase 2) and AFK mode (phase 3) are not built yet.
 
 ## Run
 
@@ -20,6 +20,14 @@ HUB_URL=http://127.0.0.1:5000 npm run dev   # if the hub uses another port
 ```
 
 Only one of the fake hub and the real hub can use port 4317 at a time.
+
+To check the production build the way the hub serves it, from one address:
+
+```sh
+npm run serve:fake   # builds, then the fake hub serves web/dist and the API on http://127.0.0.1:4317
+```
+
+The build uses relative asset paths, calls `/api` on the page's own host and opens the WebSocket at `ws(s)://<page host>/ws`. The fake hub's failure controls (`/__fake/...`, see `fake-server/README.md`) work through the dev proxy too.
 
 ## Checks
 
