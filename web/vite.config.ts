@@ -12,6 +12,8 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '/api': { target, changeOrigin: true },
+      // Fake hub test controls (only exist on the fake hub).
+      '/__fake': { target, changeOrigin: true },
       '/ws': { target: target.replace(/^http/, 'ws'), ws: true, changeOrigin: true },
     },
   },

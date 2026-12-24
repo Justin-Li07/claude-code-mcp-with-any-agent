@@ -101,7 +101,8 @@ export class FakeHub {
       mockAgents: true,
       seed: true,
       gatewayOn: true,
-      ...options,
+      // Skip undefined values so unset environment variables keep the defaults.
+      ...Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined)),
       log: options.log ?? ((line) => console.log(line)),
     };
     if (this.opts.seed) this.loadSeed();
