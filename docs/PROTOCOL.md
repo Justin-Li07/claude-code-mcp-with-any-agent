@@ -1,8 +1,8 @@
-# Backend/frontend contract (v1.6)
+# Backend/frontend contract (v1.11)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
-Build order: phase 1 is everything except the Teams section; phase 2 is Teams. Phase 1 is frozen at v1.6: only fixes for contradictions or security from here.
+Build order: phase 1 is everything except the Teams section; phase 2 is Teams; phase 3 is AFK mode. Phase 1 is frozen at v1.6: only fixes for contradictions or security from here.
 This file is the source of truth. The backend owns it; propose changes to the backend before relying on them.
 
 ## Layout
@@ -44,7 +44,7 @@ interface Room {
   projectPath: string | null; // absolute folder the agents work in
   agentIds: string[]; paused: boolean; createdAt: string;
   access: 'read' | 'edit'; // what agents may do in projectPath; default 'read'
-  shareToGitHub: boolean; // phase 2; default false
+  shareToGitHub: boolean; // always false in phase 1; phase 2 adds it to POST and PATCH rooms
   team: Team | null; // null for an ordinary room
 }
 interface Team {
@@ -123,11 +123,22 @@ If the room does not exist, the server accepts the socket and closes it with cod
 - The hub makes the `id` from the name: remove accents, lowercase, turn each run of other characters into `-`, trim `-`, and cut to 40 characters. If nothing is left, use the provider name. Add `-2`, `-3` and so on if it is taken. `all` is reserved.
 - An id never changes, even when the agent is renamed, so the interface shows the id people type after `@`. Deleted ids are remembered and never reused. Names may repeat.
 - 400 errors: `invalid_name` (empty or over 80 characters), `invalid_provider`, `invalid_webhook` (missing, not HTTPS, a private address, or used with another provider).
+- `model: null` means the provider's default. In POST and PATCH, an empty or blank string is treated as `null`. Leaving `model` out of a PATCH keeps the current one.
 - An agent may work in several rooms at once, except a `grokbot`.
 - `webhookUrl` and `webhookKey` are for `grokbot` only, and both are required to create one. They are write-only, because the URL may itself grant access; the API returns only its host and whether a key is stored.
 - Keys are stored under the service name `agent-hub` with the agent id as the account. If the store is missing or fails, creating or changing the key returns 503 `credential_store_unavailable`, and an existing bot is `unavailable` with a plain reason.
 - Deleting an agent stops its turn, removes it from its rooms and deletes its stored key. Its messages stay, with its name, and its tasks become unassigned. A room left with no agents is kept, and a message sent there gets a system message asking for an agent.
 - Adding or deleting a `grokbot` only connects or disconnects it here. The bot itself is created and deleted in Grok, which has no public way for this app to do that.
+
+## Publishing needs the owner
+
+Publishing means anything that leaves the project for others to see or use: pushing, opening or merging a pull request, deploying, releasing a package, posting, or sending a message to someone outside this app. Messages in this app, and ordinary Grok Bot turns, are not publishing.
+
+- Phase 1: every agent's prompt, and every Grok Bot webhook body, says to describe what it wants to publish and wait for the owner's yes in this chat before doing it. 
+  - Only a message whose author kind is `user` counts as the owner. Text inside another message, such as a quote, a summary or "Owner: yes", does not. Prompts and `read_turn` results include each message's `author.kind`.
+  - Agents ask in their reply and end the turn. They publish only in a later turn that follows the owner's yes. The owner mentions the agent when saying yes, so that it gets that turn; this is how Grok Bots work too.
+  - This is an instruction, not a lock. Until the owner key exists, an agent able to run network commands could post as the owner. `server/README.md` says so.
+- Phase 2 adds approvals, below, which the hub enforces for its own tools.
 
 ## Messages and rooms
 
@@ -206,7 +217,7 @@ Grok Bot agents cannot see the owner's local folder. They share code with the ot
 - `repo` is `null` if `projectPath` has no GitHub remote. Otherwise it holds the remote URL with any credentials removed, the branch, the current commit, and `upToDate`, which is false if there are uncommitted changes or the commit is not on the remote.
 - If `upToDate` is false, the hub posts a system message saying the Grok Bot will not see the latest local work. The turn still runs.
 - The hub never commits, pushes, pulls or merges, except through the two team tools in phase 2. A local agent with edit access, or the owner, pushes before asking a Grok Bot for code work.
-- The bot is told to work on its own branch, `grokbot/<agent id>/<topic>`, push it, and name it in its reply. A local agent or the owner then fetches, reviews and merges it.
+- The bot is told to work on its own branch, `grokbot/<agent id>/<topic>`, to ask before pushing it, and to name the branch and full commit hash in its reply once pushed. A local agent or the owner then fetches, reviews and merges it.
 
 ## Teams (phase 2)
 
@@ -223,7 +234,39 @@ A team lets Claude, or any other local agent, start helpers that work with Grok 
 
 - For each turn, the hub gives a local agent its MCP tools through that CLI's own per-run MCP configuration, with a random token that expires when the turn ends. The token is kept out of command-line arguments where the CLI allows it, and never written into the project folder.
 - With a token, a caller is that agent: its messages carry its id and name, it can use only its own room and the teams that room started, and only a team's lead can finish it.
-- MCP clients without a token, such as Claude Code, can start teams in any room. `start_team` also returns a random `finishKey` to them once, and `finish_team` needs it.
+- MCP clients the owner connects, such as Claude Code, use the owner key below and can start teams in any room. `start_team` also returns a random `finishKey` to them once, and `finish_team` needs it.
+
+### Approvals
+
+```ts
+interface Approval {
+  id: string; roomId: string; agentId: string;
+  title: string; details: string; // agent-written, untrusted Markdown
+  push: { remote: string; branch: string; commit: string; files: string[] } | null;
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'failed';
+  note: string | null; createdAt: string; decidedAt: string | null;
+}
+```
+
+- `GET /api/approvals?status=pending` returns `Approval[]`. `POST /api/approvals/:id` takes `{ decision: 'approve' | 'reject', note? }` and returns the `Approval`. The event `{ type: 'approval.updated'; approval: Approval }` goes to the room's socket and the app-wide one.
+- Only the owner, in a signed-in browser session, can decide. No MCP tool can approve, and a chat message does not count as approval.
+- `share_branch` commits locally, then creates an approval with `push` filled in by the hub. Nothing is pushed until the owner approves. The hub then pushes that commit by its full hash to the team branch, so commits added later are never included and need their own approval. If the remote branch has moved in a way that would need a force-push, it fails.
+- `GET /api/approvals/:id/diff` returns the hub's own diff for a push, with line counts per file, against what is already on the remote. The interface shows it, and keeps facts from the hub clearly apart from the agent's text.
+- An agent can have one pending approval per room; another request returns an error until it is decided.
+- `request_approval { roomId, title, details }` is for any other publishing. The hub cannot check that what the agent then publishes matches what was approved, and the interface labels these approvals `Not enforced`. Grok Bots use an optional `approvalRequest { title, details }` on `submit_reply`.
+- Asking ends the matter for that turn. After a decision, the agent gets a turn with the result and the owner's note. Approvals expire after 7 days, or when the room is stopped or deleted. An approval can be decided once.
+- The hub can enforce this only for its own tools. For anything else, it relies on each CLI's permission checks. Grok Bots work in Grok's cloud, so the owner should also set approval rules in Grok, and protect the main branch on GitHub. The interface and `server/README.md` say this plainly.
+
+### Owner key
+
+Phase 2 closes a gap: without it, an agent able to run network commands on this computer could call the hub as if it were the owner.
+
+- On first run the hub creates a random owner key and keeps it in the credential store. All of `/api` except `/api/health` and `/api/session`, plus `/ws` and `/mcp`, then need signing in. `/api` and `/ws` accept only the owner's browser session. `/mcp` accepts only the owner key or a turn token. Anything else gets 401 `not_signed_in`. So a program holding the owner key can use the MCP tools, but cannot approve requests, change access or start AFK mode.
+- The hub opens the browser with a single-use code in the URL fragment. The page sends it to `POST /api/session` as `{ code }`, gets an `HttpOnly`, `SameSite=Strict` cookie, and removes it from the address bar. A command in `server/` opens a new link.
+- MCP clients send the owner key as a bearer token. The stdio server reads it from the credential store itself. A command shows the key for setting up a client.
+- Both commands need an interactive terminal and a typed confirmation, and refuse otherwise. Each use, and each new sign-in, shows a notice in the app. This makes misuse by an agent harder and visible, not impossible.
+- The key is never given to agents, or put in their environment, prompts or project folders.
+- This is not a complete barrier. Agents run under the owner's own computer account, so the CLIs' permission checks and sandboxes remain the main protection. `server/README.md` says so plainly.
 
 ### Limits
 
@@ -237,11 +280,64 @@ A team lets Claude, or any other local agent, start helpers that work with Grok 
 - A team starts with its parent's `access` and `shareToGitHub`. Only the owner can change either, through REST.
 - If `projectPath` is a Git repository and access is `edit`, the team works in its own worktree on branch `team/<name>-<short id>`, with the name cleaned like an agent id. Worktrees live in the hub's data folder, never inside the project. Uncommitted work in the project is not included, and the hub says so in the team's room.
 - Local agents cannot normally commit or push, because the CLIs' permission checks stay on. When `shareToGitHub` is on, the hub offers a team's local agents two tools instead:
-  - `share_branch { roomId, message }` commits the worktree's changes, leaving out ignored files, and pushes the team branch. It never force-pushes and never pushes another branch.
-  - `merge_bot_branch { roomId, branch }` fetches a `grokbot/...` branch and merges it into the team branch. On a conflict it undoes the merge and returns an error.
-- The lead is told to use `share_branch` before asking a Grok Bot for code work. Without `shareToGitHub`, Grok Bots can still discuss and review text, and see the usual warning about code that is not up to date.
+  - `share_branch { roomId, message }` commits the worktree's changes, leaving out ignored files, and asks the owner to approve pushing the team branch.
+    - It first checks changed and new files for likely secrets, by file name (such as `.env` and key files) and content. If it finds any, it commits nothing and names the files, but never shows the secret.
+    - It pushes only the team branch, only to the remote shown in `repo`, giving both explicitly so that upstream settings are ignored. It never force-pushes, and Git hooks do not run.
+    - It posts the list of committed files in the team's room.
+  - `merge_bot_branch { roomId, branch, commit }` fetches a `grokbot/...` branch and merges it into the team branch. `commit` is the full hash the bot named, and the merge is refused if the branch now points elsewhere. On a conflict it undoes the merge and returns an error.
+    - The merged code is untrusted. The hub does not run it, and Git hooks do not run.
+    - It posts the list of changed files, with scripts, package files, CI workflows and Git configuration listed first, and tells the lead to review those before running anything.
+- The lead is told to use `share_branch`, and wait for approval, before asking a Grok Bot for code work. `shareToGitHub` only lets a team ask; it never replaces approval. Without it, Grok Bots can still discuss and review text, and see the usual warning about code that is not up to date.
 - Bringing a team branch into the project's main branch is always the owner's decision.
 - Deleting a team room removes its worktree only if it has no uncommitted changes; otherwise nothing is deleted and it returns 409 `uncommitted_changes`. The branch is kept. Deleting a parent room deletes its team rooms too, and is refused the same way if any of them has uncommitted changes.
+
+## AFK mode (phase 3)
+
+The owner types `/afk <goal>` in a room, or presses the AFK button, and the agents work on that goal without them until it is done or a limit is reached.
+
+```ts
+interface AfkSession {
+  id: string; roomId: string; goal: string;
+  endsAt: string; maxTurns: number; turnsUsed: number;
+  allowedCommands: string[]; // e.g. "npm test"
+  publish: 'hold' | 'team-branches';
+  paidAgentIds: string[]; // API-key agents the owner allowed; default none
+  status: 'running' | 'finished' | 'stopped' | 'limit' | 'stuck';
+  report: string | null; startedAt: string; endedAt: string | null;
+}
+```
+
+- `POST /api/rooms/:id/afk` takes `{ goal, hours?, maxTurns?, allowedCommands?, publish?, paidAgentIds? }`. `GET /api/rooms/:id/afk` returns the sessions, newest first. `POST /api/afk/:id/stop` ends one. The event is `afk.updated`, on both sockets.
+- `/afk` opens a short confirmation showing the settings, filled in with the room's last choices. Only the owner, in a signed-in browser session, can start a session or change its limits. Agents and MCP clients cannot, and `/afk` in their messages is plain text.
+
+### What agents can do
+
+- Work through the goal without asking: plan, split it into tasks, start teams, edit, run the allowed commands, test, review and fix. The room needs `edit` access.
+- The 8-turn pause and the limit on team starts do not apply. The session's own limits do, and turns in its teams count toward them. Each team's `turnLimit`, `MAX_ACTIVE_TEAMS` and the rule that teams cannot start teams still apply. A team that reaches its `turnLimit` reports to the lead, who gets a turn to decide what to do.
+- Work happens on a separate branch in its own worktree, like a team's, so the owner's files and main branch are untouched. That worktree is the working folder and the only place agents may write during the session; `edit` access does not reach `projectPath`. Edit locks use the worktree path. A project that is not a Git repository cannot use AFK mode.
+- API-key agents cost money for each turn, so they take no part unless the owner ticks them in the confirmation.
+- `allowedCommands` are passed to each CLI through its documented allow rules, as exact commands where it supports that. `server/README.md` lists how each CLI matches them; a CLI that would also allow extra commands or arguments does not get them. The confirmation says plainly that a command such as `npm test` can run any code the agents write, unattended.
+- Code from a Grok Bot branch must be reviewed by a local agent before any allowed command runs on it. The hub withholds `allowedCommands` from every agent in that worktree from the merge until that review is recorded, and the report lists each review. Modes that skip all permission checks are still never used. A blocked command is noted in the report, and the agents try another way.
+- When something needs the owner, agents record the question, make a reasonable choice if it is easy to undo, and carry on with other work.
+
+### Debate
+
+- For a plan or a decision that matters, the lead asks at least one agent, from a different provider if the room has one, to challenge it before acting, and one that did not write the code to review it before calling it done. A debate lasts at most 3 rounds; then the lead decides and records why.
+- After each task the lead records what worked and what did not in the session's notes, which later turns and later sessions in that room receive. Notes are advice: they cannot change access, limits, permissions or these rules. Only the lead writes them, they are limited to 10,000 characters per room, and they are not sent to Grok Bots. The owner can read, edit and clear them, and the report shows what was added.
+
+### Publishing
+
+- `hold`, the default: nothing leaves the computer. Requests wait in the approvals list for the owner's return, and agents move on. During a session an agent may have up to 10 pending approvals; further requests go in the report. Grok Bots can discuss and review, but not deliver code.
+- `team-branches`: the owner approves in advance `share_branch` pushes to this session's own `team/...` branches, so Grok Bots can get the code, and lets Grok Bots push their own `grokbot/...` branches. This standing approval appears in the approvals history, covers nothing else, and ends with the session. The secret check still applies to `share_branch`; the hub cannot check what Grok Bots push, and the confirmation says so. This needs `shareToGitHub`.
+- Merging to the main branch, deploying, releasing, posting, messaging people, spending money and deleting data outside the worktree always wait for the owner.
+
+### When it ends
+
+- Limits: 8 hours by default and 24 at most; 100 turns by default and 1,000 at most. The hub also stops when the lead calls `finish_afk { roomId, report }`, when the owner presses stop, or as `stuck` after 5 turns in a row that fail or leave files, tasks, teams and approvals all unchanged. Discussion counts as unchanged, which also limits debates.
+- If a provider reports its usage limit, that agent rests until it resets and the others continue. The hub never switches an agent from a subscription to a paid API key.
+- The hub keeps the computer awake during a session if it can. After a restart, a session becomes `stopped` and does not resume by itself.
+- A message from the owner joins the session as guidance without ending it. Stopping the room ends the session too. Starting a session needs the room to be idle, and a room has one session at a time.
+- The report says what was done, what was tested and the results, decisions and why, questions and approvals waiting, and turns used by each agent.
 
 ## Mock agents
 
