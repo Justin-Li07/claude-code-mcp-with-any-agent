@@ -1,0 +1,67 @@
+.rf-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-5);
+  min-width: 0;
+  font-family: var(--t-font);
+  color: var(--t-text);
+}
+
+.rf-path {
+  overflow-wrap: anywhere;
+  font-size: var(--t-text-sm);
+}
+
+.rf-agents {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+  gap: var(--t-space-1);
+}
+
+.rf-agent-id {
+  font-size: var(--t-text-sm);
+  color: var(--t-text-muted);
+}
+
+.rf-badge {
+  font-size: var(--t-text-sm);
+  color: var(--t-accent);
+}
+
+.rf-access-help {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.rf-access-help code {
+  overflow-wrap: anywhere;
+}
+
+.rf-access-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+}
+
+.rf-access-options .tf-choice {
+  flex: 1 1 14rem;
+  border: 1px solid var(--t-border);
+}
+
+.rf-access-options .tf-choice:has(input:disabled) {
+  opacity: 0.6;
+}
+
+.rf-danger {
+  border-top: 1px solid var(--t-border);
+  padding-top: var(--t-space-4);
+  max-width: 40rem;
+}
+
+.tf-fieldset[aria-invalid='true'] {
+  border-color: var(--t-danger);
+}
