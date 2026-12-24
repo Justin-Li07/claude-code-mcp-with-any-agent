@@ -320,6 +320,11 @@ export class GptAdapter extends VendorDriver {
     // `codex exec` keeps its default read-only sandbox. `-` reads the prompt from stdin.
     // Read access keeps the default read-only sandbox; edit access uses workspace-write.
     const args = ['exec', '--json', '--cd', input.cwd, '--sandbox', input.access === 'edit' ? 'workspace-write' : 'read-only'];
+    // workspace-write also lets Codex write to the temp folders ($TMPDIR, which is %TEMP% on
+    // Windows, and /tmp) by default. Edit access means the project folder only, so exclude them.
+    if (input.access === 'edit') {
+      args.push('-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true');
+    }
     // Codex refuses to run outside a Git repository (or a folder it trusts). Rooms may use any
     // folder, so skip that check; the sandbox above is always set explicitly and stays on.
     args.push('--skip-git-repo-check');

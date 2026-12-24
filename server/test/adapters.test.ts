@@ -244,11 +244,22 @@ describe('vendor adapters with fake CLIs', () => {
     let run = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
     expect(run.stdin).toBe(NASTY);
     expect(run.args).toEqual(['exec', '--json', '--cd', work, '--sandbox', 'read-only', '--skip-git-repo-check', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-']);
+    expect(run.args.join(' ')).not.toContain('sandbox_workspace_write');
     expect(run.billing).toEqual([]);
     await a.run(turn({ access: 'edit', hubFolder: false }));
     run = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
-    expect(run.args).toEqual(['exec', '--json', '--cd', work, '--sandbox', 'workspace-write', '--skip-git-repo-check', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-']);
-    expect(run.args.join(' ')).not.toMatch(/dangerously|bypass/);
+    // Edit access is the project folder only: the temp folders workspace-write allows by default are excluded.
+    expect(run.args).toEqual([
+      'exec', '--json', '--cd', work, '--sandbox', 'workspace-write',
+      '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
+      '--skip-git-repo-check', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-',
+    ]);
+    expect(run.args.join(' ')).not.toMatch(/dangerously|bypass|writable_roots|network_access/);
+    // A room in a folder the hub made gets the same exclusions.
+    await a.run(turn({ access: 'edit', hubFolder: true }));
+    run = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
+    expect(run.args).toContain('sandbox_workspace_write.exclude_tmpdir_env_var=true');
+    expect(run.args).toContain('sandbox_workspace_write.exclude_slash_tmp=true');
   });
 
   it('grok: unavailable (sign-in cannot be told), refuses read rooms; its prompt is one argument', async () => {
