@@ -100,13 +100,13 @@ async function freePort(): Promise<number> {
 }
 
 describe('MCP over Streamable HTTP', () => {
-  it('lists exactly the eight tools, rooms and agents', async () => {
+  it('lists exactly the nine tools, rooms and agents', async () => {
     t = await startTestApp();
     const room = await createRoom(t);
     const c = await connectHttp();
     const { tools } = await c.listTools();
     expect(tools.map((x) => x.name).sort()).toEqual(
-      ['ask_agent', 'create_task', 'list_agents', 'list_rooms', 'list_tasks', 'post_message', 'read_messages', 'update_task'].sort(),
+      ['ask_agent', 'create_task', 'list_agents', 'list_rooms', 'list_tasks', 'post_message', 'read_messages', 'request_approval', 'update_task'].sort(),
     );
     for (const tool of tools) expect(tool.description?.length).toBeGreaterThan(20);
 
@@ -291,7 +291,7 @@ describe('MCP over stdio', () => {
     t = await startTestApp();
     const room = await createRoom(t);
     const c = await connectStdio(t.port, 'stdio-client');
-    expect((await c.listTools()).tools).toHaveLength(8);
+    expect((await c.listTools()).tools).toHaveLength(9);
     const rooms = await call<Room[]>(c, 'list_rooms');
     expect(rooms.isError).toBe(false);
     expect(rooms.json.map((r) => r.id)).toEqual([room.id]);

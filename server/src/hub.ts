@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -9,12 +10,18 @@ import { folderKey, TurnLocks } from './locks.js';
 import { resolveMentions } from './mentions.js';
 import { buildPrompt } from './prompt.js';
 import type { SecretStore } from './secrets.js';
-import type { Access, Agent, Author, HubEvent, Message, Notice, Provider, Room, Task, TaskStatus, Usage } from './types.js';
+import type { Access, Agent, Approval, ApprovalDiff, ApprovalStatus, Author, HubEvent, Message, Notice, Provider, Room, Task, TaskStatus, Usage } from './types.js';
 import { HubError } from './types.js';
 import { checkWebhookUrl } from './webhook-url.js';
 
 export const DEFAULT_TURN_LIMIT = 8;
 const AUTH_FAILURE_MS = 2 * 60_000;
+export const APPROVAL_TTL_MS = 7 * 24 * 60 * 60_000;
+/** Providers whose CLI gets the hub's MCP tools for each turn. */
+const MCP_PROVIDERS: ReadonlySet<Provider> = new Set(['claude', 'gpt']);
+
+/** Who is calling the MCP tools: the owner (owner key) or an agent during its turn. */
+export type Caller = { kind: 'owner' } | { kind: 'agent'; agentId: string; roomId: string };
 const SEEDED = [
   { id: 'claude', name: 'Claude', provider: 'claude' },
   { id: 'gemini', name: 'Gemini', provider: 'gemini' },
@@ -136,6 +143,9 @@ export class Hub extends EventEmitter {
   private readonly allowUnsafeWebhooks: boolean;
   private readonly turnLimit: number;
   private readonly locks = new TurnLocks();
+  /** Turn tokens for /mcp, by token. Each lasts for one turn. */
+  private readonly turnCallers = new Map<string, { agentId: string; roomId: string }>();
+  private mcpUrl: string | null = null;
   private readonly runtimes = new Map<string, RoomRuntime>();
   private readonly detections = new Map<Provider, Detection>();
   private readonly authFailures = new Map<Provider, { reason: string; until: number }>();
@@ -211,6 +221,144 @@ export class Hub extends EventEmitter {
 
   private emitEvent(ev: HubEvent, roomId: string | null): void {
     this.emit('event', ev, { roomId } satisfies EventScope);
+  }
+
+  // Turn tokens and approvals ------------------------------------------------------------------
+
+  /** Where local agents reach the hub's MCP tools, once the server listens. */
+  setMcpUrl(url: string): void {
+    this.mcpUrl = url;
+  }
+
+  /** A random token that lets an agent use the MCP tools as itself, for one turn. */
+  issueTurnToken(agentId: string, roomId: string): string {
+    const token = randomBytes(32).toString('base64url');
+    this.turnCallers.set(token, { agentId, roomId });
+    return token;
+  }
+
+  revokeTurnToken(token: string): void {
+    this.turnCallers.delete(token);
+  }
+
+  /** The agent a turn token belongs to, while its turn runs. */
+  turnCaller(token: string | null): Caller | null {
+    if (!token) return null;
+    const c = this.turnCallers.get(token);
+    return c ? { kind: 'agent', ...c } : null;
+  }
+
+  private emitApproval(a: Approval): void {
+    this.emitEvent({ type: 'approval.updated', approval: a }, a.roomId);
+  }
+
+  /** Marks matching pending approvals expired. */
+  private expireApprovals(pred: (a: Approval) => boolean, reason: string): void {
+    for (const a of this.store.listApprovals('pending')) {
+      if (!pred(a)) continue;
+      if (this.store.decideApproval(a.id, 'expired', reason, nowIso())) this.emitApproval(this.store.getApproval(a.id)!);
+    }
+  }
+
+  /** Approvals older than 7 days expire. */
+  expireOldApprovals(now = Date.now()): void {
+    this.expireApprovals((a) => now - Date.parse(a.createdAt) >= APPROVAL_TTL_MS, 'Not decided within 7 days');
+  }
+
+  /**
+   * An agent asks the owner to approve publishing. One pending approval per agent per room.
+   * Asking ends the matter for that turn; the agent gets a turn after the decision.
+   */
+  requestApproval(agentId: string, roomId: string, body: { title: unknown; details: unknown }, push: Approval['push'] = null): Approval {
+    const room = this.mustRoom(roomId);
+    const agent = this.record(agentId);
+    if (!agent || !room.agentIds.includes(agentId)) throw new HubError(400, 'invalid_agent', `${agentId} is not in this room`);
+    const title = str(body.title, 'title', { max: 200 }).trim();
+    const details = typeof body.details === 'string' ? body.details : str(body.details, 'details');
+    if (details.length > 20_000) throw new HubError(400, 'invalid_request', 'details is too long (at most 20,000 characters)');
+    this.expireOldApprovals();
+    if (this.store.listApprovals('pending').some((a) => a.agentId === agentId && a.roomId === roomId))
+      throw new HubError(409, 'approval_pending', 'You already have a request waiting for the owner in this room. Wait for the decision');
+    const a: Approval = { id: newId('apr'), roomId, agentId, title, details, push, status: 'pending', note: null, createdAt: nowIso(), decidedAt: null };
+    this.store.insertApproval(a);
+    this.emitApproval(a);
+    this.postSystem(roomId, `${agent.name} asked the owner to approve: ${title.replace(/@/g, '')}. The owner decides in the Approvals list.`);
+    return a;
+  }
+
+  /** Removes a request whose reply was never accepted, as if it had expired. */
+  withdrawApproval(id: string): void {
+    this.expireApprovals((a) => a.id === id, 'The reply with this request was not accepted');
+  }
+
+  listApprovals(status: unknown): Approval[] {
+    this.expireOldApprovals();
+    if (status !== null && status !== undefined && !['pending', 'approved', 'rejected', 'expired', 'failed'].includes(status as string))
+      throw new HubError(400, 'invalid_request', 'status must be pending, approved, rejected, expired or failed');
+    return this.store.listApprovals((status as ApprovalStatus | null) ?? null);
+  }
+
+  getApproval(id: string): Approval {
+    const a = this.store.getApproval(id);
+    if (!a) throw new HubError(404, 'unknown_approval', 'No approval with that id');
+    return a;
+  }
+
+  /** The hub's own diff for a push approval; set by the team sharing code. */
+  pushDiff: ((a: Approval) => Promise<ApprovalDiff>) | null = null;
+
+  async approvalDiff(id: string): Promise<ApprovalDiff> {
+    const a = this.getApproval(id);
+    if (!a.push || !this.pushDiff) throw new HubError(404, 'no_diff', 'This approval has no push, so there is no diff');
+    return this.pushDiff(a);
+  }
+
+  /** Runs an approved push; set by the team sharing code. Throws with a plain reason on failure. */
+  pushApproved: ((a: Approval) => Promise<void>) | null = null;
+
+  /** The owner decides, from a signed-in browser session only. Each approval is decided once. */
+  async decideApproval(id: string, body: Record<string, unknown>): Promise<Approval> {
+    this.expireOldApprovals();
+    const a = this.getApproval(id);
+    const decision = body.decision;
+    if (decision !== 'approve' && decision !== 'reject') throw new HubError(400, 'invalid_request', "decision must be 'approve' or 'reject'");
+    let note: string | null = null;
+    if (body.note !== undefined && body.note !== null) {
+      if (typeof body.note !== 'string' || body.note.length > 2000) throw new HubError(400, 'invalid_request', 'note must be text of at most 2,000 characters');
+      note = body.note.trim() || null;
+    }
+    if (a.status !== 'pending') throw new HubError(409, 'already_decided', `This approval is already ${a.status}`);
+    const status = decision === 'approve' ? 'approved' : 'rejected';
+    if (!this.store.decideApproval(id, status, note, nowIso())) throw new HubError(409, 'already_decided', 'This approval was already decided');
+    let outcome = this.store.getApproval(id)!;
+    this.emitApproval(outcome);
+    let failure: string | null = null;
+    if (status === 'approved' && outcome.push) {
+      try {
+        if (!this.pushApproved) throw new Error('The hub cannot push from here');
+        await this.pushApproved(outcome);
+      } catch (err) {
+        failure = (err as Error).message || 'The push failed';
+        this.store.setApprovalStatus(id, 'failed', note ? `${note}\n\nPush failed: ${failure}` : `Push failed: ${failure}`);
+        outcome = this.store.getApproval(id)!;
+        this.emitApproval(outcome);
+      }
+    }
+    this.afterDecision(outcome, failure);
+    return outcome;
+  }
+
+  /** Tells the agent the result in its room and gives it a turn there. */
+  private afterDecision(a: Approval, failure: string | null): void {
+    const room = this.store.getRoom(a.roomId);
+    if (!room) return;
+    const what = a.status === 'approved' ? 'approved' : a.status === 'failed' ? 'approved, but the push failed' : 'rejected';
+    const lines = [`The owner ${what} the request "${a.title.replace(/@/g, '')}" from ${this.record(a.agentId)?.name ?? a.agentId}.`];
+    if (a.push && a.status === 'approved') lines.push(`The hub pushed commit ${a.push.commit} to ${a.push.branch}.`);
+    if (failure) lines.push(`Reason: ${failure}`);
+    if (a.note && !failure) lines.push(`The owner's note: ${a.note}`);
+    const msg = this.postSystem(room.id, lines.join(' '));
+    if (room.agentIds.includes(a.agentId) && !room.paused) this.enqueue(room.id, [{ agentId: a.agentId, triggerId: msg.id }]);
   }
 
   // Notices ------------------------------------------------------------------------------------
@@ -650,6 +798,39 @@ export class Hub extends EventEmitter {
     return msg;
   }
 
+  /** The room an agent caller may use; other rooms give the same error as unknown ones. */
+  agentRoom(caller: Caller, roomId: unknown): string {
+    if (caller.kind !== 'agent') return String(roomId);
+    // Agents may leave it out or give the room's name; either means their own room.
+    const own = this.store.getRoom(caller.roomId);
+    const byName = typeof roomId === 'string' && !!own && roomId.trim().toLowerCase() === own.name.trim().toLowerCase();
+    if (roomId !== undefined && roomId !== null && roomId !== '' && roomId !== caller.roomId && !byName) throw new HubError(404, 'unknown_room', 'You can use only the room of your current turn');
+    return caller.roomId;
+  }
+
+  taskRoom(taskId: string): string | null {
+    return this.store.getTask(taskId)?.roomId ?? null;
+  }
+
+  /**
+   * A message an agent posts with its MCP tools during its turn: it carries the agent's id and
+   * name, and its mentions hand off like mentions in a reply.
+   */
+  postAgentToolMessage(agentId: string, roomId: string, body: Record<string, unknown>): Message {
+    const room = this.mustRoom(roomId);
+    const agent = this.record(agentId);
+    if (!agent || !room.agentIds.includes(agentId)) throw new HubError(400, 'invalid_agent', `${agentId} is not in this room`);
+    const text = str(body.text, 'text');
+    const replyTo = this.replyToField(roomId, body.replyTo);
+    const msg = this.insert(roomId, { kind: 'agent', id: agent.id, name: agent.name }, text, replyTo);
+    if (!room.paused) {
+      const { targets, unknown } = resolveMentions(text, room.agentIds, agent.id);
+      this.reportUnknown(roomId, unknown);
+      this.enqueue(roomId, targets.map((id) => ({ agentId: id, triggerId: msg.id })));
+    }
+    return msg;
+  }
+
   /** A message from an MCP client. It can mention agents but does not count as the owner. */
   postMcpMessage(roomId: string, body: Record<string, unknown>, clientName: string): Message {
     const room = this.mustRoom(roomId);
@@ -749,9 +930,10 @@ export class Hub extends EventEmitter {
     return !!rt && (!!rt.running || rt.queue.length > 0);
   }
 
-  /** Stops the running turn and drops the queue. */
-  stopRoom(roomId: string): void {
+  /** Stops the running turn and drops the queue. Pending approvals in the room expire. */
+  stopRoom(roomId: string, opts: { expireApprovals?: boolean } = {}): void {
     this.mustRoom(roomId);
+    if (opts.expireApprovals ?? true) this.expireApprovals((a) => a.roomId === roomId, 'The room was stopped');
     const rt = this.runtimes.get(roomId);
     if (!rt) return;
     this.dropQueued(rt, () => true, 'The room was stopped');
@@ -840,6 +1022,7 @@ export class Hub extends EventEmitter {
       this.setBusy(agent.id, room.id, true);
       let final: Message;
       let result: TurnResult = { inputTokens: null, outputTokens: null };
+      let turnToken: string | null = null;
       try {
         const driver = this.drivers[agent.provider]!;
         let webhook: { url: string; key: string } | undefined;
@@ -847,6 +1030,9 @@ export class Hub extends EventEmitter {
           const key = await this.secrets.get(agent.id).catch(() => null);
           if (!key || !agent.webhookUrl) throw new AdapterError('The webhook key or URL for this Grok Bot is missing');
           webhook = { url: agent.webhookUrl, key };
+        }
+        if (this.mcpUrl && MCP_PROVIDERS.has(agent.provider)) {
+          turnToken = this.issueTurnToken(agent.id, room.id);
         }
         const history = this.store.listMessages(room.id, null, 40) ?? [];
         const roomAgents = current.agentIds
@@ -871,6 +1057,8 @@ export class Hub extends EventEmitter {
             canEdit,
             history: history.filter((m) => m.id !== msg.id),
             trigger,
+            tools: !!turnToken,
+            roomId: room.id,
           }),
           trigger: { id: trigger.id, authorName: trigger.author.name, authorKind: trigger.author.kind, text: trigger.text },
           roomAgents,
@@ -888,6 +1076,7 @@ export class Hub extends EventEmitter {
             this.postSystem(room.id, text);
           },
           webhook,
+          mcp: turnToken && this.mcpUrl ? { url: this.mcpUrl, token: turnToken } : undefined,
         });
         final = { ...msg, text: this.liveText.get(msg.id) ?? '', status: running.abort.signal.aborted ? 'stopped' : 'complete' };
       } catch (err) {
@@ -902,6 +1091,7 @@ export class Hub extends EventEmitter {
           }
         }
       }
+      if (turnToken) this.revokeTurnToken(turnToken);
       this.liveText.delete(msg.id);
       if (this.store.getMessage(msg.id)) {
         this.store.updateMessage(final);
@@ -989,7 +1179,7 @@ export class Hub extends EventEmitter {
     if (this.noticeTimer) clearInterval(this.noticeTimer);
     for (const id of this.runtimes.keys()) {
       try {
-        this.stopRoom(id);
+        this.stopRoom(id, { expireApprovals: false });
       } catch {
         // room already gone
       }

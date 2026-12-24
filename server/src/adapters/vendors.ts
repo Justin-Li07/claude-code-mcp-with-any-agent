@@ -23,6 +23,11 @@ import { json, locate, runCliTurn, TextJoiner, type Env } from './cli.js';
 import type { Detection, Driver, TurnInput, TurnResult } from './types.js';
 import { AdapterError, isAbort } from './types.js';
 
+/** MCP server name for the hub's per-turn tools, and the variable that carries the token. */
+export const TURN_MCP_SERVER = 'hub-turn';
+const TURN_MCP_SERVER_CODEX = 'hub_turn';
+export const TURN_TOKEN_VAR = 'AGENT_HUB_TURN_TOKEN';
+
 const SHIM_REASON = (name: string) =>
   `${name} is installed as a Windows batch file that cannot be started safely. Reinstall it with npm`;
 
@@ -58,7 +63,9 @@ abstract class VendorDriver implements Driver {
     if (!launch) throw new AdapterError(`${this.label} is not available`);
     const problem = await this.checkSignIn(launch, input.cwd);
     if (problem) throw new AdapterError(problem, true);
-    return this.runCli(input, input.model ?? this.model, launch, this.env);
+    // The turn token reaches the CLI only through its environment, for this run only.
+    const env = input.mcp ? { ...this.env, [TURN_TOKEN_VAR]: input.mcp.token } : this.env;
+    return this.runCli(input, input.model ?? this.model, launch, env);
   }
 
   /** Locates the CLI and checks its sign-in. */
@@ -119,6 +126,12 @@ export class ClaudeAdapter extends VendorDriver {
     // Web research: let its own WebSearch and WebFetch tools run without a prompt. This gives
     // shell commands no network access; Bash still needs approval, which -p cannot give.
     args.push('--allowedTools', 'WebSearch', 'WebFetch');
+    if (input.mcp) {
+      // The hub's tools for this turn. The token stays in the environment: Claude Code expands
+      // ${VAR} in MCP configuration, so neither the command line nor any file holds it.
+      const config = { mcpServers: { [TURN_MCP_SERVER]: { type: 'http', url: input.mcp.url, headers: { Authorization: `Bearer \${${TURN_TOKEN_VAR}}` } } } };
+      args.push('--mcp-config', JSON.stringify(config), '--allowedTools', `mcp__${TURN_MCP_SERVER}`);
+    }
     if (model) args.push('--model', model);
     const out = new TextJoiner(input.onDelta);
     let partial = false;
@@ -463,6 +476,11 @@ export class GptAdapter extends VendorDriver {
     // Web research with Codex's own search tool. This is separate from the sandbox's network
     // access, which stays off.
     args.push('--web-search', 'live');
+    if (input.mcp) {
+      // The hub's tools for this turn; Codex reads the bearer token from the named variable.
+      args.push('-c', `mcp_servers.${TURN_MCP_SERVER_CODEX}.url=${JSON.stringify(input.mcp.url)}`);
+      args.push('-c', `mcp_servers.${TURN_MCP_SERVER_CODEX}.bearer_token_env_var="${TURN_TOKEN_VAR}"`);
+    }
     if (model) args.push('--model', model);
     args.push('-');
     const out = new TextJoiner(input.onDelta);

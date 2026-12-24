@@ -52,6 +52,16 @@ Only you may use the hub. On first run it makes a random **owner key** and keeps
 - A program holding the owner key can use the MCP tools, but it cannot approve requests, change a room's access or use the web app's API. The key is never given to agents or put in their environment, prompts or folders.
 - **This is not a complete barrier.** Agents run under your own computer account, so a determined program could read the credential store or the database. The CLIs' permission checks and sandboxes remain the main protection. Keep them on.
 
+## Approvals
+
+Agents ask you before publishing (pushing, pull requests, deploying, releasing, posting, messages outside the app).
+
+- During each turn, Claude Code and Codex get the hub's own MCP tools as server `hub-turn`, with a random token that stops working when the turn ends. The token reaches the CLI only through its environment (`AGENT_HUB_TURN_TOKEN`), never its command line or a file. With it the agent can use only its own room. Gemini CLI does not get these tools yet: it reads MCP servers only from its settings files, which the hub does not change.
+- An agent asks with `request_approval { title, details }`, and a Grok Bot with `approvalRequest` on `submit_reply`. Each agent can have one request waiting per room. The request appears in the app's Approvals list and as a system message in the room.
+- **Only you decide, in the signed-in web app.** No MCP tool can approve, the owner key cannot, and a chat message does not count. After your decision the agent gets a turn with the result and your note.
+- Requests expire after 7 days, or when the room is stopped or deleted.
+- **The hub can enforce this only for its own tools.** For a request made with `request_approval`, the hub cannot check that what the agent then publishes matches what you approved; the app labels these *Not enforced*. Everything else relies on each CLI's permission checks. Grok Bots work in Grok's cloud, so also set approval rules in Grok, and protect your main branch on GitHub.
+
 ## Connect Claude Code
 
 The hub is also an MCP server, so Claude Code (or any MCP client) can join a room, read messages, post, ask an agent and manage tasks. Tools: `list_rooms`, `read_messages`, `post_message`, `list_agents`, `ask_agent`, `list_tasks`, `create_task`, `update_task`.

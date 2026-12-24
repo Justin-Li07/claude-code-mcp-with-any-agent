@@ -29,7 +29,7 @@ const { spawn } = require('child_process');
 const name = process.argv[2];
 const args = process.argv.slice(3);
 const billing = Object.keys(process.env).filter((k) => /API_KEY|AUTH_TOKEN|USE_BEDROCK|USE_VERTEX|USE_FOUNDRY|VERTEXAI|BASE_URL|APPLICATION_CREDENTIALS/i.test(k));
-const log = (extra) => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ name, args, cwd: process.cwd(), billing, keep: process.env.KEEP_ME ?? null, ...extra }) + '\n');
+const log = (extra) => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ name, args, cwd: process.cwd(), billing, keep: process.env.KEEP_ME ?? null, turnToken: process.env.AGENT_HUB_TURN_TOKEN ?? null, ...extra }) + '\n');
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const auth = process.env.FAKE_AUTH || 'sub';
 if (name === 'claude' && args[0] === 'auth') { log({}); if (auth === 'none') { out({ authMethod: 'none' }); process.exit(1); } out({ authMethod: auth === 'sub' ? 'claude.ai' : auth, email: 'someone@example.com' }); process.exit(0); }
@@ -315,6 +315,35 @@ describe('vendor adapters with fake CLIs', () => {
     run = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
     expect(run.args).toContain('sandbox_workspace_write.exclude_tmpdir_env_var=true');
     expect(run.args).toContain('sandbox_workspace_write.exclude_slash_tmp=true');
+  });
+
+  it('claude and gpt get the hub tools for the turn, with the token only in their environment', async () => {
+    const token = 'turn-token-' + 'z'.repeat(40);
+    const mcp = { url: 'http://127.0.0.1:4317/mcp', token };
+    await new ClaudeAdapter(env()).detect();
+    const claude = new ClaudeAdapter(env());
+    await claude.detect();
+    await claude.run(turn({ mcp }));
+    let run = logLines().filter((l) => l.name === 'claude' && (l as { stdin?: string }).stdin !== undefined).at(-1)! as ReturnType<typeof logLines>[number] & { turnToken: string | null };
+    expect(run.turnToken).toBe(token);
+    expect(run.args.join(' ')).not.toContain(token);
+    const cfg = JSON.parse(run.args[run.args.indexOf('--mcp-config') + 1]!);
+    expect(cfg).toEqual({ mcpServers: { 'hub-turn': { type: 'http', url: mcp.url, headers: { Authorization: 'Bearer ${AGENT_HUB_TURN_TOKEN}' } } } });
+    expect(run.args).toContain('mcp__hub-turn');
+    // Without tools, nothing is added and no token is set.
+    await claude.run(turn());
+    run = logLines().filter((l) => l.name === 'claude' && (l as { stdin?: string }).stdin !== undefined).at(-1)! as typeof run;
+    expect(run.args).not.toContain('--mcp-config');
+    expect(run.turnToken).toBeNull();
+
+    const gpt = new GptAdapter(env());
+    await gpt.detect();
+    await gpt.run(turn({ mcp }));
+    run = logLines().filter((l) => l.name === 'codex' && (l as { stdin?: string }).stdin !== undefined).at(-1)! as typeof run;
+    expect(run.turnToken).toBe(token);
+    expect(run.args.join(' ')).not.toContain(token);
+    expect(run.args).toContain(`mcp_servers.hub_turn.url="${mcp.url}"`);
+    expect(run.args).toContain('mcp_servers.hub_turn.bearer_token_env_var="AGENT_HUB_TURN_TOKEN"');
   });
 
   it('grok: unavailable (sign-in cannot be told), refuses read rooms; its prompt is one argument', async () => {

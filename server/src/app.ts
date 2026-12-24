@@ -138,6 +138,8 @@ export async function createApp(opts: AppOptions): Promise<App> {
   });
   await hub.init();
   hub.watchNotices(opts.noticePollMs);
+  const expiry = setInterval(() => hub.expireOldApprovals(), 60 * 60_000);
+  expiry.unref();
   const auth = new OwnerAuth(store, secrets, (kind, text) => hub.addNotice(kind, text));
   await auth.init();
   if (auth.problem) log(auth.problem);
@@ -154,6 +156,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     server.listen(opts.port, '127.0.0.1', () => resolve());
   });
   port = (server.address() as AddressInfo).port;
+  hub.setMcpUrl(`http://127.0.0.1:${port}/mcp`);
 
   let gateway: GatewayHandle | null = null;
   if (typeof gatewayCfg === 'string') {
@@ -173,6 +176,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     gateway,
     tokens,
     async close() {
+      clearInterval(expiry);
       hub.stopAll();
       tokens.clear();
       ws.close();

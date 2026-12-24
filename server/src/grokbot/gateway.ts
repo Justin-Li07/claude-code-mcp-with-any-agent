@@ -153,14 +153,35 @@ function buildServer(hub: Hub, tokens: TurnTokens, recallLimit: Window): McpServ
       inputSchema: {
         turnToken: z.string().describe('The turnToken from the webhook body'),
         text: z.string().describe(`Your reply, at most ${MAX_REPLY_CHARS} characters`),
+        approvalRequest: z
+          .object({
+            title: z.string().describe('Short title, at most 200 characters'),
+            details: z.string().describe('Exactly what you want to publish, where and why'),
+          })
+          .optional()
+          .describe('Optional: ask the owner to approve publishing something (such as pushing a branch). You get a turn with the decision.'),
       },
     },
-    async ({ turnToken, text }) => {
-      if (!tokens.peek(turnToken)) return toolError(INVALID_TURN);
+    async ({ turnToken, text, approvalRequest }) => {
+      const entry = tokens.peek(turnToken);
+      if (!entry) return toolError(INVALID_TURN);
       if (!text.trim()) return toolError('text must not be empty');
       if (text.length > MAX_REPLY_CHARS) return toolError(`text must be at most ${MAX_REPLY_CHARS} characters`);
-      if (!tokens.submit(turnToken, text)) return toolError(INVALID_TURN);
-      return { content: [{ type: 'text' as const, text: 'Reply accepted.' }] };
+      let approvalId: string | null = null;
+      if (approvalRequest) {
+        try {
+          approvalId = hub.requestApproval(entry.agentId, entry.roomId, approvalRequest).id;
+        } catch (err) {
+          // The reply is not accepted, so the bot can fix the request or send the reply without it.
+          if (err instanceof HubError) return toolError(`${err.code}: ${err.message}. Your reply was not accepted`);
+          throw err;
+        }
+      }
+      if (!tokens.submit(turnToken, text)) {
+        if (approvalId) hub.withdrawApproval(approvalId);
+        return toolError(INVALID_TURN);
+      }
+      return { content: [{ type: 'text' as const, text: approvalId ? 'Reply accepted. The owner has been asked to approve your request.' : 'Reply accepted.' }] };
     },
   );
   server.registerTool(
