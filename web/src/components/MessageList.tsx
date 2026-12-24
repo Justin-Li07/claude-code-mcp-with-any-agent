@@ -1,0 +1,114 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { Agent, Message } from '../api/types';
+import type { PendingSend } from '../state/roomState';
+import { MessageItem } from './MessageItem';
+import { Markdown } from './Markdown';
+
+interface Props {
+  messages: Message[];
+  pending: PendingSend[];
+  agents: Record<string, Agent>;
+  hasMore: boolean;
+  loadingOlder: boolean;
+  onLoadOlder: () => void;
+  onRetry: (tempId: string) => void;
+  onDiscard: (tempId: string) => void;
+  empty: React.ReactNode;
+}
+
+export function MessageList({ messages, pending, agents, hasMore, loadingOlder, onLoadOlder, onRetry, onDiscard, empty }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+  const prevFirst = useRef<string | undefined>(undefined);
+  const prevHeight = useRef(0);
+
+  const onScroll = () => {
+    const el = ref.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    stick.current = near;
+    setShowJump(!near);
+  };
+
+  // Keep the view pinned to the newest message while streaming, unless the user scrolled up.
+  // When older messages are prepended, keep the reading position.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const first = messages[0]?.id;
+    if (prevFirst.current && first !== prevFirst.current && prevHeight.current) {
+      el.scrollTop += el.scrollHeight - prevHeight.current;
+    } else if (stick.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+    prevFirst.current = first;
+    prevHeight.current = el.scrollHeight;
+  });
+
+  useEffect(() => {
+    stick.current = true;
+  }, []);
+
+  const jump = () => {
+    const el = ref.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    stick.current = true;
+    setShowJump(false);
+  };
+
+  const isEmpty = messages.length === 0 && pending.length === 0;
+
+  return (
+    <div className="msg-scroll" ref={ref} onScroll={onScroll}>
+      {hasMore && (
+        <div className="load-older">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onLoadOlder} disabled={loadingOlder}>
+            {loadingOlder ? 'Loading…' : 'Load earlier messages'}
+          </button>
+        </div>
+      )}
+      {isEmpty ? (
+        <div className="msg-empty">{empty}</div>
+      ) : (
+        <ol className="msg-list" aria-label="Messages" aria-live="polite" aria-relevant="additions">
+          {messages.map((m) => (
+            <MessageItem key={m.id} message={m} agent={m.author.id ? agents[m.author.id] : undefined} />
+          ))}
+          {pending.map((p) => (
+            <li key={p.tempId} className="msg msg-user msg-pending" data-state={p.state}>
+              <div className="msg-main">
+                <div className="msg-head">
+                  <span className="msg-author">You</span>
+                  <span className="msg-time">{p.state === 'sending' ? 'Sending…' : 'Not sent'}</span>
+                </div>
+                <div className="msg-body">
+                  <Markdown text={p.text} />
+                  {p.state === 'error' && (
+                    <div className="msg-error" role="alert">
+                      <span>{p.error}</span>
+                      <span className="msg-error-actions">
+                        <button type="button" className="btn btn-sm" onClick={() => onRetry(p.tempId)}>
+                          Retry
+                        </button>
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => onDiscard(p.tempId)}>
+                          Discard
+                        </button>
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+      {showJump && (
+        <button type="button" className="jump-latest btn btn-sm" onClick={jump}>
+          ↓ Latest
+        </button>
+      )}
+    </div>
+  );
+}
