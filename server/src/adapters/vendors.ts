@@ -142,6 +142,10 @@ export class ClaudeAdapter extends VendorDriver {
       const config = { mcpServers: { [TURN_MCP_SERVER]: { type: 'http', url: input.mcp.url, headers: { Authorization: `Bearer \${${TURN_TOKEN_VAR}}` } } } };
       args.push('--mcp-config', JSON.stringify(config), '--allowedTools', `mcp__${TURN_MCP_SERVER}`);
     }
+    // AFK mode: one exact Bash rule per allowed command. Claude Code matches `Bash(cmd)` against
+    // that exact command only; `cmd:*` prefix rules are never used.
+    if (input.access === 'edit' && !input.reviewHold)
+      for (const c of input.allowedCommands ?? []) args.push('--allowedTools', `Bash(${c})`);
     if (model) args.push('--model', model);
     const out = new TextJoiner(input.onDelta);
     let partial = false;
@@ -471,10 +475,12 @@ export class GptAdapter extends VendorDriver {
   protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
     // `codex exec` keeps its default read-only sandbox. `-` reads the prompt from stdin.
     // Read access keeps the default read-only sandbox; edit access uses workspace-write.
-    const args = ['exec', '--json', '--cd', input.cwd, '--sandbox', input.access === 'edit' ? 'workspace-write' : 'read-only'];
+    // AFK mode: until a local agent reviews merged Grok Bot code, Codex runs read-only there.
+    const write = input.access === 'edit' && !input.reviewHold;
+    const args = ['exec', '--json', '--cd', input.cwd, '--sandbox', write ? 'workspace-write' : 'read-only'];
     // workspace-write also lets Codex write to the temp folders ($TMPDIR, which is %TEMP% on
     // Windows, and /tmp) by default. Edit access means the project folder only, so exclude them.
-    if (input.access === 'edit') {
+    if (write) {
       args.push('-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true');
     }
     // Codex refuses to run outside a Git repository (or a folder it trusts). Rooms may use any
