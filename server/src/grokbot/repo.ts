@@ -115,8 +115,10 @@ export async function inspectRepo(
   // A team's repository is named explicitly, so Git starts in the hub's own empty folder.
   const cwd = team ? await hubGitCwd() : projectPath;
   const g = (args: string[]) => git(cwd, args, team);
-  const inside = await g(['rev-parse', '--is-inside-work-tree']);
-  if (inside?.trim() !== 'true') return null;
+  // Started outside the worktree, Git reports "not inside" for a team, whose recorded folders
+  // were already checked above; it only has to open the repository.
+  const inside = await g(team ? ['rev-parse', '--git-dir'] : ['rev-parse', '--is-inside-work-tree']);
+  if (inside === null || (!team && inside.trim() !== 'true')) return null;
   // A team's remote comes from the project's own config file only.
   const remotes = team
     ? await remotesFromProjectConfig(team)
