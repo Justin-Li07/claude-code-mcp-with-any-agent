@@ -271,7 +271,7 @@
   margin-top: var(--t-space-2);
 }
 
-.gc-setting {
+.gc > .gc-setting {
   border-top: 1px solid var(--t-border);
   padding-top: var(--t-space-2);
 }

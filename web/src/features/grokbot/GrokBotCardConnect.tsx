@@ -18,7 +18,7 @@ export function connectionIsOff(c: GrokConnectionController): boolean {
  * On a Grok Bot card while the connection is off: the same one-click button, with what it opens
  * said beside it. Progress and the steps for Grok appear in the Grok Bot connection part.
  */
-export function GrokBotCardConnect({ controller, botName }: { controller: GrokConnectionController; botName: string }) {
+export function GrokBotCardConnect({ controller }: { controller: GrokConnectionController; botName?: string }) {
   const s = useSyncExternalStore(controller.store.subscribe, controller.store.get, controller.store.get);
   useEffect(() => {
     controller.start();
@@ -41,11 +41,6 @@ export function GrokBotCardConnect({ controller, botName }: { controller: GrokCo
   if (c.state !== 'off' && c.state !== 'failed') return null;
   return (
     <div className="gc-card">
-      <p>
-        {c.state === 'failed'
-          ? `The Grok Bot connection is not working, so ${botName} cannot read or answer chats.`
-          : `The Grok Bot connection is off, so ${botName} cannot read or answer chats.`}
-      </p>
       <p>
         Connecting opens one web address on the internet that leads only to a password-locked door for Grok Bots. With it, Grok
         Bots can read the room they are asked to answer, and rooms with Recall on. Not your files or settings. It comes back by

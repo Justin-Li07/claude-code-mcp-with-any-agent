@@ -146,7 +146,7 @@ export function GrokBotConnect(props: GrokBotConnectProps) {
             </div>
           ) : null}
 
-          {c.state !== 'starting' && !starting ? <AutoStart s={s} controller={controller} /> : null}
+          {(c.state === 'waiting' || c.state === 'connected') && !starting ? <AutoStart s={s} controller={controller} /> : null}
           {(c.state === 'waiting' || c.state === 'connected') && !env ? <Manage s={s} controller={controller} /> : null}
         </>
       )}
@@ -191,8 +191,9 @@ function TurnOn({ s, controller }: { s: ConnectionViewState; controller: GrokCon
       </p>
       <WhatItOpens />
       <p className="gc-muted">
-        It comes back by itself each time the app starts, unless you untick that below. You can turn it off here at any time.
+        It comes back by itself each time the app starts, unless you untick the box below. You can turn it off here at any time.
       </p>
+      <AutoStart s={s} controller={controller} />
       <ConnectButton controller={controller} disabled={env || s.busy !== null} />
       {s.actionError?.action === 'on' ? <OnRequestError message={s.actionError.message} controller={controller} /> : null}
     </div>
@@ -263,6 +264,7 @@ function Failed({ conn, s, controller }: { conn: GrokBotConnection; s: Connectio
         <p>
           <strong>What to do:</strong> {help.next}
         </p>
+        {!env ? <AutoStart s={s} controller={controller} /> : null}
         <div className="tf-actions gc-actions-start">
           <button
             type="button"
@@ -386,7 +388,19 @@ const COPY_TEXT: Record<'copied' | 'failed', string> = {
 };
 
 /** A value to paste into Grok, with a Copy button. Not for secrets. */
-function ValueRow({ label, value, clipboard, mono }: { label: string; value: string; clipboard?: ClipboardLike | null; mono?: boolean }) {
+function ValueRow({
+  label,
+  value,
+  clipboard,
+  mono,
+  hideLabel,
+}: {
+  label: string;
+  value: string;
+  clipboard?: ClipboardLike | null;
+  mono?: boolean;
+  hideLabel?: boolean;
+}) {
   const id = useId();
   const [res, setRes] = useState<'copied' | 'failed' | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
@@ -400,7 +414,7 @@ function ValueRow({ label, value, clipboard, mono }: { label: string; value: str
   }
   return (
     <div className="gc-value">
-      <span className="gc-value-label" id={`${id}-l`}>
+      <span className={hideLabel ? 'tf-sr-only' : 'gc-value-label'} id={`${id}-l`}>
         {label}:
       </span>
       <code className={`gc-value-text ${mono ? '' : 'gc-plain'}`} aria-labelledby={`${id}-l`}>
@@ -495,7 +509,7 @@ function UrlChanged({ conn, clipboard }: { conn: GrokBotConnection; clipboard?: 
           <dt>New address</dt>
           <dd>
             {conn.serverUrl && looksLikeServerUrl(conn.serverUrl) ? (
-              <ValueRow label="New Server URL" value={conn.serverUrl} clipboard={clipboard} mono />
+              <ValueRow label="New Server URL" value={conn.serverUrl} clipboard={clipboard} mono hideLabel />
             ) : (
               <code className="gc-wrap">{plainText(conn.serverUrl, 300)}</code>
             )}

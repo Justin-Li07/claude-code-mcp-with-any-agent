@@ -450,6 +450,7 @@ describe('Connect Grok Bot on the Agents screen', () => {
     );
     const card = await screen.findByRole('listitem', { name: 'Helper' });
     await waitFor(() => expect(within(card).getByRole('button', { name: 'Connect Grok Bot' })).toBeInTheDocument());
+    expect(within(card).getAllByText(/The Grok Bot connection is off/)).toHaveLength(1);
     expect(card).toHaveTextContent('The Grok Bot connection is off, so Grok Bots cannot read or answer chats.');
     expect(card).toHaveTextContent(/password-locked door for Grok Bots/);
     expect(card).toHaveTextContent(/comes back by itself when the app starts/);
