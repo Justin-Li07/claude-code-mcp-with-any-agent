@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.23)
+# Backend/frontend contract (v1.24)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -200,6 +200,21 @@ Publishing means anything that leaves the project for others to see or use: push
   - This is an instruction, not a lock. Until the owner key exists, an agent able to run network commands could post as the owner. `server/README.md` says so.
 - Phase 2 adds approvals, below, which the hub enforces for its own tools.
 
+## Names and invisible characters (v1.24)
+
+One check covers every name that can be set: agent names (create, rename, and the one-button defaults), helper names, team names, room names (create and rename), a Grok Bot's name from `join_hub` and the name the owner gives on Allow, and an MCP client's `clientInfo.name`.
+
+- **Not allowed in names:** control characters (including tab and line breaks); line and paragraph separators (U+2028, U+2029); text-direction marks, embeddings, overrides and isolates (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069); zero-width and other invisible format characters (Unicode category Cf, such as U+200B, U+2060 and U+FEFF); and invisible fillers (U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164, U+FFA0).
+- **Allowed, so emoji and every script keep working:**
+  - U+200D ZERO WIDTH JOINER between two emoji, as in 👩‍💻;
+  - U+200C ZERO WIDTH NON-JOINER between two letters, as in Persian;
+  - the tag characters of a flag sequence that starts with 🏴 and ends with U+E007F.
+  - Right-to-left letters such as Arabic and Hebrew, and emoji with variation selectors or skin tones, are ordinary characters.
+- **Names typed by the owner or chosen by an agent** are refused with 400 `invalid_name` and a message naming the character. This covers agent, helper, team and room names, and the name on Allow. Example: `The name contains U+202E (right-to-left override), an invisible character that can hide text or change its direction. Remove it.` MCP tools return the same code and words as the tool error.
+- **Names that come from a bot or a client** (a `join_hub` name, `clientInfo.name`) have these characters removed instead, and are then trimmed. If nothing is left, `join_hub` is refused with `invalid_name`, and an MCP client is called `MCP client`.
+- **Names stored before v1.24** are cleaned the same way whenever the API returns them: agents, rooms, a team's `startedBy`, message and note authors, and search results. The stored value is not changed. A name that would be empty becomes the agent's id, or `Unnamed room`.
+- **Text that is not a name is never changed.** Approval titles and details, branch names, commit messages, commit authors, file paths, AFK report quotes, notes and messages are returned exactly as written, because the owner must see what is really there. Wherever the interface shows such text (approvals and their diffs, the AFK panel and report), it must show the characters above visibly, for example as `[U+202E]`, and never let them hide text or change its direction. A system message, notice or error from the hub that quotes such text writes them the same way, as `[U+XXXX]`.
+
 ## Messages and rooms
 
 - On startup, messages left `streaming` by a previous run become `failed` with the error `The server restarted`. Queued turns are not kept.
@@ -231,7 +246,7 @@ Publishing means anything that leaves the project for others to see or use: push
 `list_rooms`, `read_messages`, `post_message`, `list_agents`, `ask_agent`, `list_tasks`, `create_task`, `update_task`.
 
 - Inputs match the REST bodies, plus `roomId` where the REST path has one. Results are the same JSON types. During an agent's turn, `roomId` may be left out of `post_message` (and the other tools that take it) and means the room of the turn; an owner-key client must give it, or gets 400 `invalid_request`.
-- MCP messages have author kind `agent`, id `null` and the client's name with ` (MCP)` added. The name is `clientInfo.name` from MCP initialization, on one line, with control, separator, direction-override, isolate and zero-width characters removed, and cut to 60 characters, or `MCP client` if that is empty. In system messages the name is quoted and labelled, as in `An MCP client that calls itself “<name>” started a team (<id>) with …`, so it cannot read as the app's own words. They can mention agents but do not count as the user.
+- MCP messages have author kind `agent`, id `null` and the client's name with ` (MCP)` added. The name is `clientInfo.name` from MCP initialization, on one line, with the characters listed under "Names and invisible characters" removed, and cut to 60 characters, or `MCP client` if that is empty. In system messages the name is quoted and labelled, as in `An MCP client that calls itself “<name>” started a team (<id>) with …`, so it cannot read as the app's own words. They can mention agents but do not count as the user.
 - MCP clients cannot be mentioned in v1. They read replies with `read_messages`.
 - `ask_agent` takes `{ roomId, agentId, text, timeoutSeconds? }` and waits for the reply: 120 seconds by default, 600 at most. A value outside 1 to 600 returns an error. On timeout it returns the message as it stands and the turn continues. In a paused room it returns an error.
 - The stdio server is a thin client of the running hub, so both transports share one hub and database. If the hub is not running, its tools return an error that says so.
@@ -439,7 +454,7 @@ A team lets Claude, or any other local agent, start helpers that work with Grok 
 ### Starting and finishing
 
 - MCP tools: `start_team { roomId, name, goal, members, turnLimit? }` returns the team's `Room`; `finish_team { roomId, summary }` ends it; `list_teams { roomId }` lists a room's teams.
-- Each member is an existing agent, `{ agentId }`, or a new helper, `{ name, provider, model?, instructions }`. A helper's `name` is at most 60 characters on one line; a name with control characters, line or paragraph separators, or direction-override, isolate or zero-width characters is refused with 400 `invalid_request`. Because the starter chooses helper names, system messages show them quoted and labelled, as in `… with Mock A, the helper named “<name>”`, never as the hub's own words. A helper cannot be a `grokbot`. The first member is the lead and must be a local agent that gets the hub's tools during its turns (Claude or GPT), so that it can call `finish_team`. The hub starts the team by giving the lead the goal. A team has 1 to 10 members.
+- Each member is an existing agent, `{ agentId }`, or a new helper, `{ name, provider, model?, instructions }`. A helper's `name` is at most 60 characters on one line; a name with the characters listed under "Names and invisible characters" is refused with 400 `invalid_name` (v1.21 said `invalid_request`; since v1.24 every name uses `invalid_name`). Because the starter chooses helper names, system messages show them quoted and labelled, as in `… with Mock A, the helper named “<name>”`, never as the hub's own words. A helper cannot be a `grokbot`. The first member is the lead and must be a local agent that gets the hub's tools during its turns (Claude or GPT), so that it can call `finish_team`. The hub starts the team by giving the lead the goal. A team has 1 to 10 members.
 - Helpers appear in `GET /api/agents` with `teamRoomId` set, and work only in their team's room. They are deleted with that room, not when the team finishes.
 - When a team finishes, its summary is posted in the parent room with the lead as author, and the agent that started it gets a turn there. If a team pauses or stops without finishing, the parent room gets a system message saying so, and no agent gets a turn. Mentions in system messages and summaries never start turns.
 - System messages never contain text written by an agent, a helper, a team or a Grok Bot, such as approval titles, team names and goals, commit messages, file or branch names, or unknown mentions in a reply. They name only what the hub made or checked (agent names, ids, counts) and point to where the details are, such as the Approvals list. A team's goal is posted in the team room as a message from whoever started it.
