@@ -140,7 +140,7 @@ export async function connectGrokBot(io: ConnectIo): Promise<void> {
       say(`   5. Server URL:  ${c.serverUrl}`);
       say('   6. Add a header. Header name:  Authorization');
       say(copied ? '      Header value: press Ctrl+V (it is already copied)' : '      Header value: open the app, Grok Bot connection, and press Copy');
-      say('   7. Save.');
+      say('   7. Click  Add plugin.');
     }
     if (copied) say('\n The password is on your clipboard. Do not paste it anywhere except Grok.');
     say('\n Keep the app running. Grok Bots reach it only while the app is open.');

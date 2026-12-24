@@ -127,6 +127,8 @@ export interface NgrokFailure {
   code: NgrokProblem;
   /** ngrok's own error code, such as ERR_NGROK_108, when it gave one. Never ngrok's text. */
   ngrokCode: string | null;
+  /** How it ended: ngrok stopped by itself, or no public address appeared in time. */
+  how?: 'exited' | 'timeout';
 }
 
 /** Maps an ngrok error code to our code. */
@@ -208,8 +210,11 @@ export function startNgrok(cmd: NgrokCommand, port: number, timeoutMs: number, a
     createInterface({ input: child.stdout! }).on('line', onLine);
     createInterface({ input: child.stderr! }).on('line', onLine);
     child.on('error', () => fail({ code: 'ngrok_failed', ngrokCode: null }));
-    child.on('exit', () => fail(ngrokCode ? { code: classifyNgrokCode(ngrokCode), ngrokCode } : { code: network ? 'no_internet' : 'ngrok_failed', ngrokCode: null }));
-    const timer = setTimeout(() => fail({ code: network || !tunnelSeen ? 'no_internet' : 'ngrok_failed', ngrokCode }), timeoutMs);
+    child.on('exit', () =>
+      fail(ngrokCode ? { code: classifyNgrokCode(ngrokCode), ngrokCode, how: 'exited' } : { code: network ? 'no_internet' : 'ngrok_failed', ngrokCode: null, how: 'exited' }),
+    );
+    // Only blame the internet when ngrok said it could not reach its service.
+    const timer = setTimeout(() => fail({ code: network ? 'no_internet' : 'ngrok_failed', ngrokCode, how: 'timeout' }), timeoutMs);
   });
 }
 

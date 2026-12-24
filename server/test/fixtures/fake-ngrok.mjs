@@ -42,6 +42,12 @@ switch (own.mode) {
     log({ lvl: 'eror', msg: 'session closing', err: 'something odd FAKE-AUTHTOKEN-SHOULD-NOT-LEAK ERR_NGROK_9999' });
     process.exit(1);
     break;
+  case 'silent_exit':
+    process.exit(1);
+    break;
+  case 'hang':
+    setInterval(() => {}, 1000);
+    break;
   case 'offline': {
     const tick = () =>
       log({ lvl: 'warn', msg: 'failed to reconnect session', err: 'failed to dial ngrok server with address "connect.ngrok-agent.com:443": dial tcp: lookup connect.ngrok-agent.com: no such host' });
