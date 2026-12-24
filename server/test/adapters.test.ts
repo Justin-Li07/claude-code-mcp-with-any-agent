@@ -206,14 +206,15 @@ describe('vendor adapters with fake CLIs', () => {
     expect(r).toEqual({ inputTokens: 15, outputTokens: 7 });
     const run = logLines().filter((l) => l.name === 'claude' && l.stdin !== undefined).at(-1)!;
     expect(run.stdin).toBe(NASTY);
-    expect(run.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'plan', '--allowedTools', 'WebSearch', 'WebFetch']);
+    expect(run.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'dontAsk', '--restricted', '--tools', 'Read,Grep,Glob,WebSearch,WebFetch', '--allowedTools', 'WebSearch', 'WebFetch']);
+    expect(run.args).not.toContain('plan');
     expect(run.args.join(' ')).not.toContain('calc');
     expect(run.billing).toEqual([]);
     expect((run as unknown as { keep: string }).keep).toBe('yes');
     // With web research off in the room, both web tools are denied instead of allowed.
     await a.run(turn({ webAccess: false }));
     const noWeb = logLines().filter((l) => l.name === 'claude' && l.stdin !== undefined).at(-1)!;
-    expect(noWeb.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'plan', '--disallowedTools', 'WebSearch', 'WebFetch']);
+    expect(noWeb.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'dontAsk', '--restricted', '--tools', 'Read,Grep,Glob', '--disallowedTools', 'WebSearch', 'WebFetch']);
     expect(path.resolve(run.cwd).toLowerCase()).toBe(path.resolve(work).toLowerCase());
     await a.run(turn({ access: 'edit', model: 'opus' }));
     const edit = logLines().filter((l) => l.name === 'claude' && l.stdin !== undefined).at(-1)!;

@@ -12,7 +12,7 @@ export function toolsRule(roomId: string): string {
   return (
     `During this turn you have the agent hub's MCP tools (server "hub-turn") for this room, whose id is ${roomId}: read_messages, search_memory, remember, list_tasks, create_task, update_task, request_approval, and the team tools start_team, list_teams, finish_team, share_branch and merge_bot_branch. ` +
     'To publish, call request_approval with a short title and the details of exactly what you want to publish, then end your turn. ' +
-    'request_approval only asks the owner and changes nothing, so it is allowed in read-only and plan mode. The owner decides in the app, and you get a turn with the result. Do not publish before that.'
+    'request_approval only asks the owner and changes nothing, so it is allowed in read-only rooms. The owner decides in the app, and you get a turn with the result. Do not publish before that.'
   );
 }
 

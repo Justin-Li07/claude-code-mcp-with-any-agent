@@ -236,6 +236,18 @@ function openBrowser(url) {
   }
 }
 
+/**
+ * Opens a new single-use sign-in page for a hub that is already running, with the server's own
+ * command. It needs this interactive window; the code is never printed. Returns false if no page
+ * was opened.
+ */
+function openSignInLink() {
+  const command = path.join(SERVER, 'dist', 'commands', 'sign-in-link.js');
+  if (!existsSync(command)) return false;
+  const result = spawnSync(process.execPath, [command, '--start-app'], { cwd: SERVER, stdio: 'inherit', env: { ...process.env, PORT: String(PORT) } });
+  return result.status === 0;
+}
+
 // ---------------------------------------------------------------------------
 // Running processes
 
@@ -311,17 +323,18 @@ async function main() {
 
   const appUrl = `http://${HOST}:${PORT}`;
   if (await isOurServer(PORT)) {
-    say('\nThe app is already running. Opening it in your browser.');
+    say('\nThe app is already running. Opening a new sign-in page in your browser.');
     say('(To restart it, close the window it is running in first.)');
-    openBrowser((await servesInterface(PORT)) ? appUrl : `http://${HOST}:${PREVIEW_PORT}`);
+    if (!(await servesInterface(PORT)) || !openSignInLink()) openBrowser((await servesInterface(PORT)) ? appUrl : `http://${HOST}:${PREVIEW_PORT}`);
     return 'already-running';
   }
   if (await portInUse(PORT)) {
     const other = await hubVersion(PORT);
     if (other !== null) {
       throw new StartError(
-        `Port ${PORT} is already used by a different copy of the hub (version ${other || 'unknown'}), such as a test hub.\n` +
-          'Close the window it runs in, then start the app again.',
+        `Port ${PORT} is already used by a different copy of the hub (version ${other || 'unknown'}; this one is ${serverVersion()}).\n` +
+          'If it is the earlier version of this app, close the window it runs in, then start the app again; your rooms, messages and agents carry over.\n' +
+          'Otherwise, such as for a test hub, close it the same way.',
       );
     }
     const who = programOnPort(PORT);
@@ -368,7 +381,9 @@ async function main() {
   say(' Keep this window open while you use it.');
   say(' Close this window (or press Ctrl+C) to stop the app.');
   say('============================================================');
-  openBrowser(url);
+  // The server itself opens a single-use sign-in page when it serves the interface (see the
+  // [server] lines), so a second, plain page would only show the sign-in screen.
+  if (url !== appUrl || process.env.HUB_NO_BROWSER === '1') openBrowser(url);
 
   await new Promise((resolve) => server.once('exit', resolve));
   if (!stopping) throw new StartError('The server stopped unexpectedly. The lines marked [server] above say why.');
