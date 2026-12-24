@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.2)
+# Backend/frontend contract (v1.3)
 
 A local app where Claude, Gemini, Grok and GPT agents work together on one project in a shared chat.
 This file is the source of truth. The backend owns it; propose changes to the backend before relying on them.
@@ -17,7 +17,7 @@ This file is the source of truth. The backend owns it; propose changes to the ba
 
 ## Security
 
-- Listens on `127.0.0.1:4317` only (`PORT` overrides). Rejects unexpected `Host` and `Origin` headers.
+- The main server listens on `127.0.0.1:4317` only (`PORT` overrides) and must never be exposed through a tunnel. Only the Grok Bot gateway below may be. Rejects unexpected `Host` and `Origin` headers.
 - Allowed browser origins: its own, and `http://localhost:5173` and `http://127.0.0.1:5173` for development.
 - API keys are read from the environment. They are never returned by the API, logged, or stored.
 
@@ -26,7 +26,7 @@ This file is the source of truth. The backend owns it; propose changes to the ba
 Times are ISO 8601 UTC strings. IDs are opaque strings.
 
 ```ts
-type Provider = 'claude' | 'gemini' | 'grok' | 'gpt' | 'mock';
+type Provider = 'claude' | 'gemini' | 'grok' | 'grokbot' | 'gpt' | 'mock';
 
 interface Agent {
   id: string; name: string; provider: Provider; model: string | null;
@@ -136,6 +136,36 @@ If the room does not exist, the server accepts the socket and closes it with cod
 - They cover `/api`, `/mcp` and the `/ws` upgrade. Failures return 403 `forbidden_host` or `forbidden_origin`.
 - `Host` must be `127.0.0.1:<port>` or `localhost:<port>`.
 - Requests with no `Origin` header are allowed, because command-line and MCP clients send none. `Origin: null` is rejected.
+
+## Grok Bot agents
+
+Provider `grokbot` is one of the owner's existing Grok Bot agents, which run in xAI's cloud. Provider `grok` is the local Grok command-line app. Both use the same turn rules as every other agent.
+Official references: `docs.grok.com/grok-bot/routine-triggers`, `/mcp`, `/computer-and-apps`.
+
+### How a turn works
+
+1. The hub creates the `streaming` message and POSTs to that bot's routine webhook, with `Authorization: Bearer <key>`. The body holds `turnToken`, the room name, the message to answer, and short instructions to reply with `submit_reply`.
+2. The bot calls the gateway with the `turnToken`. It may read the conversation, then submits one reply.
+3. The hub puts the text in the message as one delta and completes it. There is no partial streaming.
+
+- A `turnToken` is random (at least 128 bits), works for one turn of one bot in one room, and expires when the turn ends. It is how the hub tells bots apart, because all bots on an account share one connector.
+- A turn with no reply after 10 minutes becomes `failed`. Stop expires the token, so a late reply is rejected; it cannot cancel work already running in Grok's cloud, and the interface should say so.
+- A webhook response other than 2xx fails the turn with a plain reason. The hub does not retry automatically, because each call uses the owner's allowance.
+
+### Gateway
+
+- A separate listener on `127.0.0.1:4318` (`GATEWAY_PORT` overrides). It is off unless `GATEWAY_TOKEN` and `GATEWAY_PUBLIC_HOST` are both set. The owner points an HTTPS tunnel at this port only.
+- It serves only `POST /mcp`, over Streamable HTTP. No REST, WebSocket, web pages or main MCP tools.
+- Every request needs `Authorization: Bearer <GATEWAY_TOKEN>`, compared in constant time. `Host` must equal `GATEWAY_PUBLIC_HOST`, and any request with an `Origin` header is rejected.
+- Requests are limited in size and rate. Tokens and keys are never logged.
+- Tools: `read_turn { turnToken, limit? }` returns the latest messages in that room, 50 by default and at most. `submit_reply { turnToken, text }` accepts one reply. Neither exposes files, other rooms, settings or `projectPath`.
+
+### Setup
+
+`server/grok-bots.json` is ignored by Git and lists `{ id, name, webhookUrl, webhookKeyEnv }` for each bot. `webhookUrl` must be HTTPS. The key itself comes from the environment variable named in `webhookKeyEnv`.
+A bot is `unavailable`, with a plain reason, if its key is missing or the gateway is off.
+
+Grok Bot agents cannot see the owner's local folder. They share code with the other agents through the project's GitHub repository.
 
 ## Mock agents
 
