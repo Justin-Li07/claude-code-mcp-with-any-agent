@@ -107,7 +107,8 @@ export function hubBackend(hub: Hub): McpBackend {
           }
           case 'post_message':
             if (c.kind === 'agent') return jsonResult(hub.postAgentToolMessage(c.agentId, a.roomId as string, { text: a.text, replyTo: a.replyTo }));
-            return jsonResult(hub.postMcpMessage(a.roomId as string, { text: a.text, replyTo: a.replyTo }, ctx.clientName));
+            if (typeof a.roomId !== 'string' || !a.roomId) throw new HubError(400, 'invalid_request', 'roomId is required');
+            return jsonResult(hub.postMcpMessage(a.roomId, { text: a.text, replyTo: a.replyTo }, ctx.clientName));
           case 'list_agents':
             return jsonResult(hub.listAgents());
           case 'ask_agent': {
@@ -215,7 +216,8 @@ export function registerTools(server: McpServer, backend: McpBackend, caller: Ca
         'You cannot be mentioned back: read replies with read_messages, or use ask_agent to wait for one agent\'s reply. ' +
         'Your message is shown as your client name plus " (MCP)" and does not count as the owner. In a paused room the message is stored but starts no turn.',
       inputSchema: {
-        roomId,
+        // Optional for an agent during its turn (its own room); the owner-key client must give it.
+        roomId: z.string().optional().describe('Room id. During your turn it defaults to the room of your turn; otherwise it is required.'),
         text: z.string().describe('Message text, in Markdown. Use @<agent id> to address agents.'),
         replyTo: z.string().optional().describe('Id of a message in this room that this message answers.'),
       },

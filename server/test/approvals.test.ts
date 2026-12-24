@@ -48,6 +48,10 @@ describe('approvals', () => {
     expect((await call(c, 'ask_agent', { roomId: room.id, agentId: 'mock-b', text: 'hi' })).text).toMatch(/^not_for_agents/);
     const posted = await call(c, 'post_message', { roomId: room.id, text: 'a note from me' });
     expect(posted.json.author).toEqual({ kind: 'agent', id: 'mock-a', name: 'Mock A' });
+    // During a turn, roomId may be left out of post_message; the owner-key client must give it.
+    const noRoom = await call(c, 'post_message', { text: 'no room given' });
+    expect(noRoom.json).toMatchObject({ roomId: room.id, author: { id: 'mock-a' } });
+    expect((await call(await connect(t.ownerKey), 'post_message', { text: 'where?' })).text).toMatch(/^invalid_request: roomId is required/);
 
     const r = await call(c, 'request_approval', { roomId: room.id, title: 'Push branch', details: 'Push feature-x to origin.' });
     expect(r.json).toMatchObject({ roomId: room.id, agentId: 'mock-a', title: 'Push branch', status: 'pending', push: null, note: null, decidedAt: null });

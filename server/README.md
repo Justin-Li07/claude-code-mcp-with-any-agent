@@ -37,7 +37,7 @@ Provider API keys in the hub's environment are ignored and removed from every CL
 
 Close the window the old copy runs in, then double-click **Start app.cmd**. The rooms, messages, agents, tasks and stored Grok Bot keys carry over. On its first start the new version copies the database to `data/hub.sqlite.before-schema-2-<time>.bak` before changing it, and says so in the window. To go back, stop the app and restore that copy (version 1 can also open the upgraded database). A Claude Code or Codex connection made with **Connect my apps.cmd** keeps working: it reads the owner key from the credential store once the new version has started. `node scripts/upgrade-check.mjs` in `server/` repeats this check on a test folder.
 
-When the app is already running, **Start app.cmd** opens a new single-use sign-in page instead of a plain one. It does this only from a window you opened yourself, never prints the link, and the app shows a notice. `npm run sign-in-link` still asks you to type `sign-in`.
+When the app is already running, **Start app.cmd** opens the normal page, which works while your browser's session is valid (30 days). If the page says you are signed out, type the word `sign-in` in the Start app window to open a new single-use link, the same as `npm run sign-in-link`. The link is never printed, works once and only for 5 minutes, and the app shows a notice. To open it, the hub hands the link to Windows, so for a moment it is visible to other programs running as you; the page uses it at once, and a used link no longer works.
 
 ## Security
 
@@ -56,7 +56,7 @@ Only you may use the hub. On first run it makes a random **owner key** and keeps
 - **MCP clients** (`/mcp`) need the owner key as `Authorization: Bearer <key>`. The stdio server reads it from the credential store itself, so `claude mcp add agent-hub -- node <path>/server/dist/mcp-stdio.js` needs no key. For the HTTP transport, run `npm run owner-key` and add the header: `claude mcp add --transport http agent-hub http://127.0.0.1:4317/mcp --header "Authorization: Bearer <key>"`.
 - Both commands need an interactive terminal and a typed word, and each use, like each new sign-in, shows a notice in the app. The sign-in code is never printed.
 - A program holding the owner key can use the MCP tools, but it cannot approve requests, change a room's access or use the web app's API. The key is never given to agents or put in their environment, prompts or folders.
-- **This is not a complete barrier.** Agents run under your own computer account, so a determined program could read the credential store or the database. The CLIs' permission checks and sandboxes remain the main protection. Keep them on.
+- **This is not a complete barrier.** Agents run under your own computer account, so a determined program could read the credential store or the database, or change the database directly (for example to add a browser session), which the app cannot prevent. The CLIs' permission checks and sandboxes remain the main protection. Keep them on.
 
 ## Approvals
 

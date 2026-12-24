@@ -145,7 +145,7 @@ The owner's rule: no agent ever uses a paid API key, in any phase or mode.
 - The hub cannot tell a free key from a paid one, so it treats every API key as paid.
 - Phase 1 uses no API keys at all. The hub ignores provider keys in its environment, and removes them from the environment of every CLI it starts, because some CLIs would otherwise use them instead of the subscription.
 - If a CLI reports that it is signed in with an API key, or the hub cannot tell how it is signed in, that agent is `unavailable` with a plain reason. It is also unavailable if its own settings point to an API key or another paid provider, where the hub can detect that.
-- Phase 2 lets the owner add a free key to an agent. POST and PATCH agents take `{ apiKey, apiKeyIsFree: true }`; a key without `apiKeyIsFree: true` returns 400 `key_not_marked_free`. Agents gain `hasFreeApiKey: boolean`. The key is write-only and kept in the credential store. The interface says plainly that a key marked free must have no billing attached, because the hub cannot check.
+- Free API keys are later work, not part of phase 2. Until then, POST and PATCH agents with an `apiKey` or `apiKeyIsFree` field, whatever its value, return 400 `api_key_not_supported`, and agents have no `hasFreeApiKey` field. Later, the plan is: POST and PATCH agents take `{ apiKey, apiKeyIsFree: true }`, a key without `apiKeyIsFree: true` returns 400 `key_not_marked_free`, agents gain `hasFreeApiKey: boolean`, the key is write-only and kept in the credential store, and the interface says plainly that a key marked free must have no billing attached, because the hub cannot check.
 - The hub never switches an agent between a subscription and a key by itself.
 - Some subscriptions can charge for extra usage after the limit is reached. The hub cannot see or control that, so the interface and `server/README.md` tell the owner to turn it off with each provider.
 
@@ -189,7 +189,7 @@ Publishing means anything that leaves the project for others to see or use: push
 
 `list_rooms`, `read_messages`, `post_message`, `list_agents`, `ask_agent`, `list_tasks`, `create_task`, `update_task`.
 
-- Inputs match the REST bodies, plus `roomId` where the REST path has one. Results are the same JSON types.
+- Inputs match the REST bodies, plus `roomId` where the REST path has one. Results are the same JSON types. During an agent's turn, `roomId` may be left out of `post_message` (and the other tools that take it) and means the room of the turn; an owner-key client must give it, or gets 400 `invalid_request`.
 - MCP messages have author kind `agent`, id `null` and the client's name with ` (MCP)` added. The name is `clientInfo.name` from MCP initialization, or `MCP client` if that is empty. They can mention agents but do not count as the user.
 - MCP clients cannot be mentioned in v1. They read replies with `read_messages`.
 - `ask_agent` takes `{ roomId, agentId, text, timeoutSeconds? }` and waits for the reply: 120 seconds by default, 600 at most. A value outside 1 to 600 returns an error. On timeout it returns the message as it stands and the turn continues. In a paused room it returns an error.
@@ -308,10 +308,11 @@ Phase 2 closes a gap: without it, an agent able to run network commands on this 
 - Both commands need an interactive terminal and a typed confirmation, and refuse otherwise. Each use, and each new sign-in, shows a notice in the app. This makes misuse by an agent harder and visible, not impossible.
 - The key is never given to agents, or put in their environment, prompts or project folders.
 - This is not a complete barrier. Agents run under the owner's own computer account, so the CLIs' permission checks and sandboxes remain the main protection. `server/README.md` says so plainly.
+- In particular, any program running as the owner can change the hub's database directly, for example to add a browser session or an approval, and the app cannot prevent or always detect that.
 
 ### Limits
 
-- A team cannot start teams. At most 4 run at once, or `MAX_ACTIVE_TEAMS`; the rest have status `waiting`.
+- A team cannot start teams. At most 4 run at once, or `MAX_ACTIVE_TEAMS`; the rest have status `waiting`. Paused teams do not count, since they run nothing. A paused team that the owner continues while 4 are running gets status `waiting` and a system message, and when a slot frees it continues with the owner's message (the goal is not posted again).
 - `turnLimit` is the total number of agent turns in the team since the owner last posted there, 8 by default and 50 at most. It replaces the 8-turn pause. On reaching it the team becomes `paused`, and a message from the owner in the team's room continues it.
 - Turns caused by a finished team count toward the parent room's 8-turn pause. A room can start at most 8 teams between messages from the owner. So nothing runs on indefinitely without them.
 - Stopping a room also stops the teams it started. Stopped and finished teams cannot be restarted.
@@ -323,14 +324,16 @@ Phase 2 closes a gap: without it, an agent able to run network commands on this 
 - Local agents cannot normally commit or push, because the CLIs' permission checks stay on. When `shareToGitHub` is on, the hub offers a team's local agents two tools instead:
   - `share_branch { roomId, message }` commits the worktree's changes, leaving out ignored files, and asks the owner to approve pushing the team branch.
     - It first checks changed and new files for likely secrets, by file name (such as `.env` and key files) and content. If it finds any, it commits nothing and names the files, but never shows the secret.
-    - It pushes only the team branch, only to the remote shown in `repo`, giving both explicitly so that upstream settings are ignored. It never force-pushes, and Git hooks do not run.
-    - It posts the list of committed files in the team's room.
+    - It commits and pushes only the team's own branch, recorded when the team was created. If the worktree is on any other branch or on a detached commit, it refuses with `wrong_branch` and commits nothing.
+    - The approval records the remote's exact URL, as configured, and the push goes to that stored URL, never to a remote looked up again by name. If the project's remote no longer has exactly that URL when the owner approves, the push fails (approval `failed`) and the agent must ask again. If `url.<base>.insteadOf` or `pushInsteadOf` in the repository's or worktree's own Git config would rewrite the URL, `share_branch`, the push and `merge_bot_branch`'s fetch refuse with `url_rewritten`. The owner's global and system Git settings still apply.
+    - It never force-pushes, giving the branch and URL explicitly so that upstream settings are ignored, and Git hooks do not run.
+    - The team room gets a system message with the commit, the number of files and the team room id, pointing to the approval, where the hub's own file list and diff are. File and branch names stay out of system messages.
   - `merge_bot_branch { roomId, branch, commit }` fetches a `grokbot/...` branch and merges it into the team branch. `commit` is the full hash the bot named, and the merge is refused if the branch now points elsewhere. On a conflict it undoes the merge and returns an error.
     - The merged code is untrusted. The hub does not run it, and Git hooks do not run.
     - It posts the list of changed files, with scripts, package files, CI workflows and Git configuration listed first, and tells the lead to review those before running anything.
 - The lead is told to use `share_branch`, and wait for approval, before asking a Grok Bot for code work. `shareToGitHub` only lets a team ask; it never replaces approval. Without it, Grok Bots can still discuss and review text, and see the usual warning about code that is not up to date.
 - Bringing a team branch into the project's main branch is always the owner's decision.
-- Deleting a team room removes its worktree only if it has no uncommitted changes; otherwise nothing is deleted and it returns 409 `uncommitted_changes`. The branch is kept. Deleting a parent room deletes its team rooms too, and is refused the same way if any of them has uncommitted changes.
+- Deleting a team room removes its worktree only if it has no uncommitted changes; otherwise nothing is deleted and it returns 409 `uncommitted_changes`. Files that Git ignores (such as build output or an ignored `.env`) do not count as changes and are deleted with the worktree; the delete confirmation in the app says so. The branch is kept. Deleting a parent room deletes its team rooms too, and is refused the same way if any of them has uncommitted changes.
 
 ## AFK mode (phase 3)
 
