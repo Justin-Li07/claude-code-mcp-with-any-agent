@@ -138,14 +138,14 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
           running in Grok&rsquo;s cloud.
         </p>
       )}
-      {command.kind !== 'none' && (
+      {command.kind !== 'none' && !cmdNote && (
         <p className="composer-note composer-note-cmd" id={cmdId} aria-live="polite">
           {command.kind === 'afk'
             ? 'Enter opens the away mode dialog. Nothing is sent or started until you confirm there.'
             : 'This looks like a command. It will not be sent; did you mean /afk followed by a goal?'}
         </p>
       )}
-      {cmdNote && command.kind === 'none' && (
+      {cmdNote && (
         <p className="composer-note composer-note-error" role="alert">
           {cmdNote}
         </p>
@@ -201,7 +201,7 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
           aria-expanded={open}
           aria-controls={open ? listId : undefined}
           aria-activedescendant={activeId}
-          aria-describedby={[running && waitingGrokBots.length > 0 ? noteId : '', command.kind !== 'none' ? cmdId : ''].filter(Boolean).join(' ') || undefined}
+          aria-describedby={[running && waitingGrokBots.length > 0 ? noteId : '', command.kind !== 'none' && !cmdNote ? cmdId : ''].filter(Boolean).join(' ') || undefined}
           onChange={(e) => {
             setText(e.target.value);
             if (cmdNote) setCmdNote(null);

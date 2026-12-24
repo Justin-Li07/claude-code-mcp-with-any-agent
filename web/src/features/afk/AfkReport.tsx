@@ -68,8 +68,9 @@ export function AfkReport({ session: s, agents, waiting, standing, covered, appr
             Pushes approved in advance
           </h3>
           <p>
-            You let this session push its own team branches without asking. {s.status === 'running' ? 'This lasts until the session ends.' : 'That ended with the session.'} It
-            covered nothing else: merging to main, deploying and other publishing still waited for you.
+            You let this session push its own team branches without asking. {s.status === 'running'
+              ? 'This lasts until the session ends. It covers nothing else: merging to main, deploying and other publishing still wait for you.'
+              : 'That ended with the session. It covered nothing else: merging to main, deploying and other publishing still waited for you.'}
           </p>
           {!approvalsLoaded ? (
             <p className="muted">Loading the pushes…</p>
