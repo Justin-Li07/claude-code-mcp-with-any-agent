@@ -98,6 +98,10 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     ...BILLING,
     KEEP_ME: 'yes',
     CODEX_HOME: path.join(work, 'no-codex-home'),
+    // Gemini settings: a fake home and system folder, never the real ones.
+    USERPROFILE: path.join(work, 'home'),
+    HOME: path.join(work, 'home'),
+    GEMINI_CLI_SYSTEM_SETTINGS_PATH: path.join(work, 'gemini-system', 'settings.json'),
     PATH: bin,
     PATHEXT: '.COM;.EXE;.BAT;.CMD',
     SystemRoot: process.env.SystemRoot,
@@ -214,11 +218,45 @@ describe('vendor adapters with fake CLIs', () => {
     expect(edit.args.join(' ')).not.toMatch(/bypass|dangerously|yolo/i);
   });
 
+  it('gemini: available only when its settings show "Sign in with Google", checked in the room folder too', async () => {
+    const userFile = path.join(work, 'home', '.gemini', 'settings.json');
+    const sysFile = path.join(work, 'gemini-system', 'settings.json');
+    const wsFile = path.join(work, '.gemini', 'settings.json');
+    const write = (f: string, text: string) => {
+      mkdirSync(path.dirname(f), { recursive: true });
+      writeFileSync(f, text);
+    };
+    try {
+      const a = new GeminiAdapter(env());
+      // No settings yet: cannot tell.
+      expect(await a.detect()).toEqual({ available: false, reason: GEMINI_CANNOT_TELL, model: null });
+      await expect(a.run(turn())).rejects.toThrow('not available');
+      // Account sign-in, with comments and a URL containing // in a string.
+      write(userFile, '\uFEFF{\n  // chosen in the CLI\n  "general": { "link": "https://x//y" },\n  "security": { "auth": { "selectedType": "oauth-personal" } } /* end */\n}');
+      expect(await a.detect()).toMatchObject({ available: true });
+      const t = turn();
+      expect(await a.run(t)).toEqual({ inputTokens: 3, outputTokens: 4 });
+      expect(logLines().filter((l) => l.name === 'gemini').at(-1)!.billing).toEqual([]);
+      // Workspace settings that switch to an API key make the turn fail before Gemini starts.
+      write(wsFile, '{ "security": { "auth": { "selectedType": "gemini-api-key" } } }');
+      const before = logLines().filter((l) => l.name === 'gemini').length;
+      await expect(a.run(turn())).rejects.toThrow(/gemini-api-key/);
+      expect(logLines().filter((l) => l.name === 'gemini').length).toBe(before);
+      rmSync(wsFile);
+      // System settings override the user's, and an old-style key counts too.
+      write(sysFile, '{ "selectedAuthType": "vertex-ai" }');
+      expect((await a.detect()).reason).toMatch(/vertex-ai/);
+      write(sysFile, '{ "security": { "auth": { "enforcedType": "oauth-personal" } } }');
+      expect(await a.detect()).toMatchObject({ available: true });
+      write(userFile, '{ not json');
+      expect((await a.detect()).reason).toMatch(/cannot read/);
+    } finally {
+      for (const f of [userFile, sysFile, wsFile]) rmSync(f, { force: true });
+    }
+  });
+
   it('gemini: approval mode plan for read and auto_edit for edit, deltas and stats', async () => {
     const a = new GeminiAdapter(env());
-    expect(await a.detect()).toEqual({ available: false, reason: GEMINI_CANNOT_TELL, model: null });
-    await expect(a.run(turn())).rejects.toThrow('not available');
-    // The run code is kept for when a status command exists; check its flags directly.
     const launch = resolveLaunch(findOnPath('gemini', env())!)!;
     const cli = a as unknown as { runCli(i: TurnInput, m: string | null, l: typeof launch, e: NodeJS.ProcessEnv): Promise<unknown>; env: NodeJS.ProcessEnv };
     const runIt = (i: TurnInput) => cli.runCli(i, null, launch, cli.env);
