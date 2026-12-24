@@ -57,6 +57,12 @@ npm run dev:fake      # fake hub + Vite on http://127.0.0.1:5173
 | `environment: true`, `environmentInvalid?` | Settings come from the environment (`setBy: 'environment'`, changes get 409 `set_by_environment`); `false` goes back to the app |
 | `failAuthorization: true` | The next authorization request fails with 500 |
 
+## One-button agents (contract v1.20)
+
+`GET /api/agent-options` and `POST /api/agent-options/refresh` follow the contract, with `agent-options.updated` on the app-wide socket after a check (and when agents are added or deleted). At start Claude and GPT are found and Gemini is not installed. `POST /api/agents { provider }` returns the existing agent of that provider (not a team helper) or adds one with the defaults; `{ provider, another: true }` always adds one. Deleting an agent also expires its pending approvals and stops the unfinished teams it leads, with a system message in the parent room. `FAKE_AGENT_OPTIONS_MS` (default 1500) is how long a check takes.
+
+`POST /__fake/agent-options` changes what the next check finds: `{ provider, state, reason?, version? }` (`ready`, `not_installed`, `not_signed_in` or `error`), `refreshMs`, `failRefresh: true` (the next refresh gets 500), `recheck: true` (check now, like the five-minute recheck).
+
 ## Test controls
 
 `/__fake/*` (same Host and Origin checks as `/api`):

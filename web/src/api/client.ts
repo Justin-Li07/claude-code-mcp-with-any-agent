@@ -1,5 +1,5 @@
 import { authHeader, isValidToken, memorySession, type SessionStore } from './session';
-import type { Agent, Approval, ApprovalDiff, GrokBotConnection, Message, Note, Notice, Provider, Room, Task, Usage } from './types';
+import type { Agent, AgentOption, Approval, ApprovalDiff, GrokBotConnection, Message, Note, Notice, Provider, Room, Task, Usage } from './types';
 
 export interface AgentCreate {
   name: string;
@@ -13,6 +13,11 @@ export interface AgentCreate {
   webhookKey?: string;
 }
 export type AgentPatch = Partial<Omit<AgentCreate, 'provider'>>;
+/** Contract v1.20: one button. The hub fills in its defaults; without `another` an existing agent is returned. */
+export interface AgentQuickCreate {
+  provider: 'claude' | 'gpt' | 'gemini';
+  another?: true;
+}
 
 export interface RoomCreate {
   name: string;
@@ -123,7 +128,7 @@ export function createApi(opts: ApiOptions = {}) {
     session,
     health: () => request<{ ok: true; version: string }>('GET', '/health'),
     agents: () => request<Agent[]>('GET', '/agents'),
-    createAgent: (body: AgentCreate) => request<Agent>('POST', '/agents', body),
+    createAgent: (body: AgentCreate | AgentQuickCreate) => request<Agent>('POST', '/agents', body),
     updateAgent: (id: string, body: AgentPatch) => request<Agent>('PATCH', `/agents/${enc(id)}`, body),
     deleteAgent: (id: string) => request<void>('DELETE', `/agents/${enc(id)}`),
     rooms: () => request<Room[]>('GET', '/rooms'),
@@ -178,6 +183,11 @@ export function createApi(opts: ApiOptions = {}) {
     deleteNote: (id: string) => request<void>('DELETE', `/notes/${enc(id)}`),
     /** The last 50, newest first. */
     notices: () => request<Notice[]>('GET', '/notices'),
+
+    // Contract v1.20: one-button agents
+    agentOptions: () => request<AgentOption[]>('GET', '/agent-options'),
+    /** Checks every CLI again; resolves when done. */
+    refreshAgentOptions: () => request<AgentOption[]>('POST', '/agent-options/refresh', {}),
 
     // Contract v1.19: Grok Bot connection
     grokbotConnection: () => request<GrokBotConnection>('GET', '/grokbot/connection'),

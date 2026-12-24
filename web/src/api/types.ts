@@ -101,7 +101,9 @@ export type HubEvent =
   | { type: 'note.deleted'; roomId: string; noteId: string } // room socket
   | { type: 'notice'; notice: Notice } // app-wide socket only
   // Contract v1.19
-  | { type: 'grokbot.connection'; connection: GrokBotConnection }; // app-wide socket, on every change
+  | { type: 'grokbot.connection'; connection: GrokBotConnection } // app-wide socket, on every change
+  // Contract v1.20
+  | { type: 'agent-options.updated'; options: AgentOption[] }; // app-wide socket, after a check that changed anything
 
 /** WebSocket close code: room is missing or deleted. Never reconnect after it. */
 export const CLOSE_ROOM_GONE = 4404;
@@ -268,4 +270,31 @@ export interface GrokBotConnection {
   previousServerUrl: string | null;
   lastConnectedAt: string | null;
   notice: string | null;
+}
+
+// ------------------------------------------------------------------ contract v1.20: one-button agents
+
+export type OptionProvider = 'claude' | 'gpt' | 'gemini';
+
+export interface SetupStep {
+  /** Plain words from the hub. Show as text. */
+  text: string;
+  /** A command to copy, or null. */
+  command: string | null;
+  /** A link, or null. */
+  url: string | null;
+}
+
+/** One provider the owner can add with one button. Always claude, gpt, gemini, in that order. */
+export interface AgentOption {
+  provider: OptionProvider;
+  state: 'ready' | 'not_installed' | 'not_signed_in' | 'checking' | 'error';
+  /** Plain words from the hub; null when ready. */
+  reason: string | null;
+  version: string | null;
+  /** id is free right now; model null = provider default. */
+  defaults: { id: string; name: string; model: string | null };
+  /** The owner's existing agents of this provider (not team helpers). */
+  agentIds: string[];
+  setup: { install: SetupStep; signIn: SetupStep };
 }

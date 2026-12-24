@@ -34,6 +34,10 @@ export function previewAgentId(name: string, provider: Provider): string {
 export type AgentFormProps =
   | {
       mode: 'create';
+      /** Start with this provider chosen. */
+      initialProvider?: Provider;
+      /** Show the webhook fields at once (no Set up by hand link). */
+      webhookOpen?: boolean;
       onSubmit: (body: AgentCreate) => Promise<unknown>;
       onCancel?: () => void;
       onSaved?: () => void;
@@ -56,14 +60,15 @@ export function AgentForm(props: AgentFormProps) {
   const uid = useId();
   const editing = props.mode === 'edit' ? props.agent : null;
   const [name, setName] = useState(editing?.name ?? '');
-  const [provider, setProvider] = useState<Provider>(editing?.provider ?? 'claude');
+  const [provider, setProvider] = useState<Provider>(editing?.provider ?? (props.mode === 'create' ? props.initialProvider : undefined) ?? 'claude');
   const [model, setModel] = useState(editing?.model ?? '');
   const [instructions, setInstructions] = useState(editing?.instructions ?? '');
   const [errors, setErrors] = useState<Errors>({});
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   /** The webhook fields sit under "Set up by hand"; they stay mounted (only hidden) so typed values are kept. */
-  const [byHand, setByHand] = useState(false);
+  const webhookOpen = props.mode === 'create' && props.webhookOpen === true;
+  const [byHand, setByHand] = useState(webhookOpen);
   const urlRef = useRef<HTMLInputElement>(null);
   const keyRef = useRef<HTMLInputElement>(null);
   const isBot = provider === 'grokbot';
@@ -233,7 +238,7 @@ export function AgentForm(props: AgentFormProps) {
         )}
       </Field>
 
-      {isBot ? (
+      {isBot && !webhookOpen ? (
         <div className="tf-field">
           <p className="tf-hint">
             Grok Bots also need the Grok Bot connection turned on. Use the Connect Grok Bot button on the Agents screen.

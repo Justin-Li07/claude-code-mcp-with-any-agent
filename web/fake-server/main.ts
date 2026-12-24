@@ -40,6 +40,7 @@ const server = await startFakeServer({
   gatewayOn: process.env.FAKE_GATEWAY !== '0',
   grokbotConnection: connectionStart(process.env.FAKE_GROKBOT_CONNECTION),
   grokbotConnectMs: num('FAKE_GROKBOT_CONNECT_MS'),
+  agentOptionsMs: num('FAKE_AGENT_OPTIONS_MS'),
   staticDir: process.env.FAKE_STATIC || undefined,
   requireSignIn: process.env.FAKE_SIGN_IN === '1',
   log: quiet ? () => {} : (line) => console.log(`[fake-hub] ${line}`),

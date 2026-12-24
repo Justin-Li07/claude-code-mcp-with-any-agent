@@ -619,7 +619,7 @@ function Manage({ s, controller }: { s: ConnectionViewState; controller: GrokCon
         </Confirm>
       ) : (
         <div className="tf-actions gc-actions-start">
-          <button ref={pwRef} type="button" className="tf-btn" disabled={s.busy !== null} onClick={() => setConfirm('new-password')}>
+          <button ref={pwRef} id="grokbot-new-password" type="button" className="tf-btn" disabled={s.busy !== null} onClick={() => setConfirm('new-password')}>
             New password
           </button>
           <button ref={offRef} type="button" className="tf-btn tf-btn-danger" disabled={s.busy !== null} onClick={() => setConfirm('off')}>

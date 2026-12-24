@@ -198,6 +198,19 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     ['PATCH', /^\/api\/notes\/([^/]+)$/, (m, b) => [200, hub.updateNote(dec(m[1]), b)]],
     ['DELETE', /^\/api\/notes\/([^/]+)$/, (m) => (hub.deleteNote(dec(m[1])), [204])],
     ['GET', /^\/api\/notices$/, () => [200, hub.listNotices()]],
+    // Contract v1.20: one-button agents.
+    ['GET', /^\/api\/agent-options$/, () => [200, hub.agentOptions.list()]],
+    [
+      'POST',
+      /^\/api\/agent-options\/refresh$/,
+      async () => {
+        if (hub.agentOptions.failRefreshNext) {
+          hub.agentOptions.failRefreshNext = false;
+          throw new HubError(500, 'internal', 'The check failed');
+        }
+        return [200, await hub.agentOptions.refresh()];
+      },
+    ],
     // Contract v1.19: Grok Bot connection. Browser session only; nothing here logs the password.
     ['GET', /^\/api\/grokbot\/connection$/, () => [200, hub.grokbot.view()]],
     ['PATCH', /^\/api\/grokbot\/connection$/, (_m, b) => [200, hub.grokbot.patch(b)]],
@@ -211,6 +224,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     ['POST', /^\/__fake\/fail-next$/, (_m, b) => (failNext(b as unknown as FailRule), [204])],
     ['POST', /^\/__fake\/lose-deltas$/, (_m, b) => (hub.loseNextDeltas(Number(b.count ?? 1)), [204])],
     ['POST', /^\/__fake\/grokbot-delay$/, (_m, b) => (hub.setGrokbotDelay(Number(b.ms ?? 0)), [204])],
+    ['POST', /^\/__fake\/agent-options$/, (_m, b) => [200, hub.agentOptions.control(b)]],
     ['POST', /^\/__fake\/grokbot-connection$/, (_m, b) => [200, hub.grokbot.control(b)]],
     ['POST', /^\/__fake\/credential-store$/, (_m, b) => (hub.setCredentialStoreDown(b.down === true), [204])],
     // Phase 2: what agents, MCP clients and server/ commands would do.
