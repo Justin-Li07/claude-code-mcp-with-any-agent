@@ -58,7 +58,23 @@ interface RoomRow {
   recall: number;
   had_grokbot: number;
   team: string | null;
+  share_to_github: number;
   created_at: string;
+}
+
+/** What the hub keeps about a team besides the public Team fields. Never sent to clients. */
+export interface TeamInternal {
+  roomId: string;
+  leadId: string;
+  /** The agent that started it, or null for an MCP client with the owner key. */
+  starterAgentId: string | null;
+  /** SHA-256 of the finishKey given to an owner-key client. */
+  finishKeyHash: string | null;
+  worktreePath: string | null;
+  worktreeRoot: string | null;
+  baseCommit: string | null;
+  /** Name of the Git remote for share_branch and merge_bot_branch, such as origin. */
+  remoteName: string | null;
 }
 
 interface MessageRow {
@@ -101,7 +117,7 @@ function toRoom(r: RoomRow): Room {
     createdAt: r.created_at,
     access: r.access,
     recall: r.recall === 1,
-    shareToGitHub: false,
+    shareToGitHub: r.share_to_github === 1,
     team: r.team ? (JSON.parse(r.team) as Team) : null,
   };
 }
@@ -237,6 +253,10 @@ export class Store {
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS teams (
+        room_id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS approvals (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         id TEXT NOT NULL UNIQUE,
@@ -267,6 +287,8 @@ export class Store {
     const cols = (this.db.prepare('PRAGMA table_info(rooms)').all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes('recall')) this.db.exec('ALTER TABLE rooms ADD COLUMN recall INTEGER NOT NULL DEFAULT 1');
     if (!cols.includes('had_grokbot')) this.db.exec('ALTER TABLE rooms ADD COLUMN had_grokbot INTEGER NOT NULL DEFAULT 0');
+    if (!cols.includes('share_to_github')) this.db.exec('ALTER TABLE rooms ADD COLUMN share_to_github INTEGER NOT NULL DEFAULT 0');
+    if (!cols.includes('teams_since_owner')) this.db.exec('ALTER TABLE rooms ADD COLUMN teams_since_owner INTEGER NOT NULL DEFAULT 0');
   }
 
   // Approvals ----------------------------------------------------------------------------------
@@ -432,7 +454,7 @@ export class Store {
   insertRoom(room: Room): void {
     this.db
       .prepare(
-        'INSERT INTO rooms (id, name, project_path, agent_ids, paused, access, recall, team, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO rooms (id, name, project_path, agent_ids, paused, access, recall, team, share_to_github, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .run(
         room.id,
@@ -443,14 +465,37 @@ export class Store {
         room.access,
         room.recall ? 1 : 0,
         room.team ? JSON.stringify(room.team) : null,
+        room.shareToGitHub ? 1 : 0,
         room.createdAt,
       );
   }
 
+  getTeamInternal(roomId: string): TeamInternal | null {
+    const r = this.db.prepare('SELECT data FROM teams WHERE room_id = ?').get(roomId) as { data: string } | undefined;
+    return r ? (JSON.parse(r.data) as TeamInternal) : null;
+  }
+
+  setTeamInternal(t: TeamInternal): void {
+    this.db.prepare('INSERT INTO teams (room_id, data) VALUES (?, ?) ON CONFLICT(room_id) DO UPDATE SET data = excluded.data').run(t.roomId, JSON.stringify(t));
+  }
+
+  deleteTeamInternal(roomId: string): void {
+    this.db.prepare('DELETE FROM teams WHERE room_id = ?').run(roomId);
+  }
+
+  getTeamsSinceOwner(id: string): number {
+    return (this.db.prepare('SELECT teams_since_owner AS n FROM rooms WHERE id = ?').get(id) as { n: number } | undefined)?.n ?? 0;
+  }
+
+  setTeamsSinceOwner(id: string, n: number): void {
+    this.db.prepare('UPDATE rooms SET teams_since_owner = ? WHERE id = ?').run(n, id);
+  }
+
   updateRoom(
     id: string,
-    fields: { name?: string; agentIds?: string[]; paused?: boolean; access?: Access; recall?: boolean; team?: Team | null },
+    fields: { name?: string; agentIds?: string[]; paused?: boolean; access?: Access; recall?: boolean; team?: Team | null; shareToGitHub?: boolean },
   ): void {
+    if (fields.shareToGitHub !== undefined) this.db.prepare('UPDATE rooms SET share_to_github = ? WHERE id = ?').run(fields.shareToGitHub ? 1 : 0, id);
     if (fields.recall !== undefined) this.db.prepare('UPDATE rooms SET recall = ? WHERE id = ?').run(fields.recall ? 1 : 0, id);
     if (fields.access !== undefined) this.db.prepare('UPDATE rooms SET access = ? WHERE id = ?').run(fields.access, id);
     if (fields.team !== undefined)

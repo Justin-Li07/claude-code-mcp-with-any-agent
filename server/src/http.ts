@@ -103,8 +103,8 @@ export function createMainHandler(opts: MainHandlerOptions) {
   add('GET', '/api/rooms', () => hub.listRooms());
   add('POST', '/api/rooms', ({ body }) => hub.createRoom(body));
   add('PATCH', '/api/rooms/:id', ({ params, body }) => hub.updateRoom(params[0]!, body));
-  add('DELETE', '/api/rooms/:id', ({ params }) => {
-    hub.deleteRoom(params[0]!);
+  add('DELETE', '/api/rooms/:id', async ({ params }) => {
+    await hub.deleteRoom(params[0]!);
     return null;
   });
   add('GET', '/api/rooms/:id/messages', ({ params, url }) => {

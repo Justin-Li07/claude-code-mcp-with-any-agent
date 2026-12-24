@@ -21,7 +21,8 @@ export type Access = 'read' | 'edit';
 export interface Team {
   parentRoomId: string;
   goal: string;
-  startedBy: { id: string; name: string };
+  /** id is null when an MCP client with the owner key started it. */
+  startedBy: { id: string | null; name: string };
   branch: string | null;
   turnLimit: number;
   status: 'waiting' | 'working' | 'paused' | 'finished' | 'stopped';

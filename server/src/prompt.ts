@@ -10,7 +10,7 @@ export const PUBLISH_RULE = [
 /** For agents that have the hub's MCP tools during their turn (server "hub-turn"). */
 export function toolsRule(roomId: string): string {
   return (
-    `During this turn you have the agent hub's MCP tools (server "hub-turn") for this room, whose id is ${roomId}: read_messages, list_tasks, create_task, update_task and request_approval. ` +
+    `During this turn you have the agent hub's MCP tools (server "hub-turn") for this room, whose id is ${roomId}: read_messages, list_tasks, create_task, update_task, request_approval, and the team tools start_team, list_teams, finish_team, share_branch and merge_bot_branch. ` +
     'To publish, call request_approval with a short title and the details of exactly what you want to publish, then end your turn. ' +
     'request_approval only asks the owner and changes nothing, so it is allowed in read-only and plan mode. The owner decides in the app, and you get a turn with the result. Do not publish before that.'
   );
@@ -31,6 +31,30 @@ export const RESEARCH_RULE =
 export const FILES_RULE =
   'Save longer research and anything you build as files in this folder, and name the files in your message so the next agent can open them. Grok Bots cannot see these files, so put work meant for them in the message.';
 
+export interface TeamPromptInfo {
+  name: string;
+  goal: string;
+  parentName: string;
+  isLead: boolean;
+  branch: string | null;
+  canShare: boolean;
+}
+
+function teamRule(t: TeamPromptInfo): string {
+  const parts = [`This room is the team "${t.name}", started from the room "${t.parentName}" with this goal: ${t.goal}`];
+  if (t.branch) parts.push(`The team works in its own Git worktree on branch ${t.branch}.`);
+  parts.push(
+    t.isLead
+      ? 'You are the lead. Hand work to the members with @ and their ids. When the goal is met, call finish_team with a summary of what was done and where it is; the summary goes back to the parent room.'
+      : 'The lead finishes the team when the goal is met.',
+  );
+  if (t.canShare)
+    parts.push(
+      'Before asking a Grok Bot for code work, call share_branch with a commit message and wait for the owner to approve the push, so the bot can see the code. When a bot names its grokbot/... branch and full commit hash, call merge_bot_branch, then review the listed scripts, package files and CI files before running anything.',
+    );
+  return parts.join(' ');
+}
+
 export interface PromptParts {
   agent: { id: string; name: string; instructions: string };
   roomName: string;
@@ -42,6 +66,7 @@ export interface PromptParts {
   /** Whether the agent has the hub's MCP tools this turn. */
   tools?: boolean;
   roomId?: string;
+  team?: TeamPromptInfo;
 }
 
 /** The text a CLI agent receives for one turn. */
@@ -73,6 +98,8 @@ export function buildPrompt(p: PromptParts): string {
   lines.push(MEMORY_RULE);
   lines.push(PUBLISH_RULE);
   if (p.tools && p.roomId) lines.push(toolsRule(p.roomId));
+  if (p.team) lines.push(teamRule(p.team));
+  else if (p.tools) lines.push('You can also start a team with start_team, to have helpers work on part of the task in their own room.');
   // Older messages, newest kept first, within the budget; each one whole.
   const all = p.history.filter((m) => m.id !== p.trigger.id).slice(-MAX_HISTORY);
   const kept: string[] = [];
