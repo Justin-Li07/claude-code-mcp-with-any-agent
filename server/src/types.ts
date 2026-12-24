@@ -36,6 +36,8 @@ export interface Room {
   paused: boolean;
   createdAt: string;
   access: Access;
+  /** Grok Bots may look this room up later with the gateway's recall tool. Default true. */
+  recall: boolean;
   /** Phase 2. Always false in phase 1. */
   shareToGitHub: boolean;
   team: Team | null;

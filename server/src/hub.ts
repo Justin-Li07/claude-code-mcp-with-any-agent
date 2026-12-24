@@ -199,6 +199,11 @@ export class Hub extends EventEmitter {
     for (const a of this.visibleAgents()) this.emitAgent(a.id);
   }
 
+  /** The model an agent of this provider uses when it has none set, if known. */
+  providerModel(p: Provider): string | null {
+    return this.detections.get(p)?.model ?? null;
+  }
+
   setGateway(enabled: boolean, offReason?: string): void {
     this.gatewayEnabled = enabled;
     if (offReason) this.gatewayOffReason = offReason;
@@ -446,6 +451,42 @@ export class Hub extends EventEmitter {
     return v;
   }
 
+  private recallField(v: unknown): boolean {
+    if (typeof v !== 'boolean') throw new HubError(400, 'invalid_request', 'recall must be true or false');
+    return v;
+  }
+
+  /** Remembers that a room has had a Grok Bot (kept for reference; recall checks the room now). */
+  private noteGrokBots(roomId: string, agentIds: string[]): void {
+    if (agentIds.some((a) => this.record(a)?.provider === 'grokbot')) this.store.markHadGrokBot(roomId);
+  }
+
+  /** Rooms with recall on and a Grok Bot in them right now. Removing the last bot stops recall at once. */
+  private recallable(): Room[] {
+    return this.store
+      .listRooms()
+      .filter((r) => r.recall && r.agentIds.some((a) => { const rec = this.record(a); return !!rec && rec.provider === 'grokbot'; }));
+  }
+
+  /** Rooms a Grok Bot may look up with recall. */
+  recallRooms(): { id: string; name: string }[] {
+    return this.recallable().map((r) => ({ id: r.id, name: r.name }));
+  }
+
+  /**
+   * Latest messages of a recall room, found by id or name. A room with recall off, or with no
+   * Grok Bot in it now, gives the same error as one that does not exist.
+   */
+  recallMessages(ref: string, limit: number): Message[] {
+    const rooms = this.recallable();
+    let matches = rooms.filter((r) => r.id === ref);
+    if (!matches.length) matches = rooms.filter((r) => r.name.trim().toLowerCase() === ref.trim().toLowerCase());
+    if (!matches.length) throw new HubError(404, 'unknown_room', 'No room with that name or id can be recalled');
+    if (matches.length > 1) throw new HubError(409, 'ambiguous_room', 'Several rooms have that name. Call recall without room to list them, then use the id');
+    const msgs = this.store.listMessages(matches[0]!.id, null, limit + 5) ?? [];
+    return msgs.filter((m) => !(m.status === 'streaming' && !this.liveText.get(m.id))).map((m) => this.withLive(m)).slice(-limit);
+  }
+
   roomFolder(room: Room): string {
     return room.projectPath ?? path.join(this.dataDir, 'rooms', room.id);
   }
@@ -455,6 +496,7 @@ export class Hub extends EventEmitter {
     const agentIds = this.agentIdsField(body.agentIds);
     const projectPath = body.projectPath == null || body.projectPath === '' ? null : validateProjectPath(body.projectPath);
     const access = body.access === undefined ? 'read' : this.accessField(body.access);
+    const recall = body.recall === undefined ? true : this.recallField(body.recall);
     const room: Room = {
       id: newId('room'),
       name,
@@ -463,22 +505,26 @@ export class Hub extends EventEmitter {
       paused: false,
       createdAt: nowIso(),
       access,
+      recall,
       shareToGitHub: false,
       team: null,
     };
     if (!projectPath) mkdirSync(this.roomFolder(room), { recursive: true });
     this.store.insertRoom(room);
+    this.noteGrokBots(room.id, agentIds);
     this.emitEvent({ type: 'room.updated', room }, room.id);
     return room;
   }
 
   updateRoom(id: string, body: Record<string, unknown>): Room {
     const room = this.mustRoom(id);
-    const fields: { name?: string; agentIds?: string[]; access?: Access } = {};
+    const fields: { name?: string; agentIds?: string[]; access?: Access; recall?: boolean } = {};
     if (body.name !== undefined) fields.name = str(body.name, 'name', { max: 200 }).trim();
     if (body.agentIds !== undefined) fields.agentIds = this.agentIdsField(body.agentIds);
     if (body.access !== undefined) fields.access = this.accessField(body.access);
+    if (body.recall !== undefined) fields.recall = this.recallField(body.recall);
     if (fields.agentIds) {
+      this.noteGrokBots(id, fields.agentIds);
       const removed = room.agentIds.filter((a) => !fields.agentIds!.includes(a));
       const rt = this.runtimes.get(id);
       if (rt && removed.length) {
@@ -591,7 +637,7 @@ export class Hub extends EventEmitter {
    * Posts a message for one agent and waits for its reply, up to timeoutSeconds.
    * On timeout returns the reply as it stands; the turn continues.
    */
-  askAgent(roomId: string, agentId: string, text: string, timeoutSeconds: number, clientName: string): Promise<Message> {
+  async askAgent(roomId: string, agentId: string, text: string, timeoutSeconds: number, clientName: string): Promise<Message> {
     const room = this.mustRoom(roomId);
     if (!Number.isFinite(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 600)
       throw new HubError(400, 'invalid_request', 'timeoutSeconds must be 1 to 600');

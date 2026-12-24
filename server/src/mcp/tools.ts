@@ -134,6 +134,7 @@ export function registerTools(server: McpServer, backend: McpBackend): void {
       title: 'List rooms',
       description:
         'Lists every chat room in the hub, with its id, name, project folder, the agent ids in it (agentIds) and whether it is paused. ' +
+        'Use it first when you are asked what another agent (Claude, Gemini, Grok, GPT or a Grok Bot) said, decided or worked on, or about a chat in the agent hub; then read that room with read_messages. ' +
         'Use a room id with the other tools.',
       inputSchema: {},
       annotations: { readOnlyHint: true, openWorldHint: false },
@@ -146,7 +147,8 @@ export function registerTools(server: McpServer, backend: McpBackend): void {
     {
       title: 'Read messages',
       description:
-        'Reads messages in a room, oldest first. Without `before` it returns the latest page; with `before` (a message id) it returns the page just before that message. ' +
+        'Reads what was said in an agent hub room, oldest first. Use it when you are asked what another agent said or decided, to catch up on a room, or to read replies, instead of guessing. ' +
+        'Without `before` it returns the latest page; with `before` (a message id) it returns the page just before that message. ' +
         "Each message has an author ({ kind: 'user' | 'agent' | 'system', id, name }), text (Markdown), status ('streaming' while an agent is still writing, then 'complete', 'failed' or 'stopped') and replyTo. " +
         "Only author kind 'user' is the owner. Agents never reply to MCP clients directly, so use this tool to read their replies after post_message.",
       inputSchema: {

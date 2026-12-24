@@ -59,7 +59,7 @@ describe('REST basics', () => {
   it('rooms: create, list, patch, delete and validation', async () => {
     t = await startTestApp();
     const room = await createRoom(t, { name: 'Alpha' });
-    expect(room).toMatchObject({ name: 'Alpha', projectPath: null, agentIds: ['mock-a', 'mock-b'], paused: false, access: 'read', shareToGitHub: false, team: null });
+    expect(room).toMatchObject({ name: 'Alpha', projectPath: null, agentIds: ['mock-a', 'mock-b'], paused: false, access: 'read', recall: true, shareToGitHub: false, team: null });
     expect((await t.api<Room[]>('GET', '/api/rooms')).body.map((r) => r.id)).toEqual([room.id]);
     const patched = await t.api<Room>('PATCH', `/api/rooms/${room.id}`, { name: 'Beta', agentIds: ['mock-b'], access: 'edit' });
     expect(patched.body).toMatchObject({ name: 'Beta', agentIds: ['mock-b'], access: 'edit' });
@@ -519,7 +519,7 @@ describe('restart', () => {
       mkdirSync(dataDir, { recursive: true });
       const store = new Store(path.join(dataDir, 'hub.sqlite'));
       const now = new Date().toISOString();
-      store.insertRoom({ id: 'room_1', name: 'r', projectPath: null, agentIds: ['mock-a'], paused: false, createdAt: now, access: 'read', shareToGitHub: false, team: null });
+      store.insertRoom({ id: 'room_1', name: 'r', projectPath: null, agentIds: ['mock-a'], paused: false, createdAt: now, access: 'read', recall: true, shareToGitHub: false, team: null });
       store.insertMessage({ id: 'msg_1', roomId: 'room_1', author: { kind: 'agent', id: 'mock-a', name: 'Mock A' }, text: 'half', status: 'streaming', error: null, replyTo: null, createdAt: now });
       store.close();
       const second = await startTestApp({ dataDir });

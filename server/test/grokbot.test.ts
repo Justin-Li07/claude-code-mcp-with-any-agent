@@ -515,10 +515,10 @@ describe('Grok Bot gateway', () => {
     expect((await rpc('tools/list', {}, { host: `127.0.0.1:${gwPort}`.toUpperCase() })).status).toBe(200);
   });
 
-  it('lists only read_turn and submit_reply', async () => {
+  it('lists only read_turn, submit_reply and recall', async () => {
     await setup();
     const tools = await withBot(async (_call, client) => (await client.listTools()).tools.map((x) => x.name).sort());
-    expect(tools).toEqual(['read_turn', 'submit_reply']);
+    expect(tools).toEqual(['read_turn', 'recall', 'submit_reply']);
     expect(await withBot((call) => call('read_turn', { turnToken: 'nope' }))).toMatchObject({ isError: true, content: [{ text: 'invalid_turn' }] });
     expect(await withBot((call) => call('submit_reply', { turnToken: 'nope', text: 'hi' }))).toMatchObject({ isError: true, content: [{ text: 'invalid_turn' }] });
     const r = await rpc('tools/call', { name: 'list_rooms', arguments: {} });

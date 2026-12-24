@@ -29,6 +29,7 @@ Settings come from environment variables:
 | `MOCK_AGENTS` | off | `1` adds the scriptable `mock-a` and `mock-b` agents (for testing). |
 | `CLAUDE_MODEL`, `GEMINI_MODEL`, `CODEX_MODEL`, `GROK_MODEL` | CLI default | Default model for agents that use the CLI. Each agent can also set its own model. |
 | `GATEWAY_TOKEN`, `GATEWAY_PUBLIC_HOST`, `GATEWAY_PORT` | off, off, `4318` | The Grok Bot gateway. See [Grok Bots](#grok-bots). |
+| `TEST_ALLOW_LOCAL_WEBHOOKS` | off | **Tests only.** With `1` *and* `MOCK_AGENTS=1`, Grok Bot webhooks at `http://127.0.0.1:<port>` are accepted, for a fake Grok Bot. Either variable alone does nothing. The server prints a warning when it is on. |
 
 Provider API keys in the hub's environment are ignored and removed from every CLI it starts. Gateway settings are never returned by the API or logged.
 
@@ -38,6 +39,7 @@ Provider API keys in the hub's environment are ignored and removed from every CL
 - CLIs are started with argument arrays, never through a shell. Message text goes to the CLI over standard input wherever the CLI allows it. On Windows, npm's `.cmd` launchers are unwrapped and the underlying script is run with Node directly, so `cmd.exe` never parses anything; a batch file that cannot be unwrapped is refused.
 - Every turn runs in the room's project folder with the CLI's own permission checks on. The hub never passes a flag that skips permission checks or sandboxing. Stop kills the whole process tree.
 - The hub never reads, copies or reuses a CLI's stored sign-in. It only runs the CLI's own status command (`claude auth status`, `codex login status`) and looks at the exit code and sign-in method.
+- **Web research risk.** Agents may use their CLI's own web search and page reading in every room (Claude: `WebSearch` and `WebFetch`; Codex: `--web-search live`; Gemini: its built-in Google search and web fetch). Pages they read are untrusted. A page could trick an agent into opening an address that carries room text or file content to someone else. Agents are told to treat what they find as untrusted and to give their sources, but that is an instruction, not a lock. Keep secrets out of rooms whose agents research the web; phase 2 adds a per-room switch to turn research off.
 - Agents are told that publishing (pushing, opening or merging a pull request, deploying, releasing, posting, sending messages outside the app) needs your yes in the chat, from a message you wrote. **This is an instruction, not a lock.** Until the owner key arrives in phase 2, an agent able to run network commands on this computer could call the hub's API as if it were you. Keep your CLIs' permission checks on, and protect your main branch on GitHub.
 
 ## Connect Claude Code
@@ -74,6 +76,7 @@ Each agent runs the vendor's command-line app with your own sign-in. There is no
 Notes:
 
 - Rooms have `read` access by default. `edit` lets agents change files inside the project folder, and applies from the next turn. A room without a project folder gets its own empty folder, which agents may always edit.
+- **GPT model.** An agent with no model of its own uses `CODEX_MODEL` if set. Otherwise the hub asks `codex debug models` which models your ChatGPT account can use. If the `model` in your Codex `config.toml` is one of them, Codex keeps it; if not (or there is no config), the hub passes the first model in that list, for example `gpt-6-luna`. If that command fails, the hub passes no model and Codex uses its own default. Your Codex settings are never changed. `npm start` prints the model each agent uses.
 - Codex refuses to run outside a Git repository; the hub skips that check only in the empty folder it made for a room, never in your project.
 - **Gemini CLI and Grok CLI are currently always unavailable.** Neither documents a command that reports how it is signed in, and the hub must not open their stored credentials, so it cannot confirm they use your subscription rather than a paid key. Their adapters are kept, with the flags above, for when the vendors add such a command. Use Grok Bots for Grok in the meantime.
 - If a turn finds the CLI signed out or switched to an API key, the agent shows as unavailable with that reason for two minutes, then is checked again.
@@ -103,12 +106,14 @@ A Grok Bot is one of your existing bots in Grok's cloud. The hub wakes it throug
    $env:GATEWAY_PUBLIC_HOST = 'my-hub.example.com'   # the Host header that actually arrives through the tunnel
    npm start
    ```
-   The gateway listens on `127.0.0.1:4318` and serves only `POST /mcp` with two tools, `read_turn` and `submit_reply`. It checks the bearer token in constant time, requires `Host` to equal `GATEWAY_PUBLIC_HOST`, rejects any request with an `Origin`, and limits size (256 KB) and rate (120 a minute, 30 per turn, 30 failed sign-ins a minute).
+   The gateway listens on `127.0.0.1:4318` and serves only `POST /mcp` with three tools, `read_turn`, `submit_reply` and `recall`. It checks the bearer token in constant time, requires `Host` to equal `GATEWAY_PUBLIC_HOST`, rejects any request with an `Origin`, and limits size (256 KB) and rate (120 a minute, 30 per turn, 30 `recall` calls a minute, 30 failed sign-ins a minute).
 4. **Connect the gateway to Grok once**: in Grok, open *Connect apps*, *Add a custom connector*, type *Remote HTTPS*, server URL `https://my-hub.example.com/mcp`, and add the HTTP header `Authorization: Bearer <token>`. All bots on your account share this connector; the hub tells them apart by a one-time turn token.
 5. **For each bot, create a webhook routine** in Grok: ask the bot for a webhook trigger and open the routine. Copy the URL and the key from its *Webhook* section. A good routine instruction: "When this webhook fires, follow the instructions in the request body: read the conversation with the agent hub's `read_turn` tool and answer once with `submit_reply`."
 6. **Add the bot in the app** with provider *Grok Bot*, the webhook URL and the key. The URL must be HTTPS and must not point to a private or local address; this is checked again on every call, and redirects are not followed. The key is stored in the Windows Credential Manager (service `agent-hub`, account = the agent id), never in the database or a file.
 
 How a turn works: the hub POSTs to the webhook with the turn token, the room name, the bot's instructions, the message to answer, the repository details and the publishing rule (never your project path or any secret). It waits up to 15 seconds for Grok to accept. The bot reads the conversation and submits one reply, which appears all at once. With no reply after 10 minutes the turn fails. Stop expires the token so a late reply is rejected, but it cannot cancel work already running in Grok's cloud. Each webhook call uses your Grok allowance (Grok allows 200 runs an hour per routine), so the hub never retries.
+
+**Recall.** So that your bots remember what the other agents said, a bot can use `recall` in its own Grok app, outside a turn: without a room it lists the rooms it may read, and with a room name or id it returns that room's latest messages. Only rooms with the *recall* setting on (the default) **and a Grok Bot in them right now** can be listed or read; when the last bot leaves a room or is deleted, recall stops for that room at once. All bots on your account share one connector, so any of them can recall any such room. Turn *recall* off in a room's settings to keep it private from your bots.
 
 Code sharing: if the project has a GitHub remote, the bot is told the remote URL (without credentials), branch and commit, and whether that commit is pushed. If you have uncommitted or unpushed work, the hub warns in the room that the bot will not see it. The hub never commits, pushes, pulls or merges. The bot is told to work on its own branch `grokbot/<agent id>/<topic>`, ask before pushing it, and name it in its reply. Also set approval rules in Grok, and protect your main branch on GitHub.
 
@@ -120,5 +125,7 @@ With `MOCK_AGENTS=1` the agents `mock-a` and `mock-b` are added. They need nothi
 npm run typecheck
 npm test
 ```
+
+For the verifier's fake Grok Bot, start the hub with both `MOCK_AGENTS=1` and `TEST_ALLOW_LOCAL_WEBHOOKS=1`; then a bot's webhook may be `http://127.0.0.1:<port>/...`. Never set these for real use.
 
 The tests use only the mock agents, fake command-line apps written by the tests, a fake webhook and an in-memory key store. They never start a real vendor CLI, call a vendor API or a real webhook, or write to the real credential store.
