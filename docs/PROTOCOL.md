@@ -440,7 +440,7 @@ interface AfkReportEntry {
 
 ### MCP tools during a session
 
-All take an optional `roomId` (default: the turn's room) and work only during a turn in the session's room or one of its teams, unless noted. Errors: `not_in_afk` if no session is running there.
+All take an optional `roomId` (default: the turn's room) and work only during a turn in the session's room or one of its teams, unless noted. Errors: `not_in_afk` if no session is running there, and `not_an_agent` for an MCP client with the owner key, which is never in a turn.
 
 | Tool | Arguments | Who | Result |
 | --- | --- | --- | --- |
