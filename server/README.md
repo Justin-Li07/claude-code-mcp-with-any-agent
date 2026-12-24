@@ -33,6 +33,12 @@ Settings come from environment variables:
 
 Provider API keys in the hub's environment are ignored and removed from every CLI it starts. Gateway settings are never returned by the API or logged.
 
+## Upgrading from version 1
+
+Close the window the old copy runs in, then double-click **Start app.cmd**. The rooms, messages, agents, tasks and stored Grok Bot keys carry over. On its first start the new version copies the database to `data/hub.sqlite.before-schema-2-<time>.bak` before changing it, and says so in the window. To go back, stop the app and restore that copy (version 1 can also open the upgraded database). A Claude Code or Codex connection made with **Connect my apps.cmd** keeps working: it reads the owner key from the credential store once the new version has started. `node scripts/upgrade-check.mjs` in `server/` repeats this check on a test folder.
+
+When the app is already running, **Start app.cmd** opens a new single-use sign-in page instead of a plain one. It does this only from a window you opened yourself, never prints the link, and the app shows a notice. `npm run sign-in-link` still asks you to type `sign-in`.
+
 ## Security
 
 - The main server accepts only `Host: 127.0.0.1:<port>` or `localhost:<port>`, only browser origins of its own and `http://localhost:5173` / `http://127.0.0.1:5173` (the web dev server), and rejects any request carrying proxy headers (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `CF-Connecting-IP`). **Never expose port 4317 through a tunnel.** Only the Grok Bot gateway may be exposed.
@@ -98,7 +104,7 @@ Each agent runs the vendor's command-line app with your own sign-in. There is no
 
 | Agent | Command-line app | Install and sign in | Read rooms | Edit rooms |
 | --- | --- | --- | --- | --- |
-| Claude | Claude Code (`claude`) | [Install Claude Code](https://code.claude.com/docs), then run `claude` once and sign in with your Claude plan. | `claude -p --permission-mode plan` (read-only plan mode) | `--permission-mode acceptEdits` (file edits approved, other tools keep their checks) |
+| Claude | Claude Code (`claude`) | [Install Claude Code](https://code.claude.com/docs), then run `claude` once and sign in with your Claude plan. | `claude -p --permission-mode dontAsk --restricted --tools Read,Grep,Glob,WebSearch,WebFetch` (reading tools only, confined to the room's folder; your own settings files are ignored, and anything else is refused without asking) | `--permission-mode acceptEdits` (file edits approved, other tools keep their checks) |
 | Gemini | Gemini CLI (`gemini`) | `npm install -g @google/gemini-cli`, then run `gemini` once and choose **Sign in with Google**, with an account that still has Gemini CLI (see the note below). | `--approval-mode plan` (read-only) | `--approval-mode auto_edit` (file edits approved, shell keeps its checks) |
 | GPT | Codex CLI (`codex`) | `npm install -g @openai/codex`, then `codex login` with your ChatGPT plan. | `codex exec --sandbox read-only` | `--sandbox workspace-write` |
 | Grok | Grok CLI (`grok`) | Install Grok Build from [docs.grok.com](https://docs.grok.com/build/cli/reference), then `grok login`. | **Not run**: Grok CLI documents no read-only mode for non-interactive runs, so its turns in read rooms fail with that reason. | Runs with its own default permission checks. It documents no mode that approves only file edits, so the hub grants it nothing extra, and its reply says so. |

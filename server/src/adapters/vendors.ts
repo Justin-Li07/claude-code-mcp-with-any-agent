@@ -119,10 +119,18 @@ export class ClaudeAdapter extends VendorDriver {
 
   protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
-    // Edit access: acceptEdits auto-accepts file edits in the working folder; other tools keep
-    // their normal checks. Read access: plan mode, Claude Code's read-only mode, which reads and
-    // analyses but does not change files or run commands, whatever the user's allow rules say.
-    args.push('--permission-mode', input.access === 'edit' ? 'acceptEdits' : 'plan');
+    if (input.access === 'edit') {
+      // Edit access: acceptEdits auto-accepts file edits in the working folder; other tools keep
+      // their normal checks.
+      args.push('--permission-mode', 'acceptEdits');
+    } else {
+      // Read access: --restricted confines the file tools to the working folder, removes the
+      // tools that run commands, and ignores the user's and project's settings files, so their
+      // allow rules cannot widen it. --tools offers only reading tools (no Edit or Write), and
+      // dontAsk refuses anything not allowed instead of waiting for a person.
+      const tools = ['Read', 'Grep', 'Glob', ...(input.webAccess === false ? [] : ['WebSearch', 'WebFetch'])];
+      args.push('--permission-mode', 'dontAsk', '--restricted', '--tools', tools.join(','));
+    }
     // Web research: let its own WebSearch and WebFetch tools run without a prompt. This gives
     // shell commands no network access; Bash still needs approval, which -p cannot give.
     // With web research off in the room, both tools are denied outright.
