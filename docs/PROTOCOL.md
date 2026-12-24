@@ -386,7 +386,7 @@ type AfkReportKind =
   | 'lessons'    // lessons added during the session
   | 'turns';     // turns used, in total and by each agent
 interface AfkReportEntry {
-  text: string; // plain text written only by the hub; never contains agent text, agent names or ids, or branch names chosen by agents
+  text: string; // plain text written only by the hub; never contains agent text, agent names or ids, branch names chosen by agents, commit messages, commit author names or file paths
   quote: { agentId: string | null; agentName: string; text: string } | null; // every piece of agent-supplied text; text may be '' when the entry only names the agent
 }
 ```
@@ -482,7 +482,7 @@ All take an optional `roomId` (default: the turn's room) and work only during a 
   - as `limit` as described above.
 - When it ends, queued turns in the room are dropped, running turns in its teams finish, and the worktree and branch are kept. The room's working folder is `projectPath` again.
 - The hub keeps the computer awake during a session if it can (Windows: `SetThreadExecutionState`; macOS: `caffeinate`; Linux: `systemd-inhibit`), and lets it sleep again when the session ends.
-- The report has two parts that are never joined. `leadReport` is exactly what the lead gave `finish_afk`, or null if it did not finish. `hubReport` is written by the hub with the sections above: every piece of agent-supplied text (the lead's words, `afk_note` texts, review summaries, lessons, request titles, agent names and ids, and branch names that came from team names) is only ever in a `quote`, never in `text`.
+- The report has two parts that are never joined. `leadReport` is exactly what the lead gave `finish_afk`, or null if it did not finish. `hubReport` is written by the hub with the sections above: every piece of agent-supplied text (the lead's words, `afk_note` texts, review summaries, lessons, request titles, agent names and ids, branch names that came from team names, and in the `work` section commit messages, commit author names and file paths) is only ever in a `quote`, never in `text`.
 - When the session ends, the hub posts in the room the lead's report as a message under the lead's name (if there is one), and a system message holding only the `text` of the hub's entries, saying how many quoted items from agents are in the AFK panel. `finish_afk` returns the `AfkSession` with both fields.
 
 ## Phase 2 interface details
