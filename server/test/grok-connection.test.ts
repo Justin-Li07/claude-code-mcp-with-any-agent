@@ -11,6 +11,8 @@ import { createApp } from '../src/app.js';
 import { CONNECTION_ACCOUNT } from '../src/grokbot/connection.js';
 import { PROBE_HEADER } from '../src/grokbot/gateway.js';
 import { findNgrok } from '../src/grokbot/ngrok.js';
+import { connectGrokBot, Stop } from '../src/commands/grok-connect.js';
+import { spawnSync } from 'node:child_process';
 import { MemorySecretStore } from '../src/secrets.js';
 import type { GrokBotConnection } from '../src/types.js';
 import { openSocket, startTestApp, until, type TestApp } from './helpers.js';
@@ -408,6 +410,94 @@ describe('Grok Bot connection', () => {
     expect(await conn(t)).toMatchObject({ state: 'failed', setBy: 'environment', error: { code: 'environment_invalid' } });
     expect((await conn(t)).error!.message).not.toContain('short');
   });
+});
+
+describe('Connect Grok Bot command', () => {
+  const run = async (t: TestApp) => {
+    const lines: string[] = [];
+    const copied: string[] = [];
+    let error: string | null = null;
+    try {
+      await connectGrokBot({ port: t.port, dataDir: t.dataDir, say: (l = '') => lines.push(l), copy: (x) => (copied.push(x), true) });
+    } catch (e) {
+      if (!(e instanceof Stop)) throw e;
+      error = e.message;
+    }
+    return { out: lines.join('\n'), copied, error };
+  };
+
+  it('turns it on, copies the Authorization value without printing it, and shows the steps', async () => {
+    const s = await setup();
+    const r = await run(s.t);
+    expect(r.error).toBeNull();
+    const token = (await s.t.secrets.get(CONNECTION_ACCOUNT))!;
+    expect(r.copied).toEqual([`Bearer ${token}`]);
+    expect(r.out).not.toContain(token);
+    for (const w of ['Connect apps', 'Add a custom connector', 'Agent hub', 'Remote HTTPS', `https://${s.host}/mcp`, 'Authorization', 'Ctrl+V']) expect(r.out).toContain(w);
+    expect(await conn(s.t)).toMatchObject({ state: 'waiting', autoStart: true });
+    const notices = (await s.t.api<{ kind: string }[]>('GET', '/api/notices')).body;
+    expect(notices.some((n) => n.kind === 'grokbot_connection')).toBe(true);
+  });
+
+  it.each([
+    [{ ngrok: null }, /ngrok is not installed[\s\S]*Microsoft Store/],
+    [{ mode: 'signed_out' }, /not signed in[\s\S]*ngrok config add-authtoken/],
+    [{ mode: 'offline' }, /internet/],
+  ] as const)('explains failures in plain words (%o)', async (opts, words) => {
+    const s = await setup(opts as never);
+    const r = await run(s.t);
+    expect(r.error).toMatch(words);
+    expect(r.copied).toEqual([]);
+    expect(r.error).not.toContain('FAKE-AUTHTOKEN');
+  });
+
+  it('explains a busy gateway port', async () => {
+    const s = await setup();
+    const blocker = createServer();
+    await new Promise<void>((r) => blocker.listen(s.gwPort, '127.0.0.1', () => r()));
+    cleanups.push(() => new Promise<void>((r) => blocker.close(() => r())));
+    expect((await run(s.t)).error).toMatch(/Another program is using the Grok Bot port/);
+  });
+
+  it('explains an app already running on settings set by hand, and still copies the value', async () => {
+    const gwPort = await freePort();
+    const token = 'h'.repeat(40);
+    const t = await startTestApp({ gateway: undefined, env: { GATEWAY_TOKEN: token, GATEWAY_PUBLIC_HOST: 'hand.example.test', GATEWAY_PORT: String(gwPort) }, grokConnection: { ngrok: () => null, apiPorts: [] } });
+    cleanups.push(() => t.close());
+    const r = await run(t);
+    expect(r.error).toBeNull();
+    expect(r.out).toMatch(/GATEWAY_TOKEN and GATEWAY_PUBLIC_HOST set by hand/);
+    expect(r.out).toContain('https://hand.example.test/mcp');
+    expect(r.copied).toEqual([`Bearer ${token}`]);
+  });
+
+  it('explains an older app that has no connection button', async () => {
+    // A stand-in for an older hub: accepts the sign-in but has no /api/grokbot routes.
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'grok-old-'));
+    cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
+    const old = http.createServer((req, res) => {
+      res.writeHead(req.url === '/api/session' && req.method === 'POST' ? 200 : 404, { 'content-type': 'application/json' });
+      res.end(req.url === '/api/session' && req.method === 'POST' ? JSON.stringify({ sessionToken: 'x'.repeat(43) }) : '{}');
+    });
+    await new Promise<void>((r) => old.listen(0, '127.0.0.1', () => r()));
+    cleanups.push(() => new Promise<void>((r) => old.close(() => r())));
+    const lines: string[] = [];
+    await expect(
+      connectGrokBot({ port: (old.address() as { port: number }).port, dataDir, say: (l = '') => lines.push(l), copy: () => true }),
+    ).rejects.toThrow(/older version[\s\S]*Close the window/);
+  });
+
+  it('refuses without a window where the owner types, so agents cannot use it', () => {
+    const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'grok-connect.mjs');
+    const r = spawnSync(process.execPath, [scripts], { input: 'connect\n', encoding: 'utf8', env: { ...process.env, PORT: '1' } });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/needs a window where you can type/);
+    const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'commands', 'grok-connect.ts');
+    const tsx = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'node_modules', 'tsx', 'dist', 'cli.mjs');
+    const r2 = spawnSync(process.execPath, [tsx, dist], { input: 'connect\n', encoding: 'utf8', env: { ...process.env, PORT: '1', HUB_DATA_DIR: tmpdir() } });
+    expect(r2.status).toBe(1);
+    expect(r2.stderr).toMatch(/needs an interactive terminal/);
+  }, 60_000);
 });
 
 describe('findNgrok', () => {
