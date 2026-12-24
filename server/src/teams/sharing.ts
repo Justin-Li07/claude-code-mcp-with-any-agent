@@ -21,7 +21,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { killTree } from '../spawn.js';
-import { findUnsafeGitConfig, gitInvocation, looksLikeMissingSignIn, notSignedInMessage, teamGitDirsProblem, unsafeConfigMessage, type TeamGitDirs } from './worktrees.js';
+import { findUnsafeGitConfig, gitInvocation, hubGitCwd, looksLikeMissingSignIn, notSignedInMessage, teamGitDirsProblem, unsafeConfigMessage, type TeamGitDirs } from './worktrees.js';
 
 // ---------------------------------------------------------------------------
 // Errors and public types
@@ -215,6 +215,8 @@ interface RunOptions {
   remoteUrl?: string;
   /** What did not happen, for the sign-in error, such as "nothing was pushed". */
   remoteWhat?: string;
+  /** Commands that need no files (reading, fetching from and pushing to a remote) get no work tree. */
+  noWorkTree?: boolean;
 }
 
 interface RunResult {
@@ -224,10 +226,12 @@ interface RunResult {
 }
 
 async function run(t: TeamGitDirs, args: string[], options: RunOptions = {}): Promise<RunResult> {
-  const invocation = await gitInvocation(args, options.env, t);
+  const invocation = await gitInvocation(args, options.env, options.noWorkTree ? { gitDir: t.gitDir, commonDir: t.commonDir } : t);
+  // Git starts in an empty folder of the hub's own, never in the worktree, where agents write.
+  const cwd = await hubGitCwd();
   return new Promise((resolve, reject) => {
     const child = spawn('git', invocation.args, {
-      cwd: t.root,
+      cwd,
       env: invocation.env,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -744,7 +748,7 @@ interface RemoteState {
 }
 
 async function readRemoteState(cwd: TeamGitDirs, url: string): Promise<RemoteState> {
-  const result = await run(cwd, ['ls-remote', '--quiet', '--', url, 'HEAD', 'refs/heads/*'], { timeoutMs: gitNetworkLimit.ms, remoteUrl: url, remoteWhat: 'the hub could not read the remote' });
+  const result = await run(cwd, ['ls-remote', '--quiet', '--', url, 'HEAD', 'refs/heads/*'], { timeoutMs: gitNetworkLimit.ms, remoteUrl: url, remoteWhat: 'the hub could not read the remote', noWorkTree: true });
   if (result.code !== 0) {
     throw new TeamSharingError('fetch_failed', `Could not read the remote ${url}: ${result.stderr.trim()}`, {
       stderr: redactCredentials(result.stderr.trim()),
@@ -791,7 +795,7 @@ async function fetchObjects(cwd: TeamGitDirs, url: string, branch: string): Prom
       'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--no-prune',
       '--', url, `refs/heads/${branch}`,
     ],
-    { timeoutMs: gitNetworkLimit.ms, remoteUrl: url, remoteWhat: 'nothing was fetched' },
+    { timeoutMs: gitNetworkLimit.ms, remoteUrl: url, remoteWhat: 'nothing was fetched', noWorkTree: true },
   );
   if (result.code !== 0) {
     throw new TeamSharingError('fetch_failed', `Could not fetch ${branch} from ${url}: ${result.stderr.trim()}`, {
@@ -983,7 +987,7 @@ export async function pushTeamCommit(target: RemoteTarget): Promise<PushResult> 
       'push', '--porcelain', '--no-verify', '--no-follow-tags', '--no-signed', '--recurse-submodules=no', '--no-atomic',
       '--', plan.url, `${target.commit}:refs/heads/${target.branch}`,
     ],
-    { timeoutMs: gitNetworkLimit.ms, remoteUrl: plan.url, remoteWhat: 'nothing was pushed' },
+    { timeoutMs: gitNetworkLimit.ms, remoteUrl: plan.url, remoteWhat: 'nothing was pushed', noWorkTree: true },
   );
   if (result.code !== 0) {
     const output = `${result.stdout.toString('utf8')}\n${result.stderr}`;
@@ -998,6 +1002,25 @@ export async function pushTeamCommit(target: RemoteTarget): Promise<PushResult> 
     });
   }
   return { ...base, pushed: true, created: plan.remoteTip === null, scannedCommits: scan.count };
+}
+
+/**
+ * Whether `commit` is on the remote branch: the branch points at it, or at a commit that
+ * includes it. Used after a restart to settle a push that was running. Reads the stored URL.
+ */
+export async function remoteBranchHasCommit(target: RemoteTarget): Promise<boolean> {
+  const root = await requireTeamGit(target.git);
+  const commit = requireSha(target.commit, 'commit');
+  const branch = await requireBranch(root, target.branch, 'team/');
+  const url = target.url ?? (await resolveRemoteUrl(root, target.remote, target.requireGitHub ?? true));
+  await requireNoUrlRewrite(root, url);
+  const state = await readRemoteState(root, url);
+  const tip = state.heads.get(branch) ?? null;
+  if (tip === null) return false;
+  if (tip === commit) return true;
+  if (!(await hasCommit(root, tip))) await fetchObjects(root, url, branch);
+  if (!(await hasCommit(root, tip))) return false;
+  return isAncestor(root, commit, tip);
 }
 
 // ---------------------------------------------------------------------------

@@ -170,7 +170,7 @@ export interface ApprovalDiff {
   truncated: boolean;
 }
 
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'failed';
+export type ApprovalStatus = 'pending' | 'pushing' | 'approved' | 'rejected' | 'expired' | 'failed';
 
 export interface ApprovalPush {
   remote: string;
