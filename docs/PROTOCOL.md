@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.7)
+# Backend/frontend contract (v1.8)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -129,6 +129,13 @@ If the room does not exist, the server accepts the socket and closes it with cod
 - Deleting an agent stops its turn, removes it from its rooms and deletes its stored key. Its messages stay, with its name, and its tasks become unassigned. A room left with no agents is kept, and a message sent there gets a system message asking for an agent.
 - Adding or deleting a `grokbot` only connects or disconnects it here. The bot itself is created and deleted in Grok, which has no public way for this app to do that.
 
+## Publishing needs the owner
+
+Publishing means anything that leaves the project for others to see or use: pushing, opening or merging a pull request, deploying, releasing a package, posting, or sending a message.
+
+- Phase 1: every agent's prompt, and every Grok Bot webhook body, says to describe what it wants to publish and wait for the owner's yes in this chat before doing it. Another agent's yes does not count.
+- Phase 2 adds approvals, below, which the hub enforces for its own tools.
+
 ## Messages and rooms
 
 - On startup, messages left `streaming` by a previous run become `failed` with the error `The server restarted`. Queued turns are not kept.
@@ -206,7 +213,7 @@ Grok Bot agents cannot see the owner's local folder. They share code with the ot
 - `repo` is `null` if `projectPath` has no GitHub remote. Otherwise it holds the remote URL with any credentials removed, the branch, the current commit, and `upToDate`, which is false if there are uncommitted changes or the commit is not on the remote.
 - If `upToDate` is false, the hub posts a system message saying the Grok Bot will not see the latest local work. The turn still runs.
 - The hub never commits, pushes, pulls or merges, except through the two team tools in phase 2. A local agent with edit access, or the owner, pushes before asking a Grok Bot for code work.
-- The bot is told to work on its own branch, `grokbot/<agent id>/<topic>`, push it, and name it in its reply. A local agent or the owner then fetches, reviews and merges it.
+- The bot is told to work on its own branch, `grokbot/<agent id>/<topic>`, to ask before pushing it, and to name it in its reply once pushed. A local agent or the owner then fetches, reviews and merges it.
 
 ## Teams (phase 2)
 
@@ -224,6 +231,25 @@ A team lets Claude, or any other local agent, start helpers that work with Grok 
 - For each turn, the hub gives a local agent its MCP tools through that CLI's own per-run MCP configuration, with a random token that expires when the turn ends. The token is kept out of command-line arguments where the CLI allows it, and never written into the project folder.
 - With a token, a caller is that agent: its messages carry its id and name, it can use only its own room and the teams that room started, and only a team's lead can finish it.
 - MCP clients the owner connects, such as Claude Code, use the owner key below and can start teams in any room. `start_team` also returns a random `finishKey` to them once, and `finish_team` needs it.
+
+### Approvals
+
+```ts
+interface Approval {
+  id: string; roomId: string; agentId: string;
+  title: string; details: string; // agent-written, untrusted Markdown
+  push: { remote: string; branch: string; commit: string; files: string[] } | null;
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'failed';
+  note: string | null; createdAt: string; decidedAt: string | null;
+}
+```
+
+- `GET /api/approvals?status=pending` returns `Approval[]`. `POST /api/approvals/:id` takes `{ decision: 'approve' | 'reject', note? }` and returns the `Approval`. The event `{ type: 'approval.updated'; approval: Approval }` goes to the room's socket and the app-wide one.
+- Only the owner, signed in with the owner key through REST, can decide. No MCP tool can approve, and a chat message does not count as approval.
+- `share_branch` commits locally, then creates an approval with `push` filled in by the hub. Nothing is pushed until the owner approves, and then exactly that commit is pushed. Later changes need a new approval.
+- `request_approval { roomId, title, details }` is for any other publishing. Grok Bots use an optional `approvalRequest { title, details }` on `submit_reply`.
+- Asking ends the matter for that turn. After a decision, the agent gets a turn with the result and the owner's note. Approvals expire after 7 days, or when the room is stopped or deleted. An approval can be decided once.
+- The hub can enforce this only for its own tools. For anything else, it relies on each CLI's permission checks. Grok Bots work in Grok's cloud, so the owner should also set approval rules in Grok, and protect the main branch on GitHub. The interface and `server/README.md` say this plainly.
 
 ### Owner key
 
@@ -247,14 +273,14 @@ Phase 2 closes a gap: without it, an agent able to run network commands on this 
 - A team starts with its parent's `access` and `shareToGitHub`. Only the owner can change either, through REST.
 - If `projectPath` is a Git repository and access is `edit`, the team works in its own worktree on branch `team/<name>-<short id>`, with the name cleaned like an agent id. Worktrees live in the hub's data folder, never inside the project. Uncommitted work in the project is not included, and the hub says so in the team's room.
 - Local agents cannot normally commit or push, because the CLIs' permission checks stay on. When `shareToGitHub` is on, the hub offers a team's local agents two tools instead:
-  - `share_branch { roomId, message }` commits the worktree's changes, leaving out ignored files, and pushes the team branch.
+  - `share_branch { roomId, message }` commits the worktree's changes, leaving out ignored files, and asks the owner to approve pushing the team branch.
     - It first checks changed and new files for likely secrets, by file name (such as `.env` and key files) and content. If it finds any, it commits nothing and names the files, but never shows the secret.
     - It pushes only the team branch, only to the remote shown in `repo`, giving both explicitly so that upstream settings are ignored. It never force-pushes, and Git hooks do not run.
     - It posts the list of committed files in the team's room.
   - `merge_bot_branch { roomId, branch }` fetches a `grokbot/...` branch and merges it into the team branch. On a conflict it undoes the merge and returns an error.
     - The merged code is untrusted. The hub does not run it, and Git hooks do not run.
     - It posts the list of changed files, with scripts, package files, CI workflows and Git configuration listed first, and tells the lead to review those before running anything.
-- The lead is told to use `share_branch` before asking a Grok Bot for code work. Without `shareToGitHub`, Grok Bots can still discuss and review text, and see the usual warning about code that is not up to date.
+- The lead is told to use `share_branch`, and wait for approval, before asking a Grok Bot for code work. `shareToGitHub` only lets a team ask; it never replaces approval. Without it, Grok Bots can still discuss and review text, and see the usual warning about code that is not up to date.
 - Bringing a team branch into the project's main branch is always the owner's decision.
 - Deleting a team room removes its worktree only if it has no uncommitted changes; otherwise nothing is deleted and it returns 409 `uncommitted_changes`. The branch is kept. Deleting a parent room deletes its team rooms too, and is refused the same way if any of them has uncommitted changes.
 
