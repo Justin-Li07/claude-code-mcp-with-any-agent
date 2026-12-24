@@ -136,8 +136,40 @@ export class OwnerAuth {
 
   /** Whether the request carries the owner's browser session. */
   hasSession(req: IncomingMessage): boolean {
+    return this.sessionOf(req) !== null;
+  }
+
+  /** The hash of the request's live session, or null. */
+  sessionOf(req: IncomingMessage): string | null {
     const token = readCookie(req, SESSION_COOKIE);
-    if (!token || token.length > 200) return false;
-    return this.store.hasSession(hashSecret(token), Date.now());
+    if (!token || token.length > 200) return null;
+    const hash = hashSecret(token);
+    return this.store.hasSession(hash, Date.now()) ? hash : null;
+  }
+
+  /** Whether a session (by hash) is still live. */
+  sessionLive(hash: string): boolean {
+    return this.store.hasSession(hash, Date.now());
+  }
+
+  private endListeners = new Set<(hash: string) => void>();
+
+  /** Called with a session's hash when it is signed out, so its sockets close at once. */
+  onSessionEnd(listener: (hash: string) => void): () => void {
+    this.endListeners.add(listener);
+    return () => this.endListeners.delete(listener);
+  }
+
+  /** Ends the request's session, if it has one. */
+  signOut(req: IncomingMessage): void {
+    const hash = this.sessionOf(req);
+    if (!hash) return;
+    this.store.deleteSession(hash);
+    for (const l of this.endListeners) l(hash);
+  }
+
+  /** A cookie header that removes the session cookie. */
+  clearCookie(): string {
+    return `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
   }
 }

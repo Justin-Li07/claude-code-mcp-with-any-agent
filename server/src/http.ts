@@ -87,6 +87,12 @@ export function createMainHandler(opts: MainHandlerOptions) {
     res.setHeader('set-cookie', opts.auth.cookie(token));
     return null;
   });
+  // Sign out: ends this browser's session and closes its sockets at once.
+  add('DELETE', '/api/session', ({ req, res }) => {
+    opts.auth.signOut(req);
+    res.setHeader('set-cookie', opts.auth.clearCookie());
+    return null;
+  });
   add('GET', '/api/notices', () => hub.listNotices());
   add('GET', '/api/rooms/:id/notes', ({ params }) => hub.listNotes(params[0]!));
   add('PATCH', '/api/notes/:id', ({ params, body }) => hub.updateNote(params[0]!, body));

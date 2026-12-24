@@ -456,6 +456,10 @@ export class Store {
     return !!this.db.prepare('SELECT 1 FROM sessions WHERE hash = ? AND expires_at > ?').get(hash, now);
   }
 
+  deleteSession(hash: string): void {
+    this.db.prepare('DELETE FROM sessions WHERE hash = ?').run(hash);
+  }
+
   deleteExpiredSessions(now: number): void {
     this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now);
   }

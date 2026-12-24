@@ -149,7 +149,7 @@ How a turn works: the hub POSTs to the webhook with the turn token, the room nam
 
 ## Notes and memory search
 
-Claude and ChatGPT agents can save short notes in their room with `remember` (up to 500 characters, 100 notes per room; when a room is full the agent is told to ask you to delete some). The newest 30 notes go into every prompt in that room, labelled as notes and not instructions. You can read, edit and delete notes from the room. `search_memory` finds words in finished messages and notes: an agent searches only its own room (and the teams it started), while the owner key searches every room.
+Claude and ChatGPT agents can save short notes in their room with `remember` (up to 500 characters, 100 notes per room; when a room is full the agent is told to ask you to delete some). The newest 30 notes go into every prompt in that room, labelled as notes and not instructions. You can read, edit and delete notes from the room. `search_memory` finds words in finished messages and notes: an agent searches only the rooms it belongs to, while the owner key searches every room.
 
 Code sharing: if the project has a GitHub remote, the bot is told the remote URL (without credentials), branch and commit, and whether that commit is pushed. If you have uncommitted or unpushed work, the hub warns in the room that the bot will not see it. The hub never commits, pushes, pulls or merges. The bot is told to work on its own branch `grokbot/<agent id>/<topic>`, ask before pushing it, and name it in its reply. Also set approval rules in Grok, and protect your main branch on GitHub.
 

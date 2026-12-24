@@ -62,7 +62,9 @@ describe('teams', () => {
     // The lead gets the goal.
     await until(async () => (await messages(t!, team.id)).some((m) => m.author.id === 'mock-a' && m.text === 'on it'));
     expect((await room(team.id)).team!.status).toBe('working');
-    expect((await messages(t!, parent.id)).some((m) => /started team "Research"/.test(m.text))).toBe(true);
+    expect((await messages(t!, parent.id)).some((m) => m.author.kind === 'system' && m.text.startsWith(`tester (MCP) started a team (${team.id}) with Mock A, `))).toBe(true);
+    // The goal is posted as the starter's words, not as a system message.
+    expect((await messages(t!, team.id))[0]!.author).toEqual({ kind: 'agent', id: null, name: 'tester (MCP)' });
     expect((await call(owner, 'list_teams', { roomId: parent.id })).json.map((x: Room) => x.id)).toEqual([team.id]);
     // A helper works only in its own team's room.
     expect((await t!.api('PATCH', `/api/rooms/${parent.id}`, { agentIds: ['mock-a', helper.id] })).status).toBe(400);
@@ -120,8 +122,8 @@ describe('teams', () => {
     const team = (await call(owner, 'start_team', { roomId: parent.id, name: 'Loop', goal: '@mock-b [mock:loop]', members: [{ agentId: 'mock-a' }, { agentId: 'mock-b' }], turnLimit: 3 })).json as Room;
     await until(async () => (await room(team.id)).team!.status === 'paused');
     await idle(t!, team.id);
-    expect((await messages(t!, team.id)).filter((m) => m.author.kind === 'agent')).toHaveLength(3);
-    expect((await messages(t!, parent.id)).some((m) => /Team "Loop" paused/.test(m.text))).toBe(true);
+    expect((await messages(t!, team.id)).filter((m) => m.author.kind === 'agent' && m.author.id)).toHaveLength(3);
+    expect((await messages(t!, parent.id)).some((m) => m.text.startsWith(`Team ${team.id} paused`))).toBe(true);
     await t!.api('POST', `/api/rooms/${team.id}/messages`, { text: '@mock-a [mock:say resumed]' });
     await until(async () => (await messages(t!, team.id)).some((m) => m.text === 'resumed'));
     expect((await room(team.id)).team!.status).toBe('working');
@@ -149,7 +151,7 @@ describe('teams', () => {
     expect((await t!.api('POST', `/api/rooms/${parent.id}/stop`)).status).toBe(204);
     const teams: Room[] = (await call(owner, 'list_teams', { roomId: parent.id })).json;
     expect(teams.filter((x) => x.team!.status !== 'finished').every((x) => x.team!.status === 'stopped')).toBe(true);
-    expect((await messages(t!, parent.id)).some((m) => /Team "Two" was stopped before it finished/.test(m.text))).toBe(true);
+    expect((await messages(t!, parent.id)).some((m) => m.text === `Team ${two.id} was stopped before it finished.`)).toBe(true);
   });
 });
 
@@ -220,7 +222,8 @@ describe('team worktrees and GitHub sharing', () => {
     const merged = await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot-a/style', commit: botCommit });
     expect(merged.isError, merged.text).toBe(false);
     expect(merged.json.files).toEqual([{ path: 'package.json', status: 'added', review: 'package' }]);
-    expect((await messages(t!, team.id)).some((m: Message) => /Review these before running anything: package.json/.test(m.text))).toBe(true);
+    expect((await messages(t!, team.id)).some((m: Message) => m.author.kind === 'system' && /1 changed file\. .*\n1 of them need review/.test(m.text))).toBe(true);
+    expect((await messages(t!, team.id)).some((m: Message) => m.author.kind === 'system' && /package\.json|grokbot\//.test(m.text))).toBe(false);
 
     // Uncommitted work in a team worktree blocks deleting the parent; nothing is deleted.
     writeFileSync(path.join(wt, 'draft.txt'), 'wip\n');

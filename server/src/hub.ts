@@ -323,6 +323,7 @@ export class Hub extends EventEmitter {
   searchMemory(caller: Caller, body: Record<string, unknown>): MemoryHit[] {
     const { words, limit } = this.searchArgs(body);
     let rooms = this.store.listRooms();
+    // An agent searches the rooms it belongs to (PROTOCOL: search_memory).
     if (caller.kind === 'agent') rooms = rooms.filter((r) => r.agentIds.includes(caller.agentId));
     if (body.roomId !== undefined && body.roomId !== null) {
       const id = String(body.roomId);
@@ -484,7 +485,8 @@ export class Hub extends EventEmitter {
     for (const a of agentIds) if (this.record(a)?.teamRoomId === id) this.emitAgent(a);
     this.noteGrokBots(id, agentIds);
     this.emitEvent({ type: 'room.updated', room }, id);
-    this.postSystem(parentId, `${startedBy.name} started team "${name}" with ${agentIds.map((a) => this.record(a)?.name ?? a).join(', ')}.`);
+    // Team names and goals are written by agents, so system messages leave them out.
+    this.postSystem(parentId, `${startedBy.name} started a team (${id}) with ${agentIds.map((a) => this.record(a)?.name ?? a).join(', ')}. It is in this room's teams list.`);
     if (worktree) {
       this.postSystem(id, `This team works in its own worktree on branch ${worktree.branch}, in the hub's data folder.`);
       if (worktree.uncommittedInParent)
@@ -505,7 +507,8 @@ export class Hub extends EventEmitter {
       this.setTeam(r.id, { status: 'working' });
       active++;
       // The hub starts the team by giving the lead the goal.
-      const goal = this.insert(r.id, { kind: 'system', id: null, name: 'System' }, `Goal from ${r.team!.startedBy.name}: ${r.team!.goal}`, null);
+      // The goal is the starter's words, so it is posted as theirs and not as a system message.
+      const goal = this.insert(r.id, { kind: 'agent', id: r.team!.startedBy.id, name: r.team!.startedBy.name }, r.team!.goal, null);
       if (lead) this.enqueue(r.id, [{ agentId: lead, triggerId: goal.id }]);
     }
   }
@@ -537,7 +540,8 @@ export class Hub extends EventEmitter {
     const parent = this.store.getRoom(room.team.parentRoomId);
     if (parent) {
       const lead = internal ? this.record(internal.leadId) : null;
-      const author: Author = lead ? { kind: 'agent', id: lead.id, name: lead.name } : { kind: 'system', id: null, name: 'System' };
+      // The summary is the lead's text, so it is never posted as a system message.
+      const author: Author = lead ? { kind: 'agent', id: lead.id, name: lead.name } : { kind: 'agent', id: internal?.leadId ?? null, name: 'Team lead' };
       // Mentions in a summary never start turns.
       const msg = this.insert(parent.id, author, `Team "${room.name}" finished.\n\n${summary}`, null);
       const starter = internal?.starterAgentId;
@@ -592,7 +596,8 @@ export class Hub extends EventEmitter {
       throw err;
     }
     const remote = await teamRemote(internal.worktreePath!, this.allowNonGitHubRemotes);
-    this.postSystem(room.id, `Committed ${commit.commit.slice(0, 12)} on ${commit.branch}. Files: ${commit.files.join(', ') || '(none)'}`);
+    const n = commit.files.length;
+    this.postSystem(room.id, `Committed ${commit.commit.slice(0, 12)} on ${commit.branch} (${n} file${n === 1 ? '' : 's'}). The owner sees the files and the diff in the Approvals list.`);
     return this.requestApproval(agentId, room.id, { title: `Push ${commit.branch}`, details: message }, {
       remote: remote?.url ?? internal.remoteName!,
       branch: commit.branch,
@@ -656,9 +661,11 @@ export class Hub extends EventEmitter {
     }
     const files = r.files.map((f) => ({ path: f.path, status: f.status, review: f.category }));
     const review = files.filter((f) => f.review);
-    const lines = [`Merged ${branch} at ${commit.slice(0, 12)} into ${room.team!.branch ?? 'the team branch'}. This code is untrusted; the hub did not run it.`];
-    if (review.length) lines.push(`Review these before running anything: ${review.map((f) => `${f.path} (${f.review})`).join(', ')}.`);
-    lines.push(`Changed files: ${files.map((f) => f.path).join(', ') || '(none)'}`);
+    // Branch and file names come from the bot, so the system message gives only counts.
+    const lines = [
+      `Merged a Grok Bot branch at commit ${commit.slice(0, 12)} into ${room.team!.branch ?? 'the team branch'}: ${files.length} changed file${files.length === 1 ? '' : 's'}. This code is untrusted; the hub did not run it.`,
+    ];
+    if (review.length) lines.push(`${review.length} of them need review before anything is run; the agent that merged has the list.`);
     this.postSystem(room.id, lines.join('\n'));
     return { merged: r.merged, before: r.before, after: r.after, files };
   }
@@ -722,7 +729,8 @@ export class Hub extends EventEmitter {
     const a: Approval = { id: newId('apr'), roomId, agentId, title, details, push, status: 'pending', note: null, createdAt: nowIso(), decidedAt: null };
     this.store.insertApproval(a);
     this.emitApproval(a);
-    this.postSystem(roomId, `${agent.name} asked the owner to approve: ${title.replace(/@/g, '')}. The owner decides in the Approvals list.`);
+    // The title is the agent's own text, so it stays out of the system message.
+    this.postSystem(roomId, `${agent.name} asked the owner for an approval. The request is in the Approvals list.`);
     return a;
   }
 
@@ -793,7 +801,7 @@ export class Hub extends EventEmitter {
     const room = this.store.getRoom(a.roomId);
     if (!room) return;
     const what = a.status === 'approved' ? 'approved' : a.status === 'failed' ? 'approved, but the push failed' : 'rejected';
-    const lines = [`The owner ${what} the request "${a.title.replace(/@/g, '')}" from ${this.record(a.agentId)?.name ?? a.agentId}.`];
+    const lines = [`The owner ${what} request ${a.id} from ${this.record(a.agentId)?.name ?? a.agentId}.`];
     if (a.push && a.status === 'approved') lines.push(`The hub pushed commit ${a.push.commit} to ${a.push.branch}.`);
     if (failure) lines.push(`Reason: ${failure}`);
     if (a.note && !failure) lines.push(`The owner's note: ${a.note}`);
@@ -1359,8 +1367,12 @@ export class Hub extends EventEmitter {
     });
   }
 
-  private reportUnknown(roomId: string, unknown: string[]): void {
-    if (unknown.length)
+  private reportUnknown(roomId: string, unknown: string[], fromAgent = false): void {
+    if (!unknown.length) return;
+    // Mentions in an agent's reply are the agent's text, so they are counted, not repeated.
+    if (fromAgent)
+      this.postSystem(roomId, `The last reply mentioned ${unknown.length === 1 ? 'a name that is' : `${unknown.length} names that are`} not in this room. No reply was started for ${unknown.length > 1 ? 'them' : 'it'}.`);
+    else
       this.postSystem(roomId, `Not in this room: ${unknown.map((u) => '@' + u).join(', ')}. No reply was started for ${unknown.length > 1 ? 'them' : 'it'}.`);
   }
 
@@ -1407,7 +1419,7 @@ export class Hub extends EventEmitter {
       for (const t of this.store.listRooms()) if (t.team?.parentRoomId === roomId && !teamEnded(t)) this.stopRoom(t.id);
       if (room.team && !teamEnded(room)) {
         this.setTeam(roomId, { status: 'stopped' });
-        this.postSystem(room.team.parentRoomId, `Team "${room.name}" was stopped before it finished.`);
+        this.postSystem(room.team.parentRoomId, `Team ${roomId} was stopped before it finished.`);
         this.activateTeams();
       }
     }
@@ -1439,7 +1451,7 @@ export class Hub extends EventEmitter {
       this.store.updateRoom(roomId, { paused: true });
       this.setTeam(roomId, { status: 'paused' });
       this.postSystem(roomId, `Paused after ${room.team.turnLimit} agent turns, the team's limit. Post a message here to continue.`);
-      this.postSystem(room.team.parentRoomId, `Team "${room.name}" paused after its turn limit, without finishing. Open it and post a message there to continue.`);
+      this.postSystem(room.team.parentRoomId, `Team ${roomId} paused after its turn limit, without finishing. Open it and post a message there to continue.`);
       return;
     }
     if (!room.team && this.store.getStreak(roomId) >= this.turnLimit) {
@@ -1597,7 +1609,7 @@ export class Hub extends EventEmitter {
         const latest = this.store.getRoom(room.id);
         if (latest && !latest.paused) {
           const { targets, unknown } = resolveMentions(final.text, latest.agentIds, agent.id);
-          this.reportUnknown(room.id, unknown);
+          this.reportUnknown(room.id, unknown, true);
           const rt = this.runtime(room.id);
           rt.queue.push(...targets.map((agentId) => ({ agentId, triggerId: final.id })));
         }

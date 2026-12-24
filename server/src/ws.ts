@@ -7,6 +7,8 @@ import { checkMainRequest } from './security.js';
 import type { HubEvent } from './types.js';
 
 export const CLOSE_NO_ROOM = 4404;
+/** Close code when the browser session behind a socket ends. */
+export const CLOSE_SIGNED_OUT = 4401;
 
 function reject(socket: Duplex, status: number, code: string, message: string): void {
   const body = JSON.stringify({ error: { code, message } });
@@ -21,6 +23,12 @@ export function attachWebSocket(server: Server, hub: Hub, port: () => number, au
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
   const roomSockets = new Map<string, Set<WebSocket>>();
   const appSockets = new Set<WebSocket>();
+  /** Session hash behind each socket, so a socket closes when its session ends. */
+  const sessionOf = new Map<WebSocket, string>();
+  const closeSession = (hash: string) => {
+    for (const [ws, h] of sessionOf) if (h === hash) ws.close(CLOSE_SIGNED_OUT, 'Signed out');
+  };
+  const offSessionEnd = auth.onSessionEnd(closeSession);
 
   const send = (ws: WebSocket, ev: HubEvent) => {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(ev));
@@ -50,8 +58,11 @@ export function attachWebSocket(server: Server, hub: Hub, port: () => number, au
     if (url.pathname !== '/ws') return reject(socket, 404, 'not_found', 'Not found');
     const bad = checkMainRequest(req, port());
     if (bad) return reject(socket, bad.status, bad.code, bad.message);
-    if (!auth.hasSession(req)) return reject(socket, 401, 'not_signed_in', 'Sign in first');
+    const session = auth.sessionOf(req);
+    if (!session) return reject(socket, 401, 'not_signed_in', 'Sign in first');
     wss.handleUpgrade(req, socket, head, (ws) => {
+      sessionOf.set(ws, session);
+      ws.on('close', () => sessionOf.delete(ws));
       ws.on('message', () => {
         /* server to client only */
       });
@@ -73,8 +84,9 @@ export function attachWebSocket(server: Server, hub: Hub, port: () => number, au
     });
   });
 
-  // Keep idle connections alive through sleep and proxies.
+  // Keep idle connections alive through sleep and proxies, and close those whose session expired.
   const ping = setInterval(() => {
+    for (const [ws, h] of sessionOf) if (!auth.sessionLive(h)) ws.close(CLOSE_SIGNED_OUT, 'Session expired');
     for (const ws of wss.clients) if (ws.readyState === ws.OPEN) ws.ping();
   }, 30_000);
   ping.unref();
@@ -83,6 +95,7 @@ export function attachWebSocket(server: Server, hub: Hub, port: () => number, au
     close() {
       clearInterval(ping);
       hub.off('event', onEvent);
+      offSessionEnd();
       for (const ws of wss.clients) ws.terminate();
       wss.close();
     },
