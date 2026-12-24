@@ -97,9 +97,7 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
             )}
             {room.name}
           </h1>
-          <span className={`badge ${room.access === 'edit' ? 'badge-warn' : 'badge-muted'}`} title={room.access === 'edit' ? 'Agents can change files in this folder, and are set to keep changes inside it. They can read other files on this computer.' : 'Agents can look but are set not to change anything. They can read other files on this computer.'}>
-            {room.access === 'edit' ? 'Can edit files' : 'Read only'}
-          </span>
+          <AccessBadge room={room} />
           {webOff && (
             <span className="badge badge-muted" title="Web research is off in this room. Agents still use what they already know.">
               Web research off
@@ -205,3 +203,26 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
     </main>
   );
 });
+
+/**
+ * What agents can really do with files here. Without a project folder they always edit the
+ * empty folder the hub made for the room, whatever `access` says (PROTOCOL.md, rooms).
+ */
+export function AccessBadge({ room }: { room: Room }) {
+  if (!room.projectPath) {
+    return (
+      <span className="badge badge-warn" title="No project folder: agents can always edit the separate empty folder made for this room. They can read other files on this computer.">
+        Can edit its own folder
+      </span>
+    );
+  }
+  const edit = room.access === 'edit';
+  return (
+    <span
+      className={`badge ${edit ? 'badge-warn' : 'badge-muted'}`}
+      title={edit ? 'Agents can change files in this folder, and are set to keep changes inside it. They can read other files on this computer.' : 'Agents can look but are set not to change anything. They can read other files on this computer.'}
+    >
+      {edit ? 'Can edit files' : 'Read only'}
+    </span>
+  );
+}
