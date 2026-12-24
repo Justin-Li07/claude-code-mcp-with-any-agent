@@ -10,6 +10,9 @@ import type { HubEvent } from '../src/api/types';
 import { FakeHub, HubError, type EventScope, type HubOptions } from './hub';
 
 export const CLOSE_ROOM_GONE = 4404;
+/** The hub's WebSocket subprotocol, and the prefix of the one that carries the session token. */
+export const WS_PROTOCOL = 'hub.v1';
+export const WS_SESSION_PREFIX = 'hub-session.';
 const MAX_BODY = 1024 * 1024;
 
 export interface FailRule {
@@ -50,12 +53,19 @@ export interface FakeServer {
   socketCount: (roomId?: string | null) => number;
   /** WebSocket upgrades accepted so far, per room id ("" for app-wide). */
   upgrades: Map<string, number>;
+  /** Phase 2: a fresh sign-in link for this server, e.g. http://127.0.0.1:4317/#signin=... */
+  signInLink: (base?: string) => string;
   close: () => Promise<void>;
 }
 
 interface Client {
   roomId: string | null;
+  /** The session behind the socket, so it closes with 4401 when that session ends. */
+  session?: string;
 }
+
+/** Close code when the browser session behind a socket ends. */
+export const CLOSE_SIGNED_OUT = 4401;
 
 const PROXY_HEADERS = ['forwarded', 'x-real-ip', 'cf-connecting-ip'];
 
@@ -66,6 +76,13 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
   const controls = options.controls ?? true;
   const clients = new Map<WebSocket, Client>();
   const upgrades = new Map<string, number>();
+  hub.sessionEnded = (session) => {
+    for (const [ws, c] of [...clients]) {
+      if (c.session !== session) continue;
+      clients.delete(ws);
+      ws.close(CLOSE_SIGNED_OUT, 'Signed out');
+    }
+  };
   let failRules: (FailRule & { left: number })[] = [];
   let port = 0;
 
@@ -132,7 +149,13 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     });
   }
 
-  type Handler = (m: RegExpExecArray, body: Record<string, unknown>, q: URLSearchParams) => [number, unknown?];
+  type Handler = (
+    m: RegExpExecArray,
+    body: Record<string, unknown>,
+    q: URLSearchParams,
+    res: ServerResponse,
+    req: IncomingMessage,
+  ) => [number, unknown?];
   const routes: [string, RegExp, Handler][] = [
     ['GET', /^\/api\/health$/, () => [200, { ok: true, version: 'fake-1.6.0' }]],
     ['GET', /^\/api\/agents$/, () => [200, hub.listAgents()]],
@@ -154,6 +177,27 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     ['POST', /^\/api\/rooms\/([^/]+)\/tasks$/, (m, b) => [200, hub.createTask(dec(m[1]), b)]],
     ['PATCH', /^\/api\/tasks\/([^/]+)$/, (m, b) => [200, hub.updateTask(dec(m[1]), b)]],
     ['GET', /^\/api\/rooms\/([^/]+)\/usage$/, (m) => [200, hub.listUsage(dec(m[1]))]],
+    // Phase 2
+    [
+      'POST',
+      /^\/api\/session$/,
+      (_m, b) => [200, { sessionToken: hub.exchangeSignInCode(b.code) }],
+    ],
+    [
+      'DELETE',
+      /^\/api\/session$/,
+      (_m, _b, _q, _res, req) => {
+        hub.signOut(sessionOf(req));
+        return [204];
+      },
+    ],
+    ['GET', /^\/api\/approvals$/, (_m, _b, q) => [200, hub.listApprovals(q.get('status'))]],
+    ['POST', /^\/api\/approvals\/([^/]+)$/, (m, b) => [200, hub.decideApproval(dec(m[1]), b)]],
+    ['GET', /^\/api\/approvals\/([^/]+)\/diff$/, (m) => [200, hub.approvalDiff(dec(m[1]))]],
+    ['GET', /^\/api\/rooms\/([^/]+)\/notes$/, (m) => [200, hub.listNotes(dec(m[1]))]],
+    ['PATCH', /^\/api\/notes\/([^/]+)$/, (m, b) => [200, hub.updateNote(dec(m[1]), b)]],
+    ['DELETE', /^\/api\/notes\/([^/]+)$/, (m) => (hub.deleteNote(dec(m[1])), [204])],
+    ['GET', /^\/api\/notices$/, () => [200, hub.listNotices()]],
   ];
   const controlRoutes: [string, RegExp, Handler][] = [
     ['POST', /^\/__fake\/drop-sockets$/, (_m, b) => [200, { dropped: dropSockets(b.roomId as string | null | undefined) }]],
@@ -161,8 +205,61 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     ['POST', /^\/__fake\/lose-deltas$/, (_m, b) => (hub.loseNextDeltas(Number(b.count ?? 1)), [204])],
     ['POST', /^\/__fake\/grokbot-delay$/, (_m, b) => (hub.setGrokbotDelay(Number(b.ms ?? 0)), [204])],
     ['POST', /^\/__fake\/credential-store$/, (_m, b) => (hub.setCredentialStoreDown(b.down === true), [204])],
+    // Phase 2: what agents, MCP clients and server/ commands would do.
+    ['POST', /^\/__fake\/sign-in-link$/, () => [200, { url: signInLink() }]],
+    ['POST', /^\/__fake\/sign-out$/, () => (hub.signOutAll(), [204])],
+    ['POST', /^\/__fake\/owner-key-shown$/, () => [200, hub.addNotice('owner_key_shown', 'The owner key was shown in the terminal to set up an MCP client.')]],
+    ['POST', /^\/__fake\/recall$/, (_m, b) => [200, hub.recallUsed(String(b.roomId ?? ''))]],
+    ['POST', /^\/__fake\/start-team$/, (_m, b) => [200, hub.startTeam(String(b.roomId ?? ''), b)]],
+    ['POST', /^\/__fake\/finish-team$/, (_m, b) => [200, hub.finishTeam(String(b.roomId ?? ''), b)]],
+    ['POST', /^\/__fake\/uncommitted$/, (_m, b) => (hub.setUncommitted(String(b.roomId ?? ''), b.dirty === true), [204])],
+    [
+      'POST',
+      /^\/__fake\/request-approval$/,
+      (_m, b) => [200, hub.requestApproval(String(b.roomId ?? ''), String(b.agentId ?? ''), { title: String(b.title ?? ''), details: String(b.details ?? '') })],
+    ],
+    ['POST', /^\/__fake\/share-branch$/, (_m, b) => [200, hub.shareBranch(String(b.roomId ?? ''), String(b.agentId ?? ''), String(b.message ?? ''))]],
+    [
+      'POST',
+      /^\/__fake\/remember$/,
+      (_m, b) => {
+        const id = String(b.agentId ?? '');
+        const a = hub.getAgent(id);
+        return [200, hub.remember(String(b.roomId ?? ''), { kind: 'agent', id, name: a.name }, b.text)];
+      },
+    ],
     ['GET', /^\/__fake\/state$/, () => [200, { sockets: clients.size, idle: hub.idle(), upgrades: Object.fromEntries(upgrades) }]],
   ];
+
+  function signInLink(base = `http://${host}:${port}`) {
+    // The code is only in this return value and the startup line main.ts prints for the owner.
+    return `${base}/#signin=${hub.createSignInCode(true)}`;
+  }
+
+  /** The session token: `Authorization: Bearer <token>` on requests. Cookies are ignored. */
+  function sessionOf(req: IncomingMessage): string | undefined {
+    const m = /^Bearer ([A-Za-z0-9_-]+)$/.exec(req.headers.authorization ?? '');
+    return m?.[1];
+  }
+
+  /** The subprotocols a WebSocket offered. */
+  function offeredProtocols(req: IncomingMessage): string[] {
+    return (req.headers['sec-websocket-protocol'] ?? '')
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+  }
+
+  /** The session token on a WebSocket: the subprotocol `hub-session.<token>`. */
+  function wsSessionOf(req: IncomingMessage): string | undefined {
+    const p = offeredProtocols(req).find((x) => x.startsWith(WS_SESSION_PREFIX));
+    return p ? p.slice(WS_SESSION_PREFIX.length) : undefined;
+  }
+
+  /** /api except health and session, and /ws, need the owner's browser session when sign-in is on. */
+  function needsSession(path: string) {
+    return hub.opts.requireSignIn && path !== '/api/health' && path !== '/api/session';
+  }
 
   function dec(s: string) {
     return decodeURIComponent(s);
@@ -189,7 +286,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     const isControl = controls && path.startsWith('/__fake/');
     let status = 500;
     if (!isApi && !isControl && options.staticDir && (method === 'GET' || method === 'HEAD')) {
-      status = await serveStatic(options.staticDir, path, res);
+      status = await serveStatic(options.staticDir, path, res, contentSecurityPolicy(port));
       log(`${method} ${path} ${status}`);
       return;
     }
@@ -214,12 +311,14 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
           ? new HubError(405, 'method_not_allowed', 'Method not allowed')
           : new HubError(404, 'not_found', 'Not found');
       }
+      if (isApi && needsSession(path) && !hub.hasSession(sessionOf(req)))
+        throw new HubError(401, 'not_signed_in', 'Sign in with the link the hub opened, or open a new one from the terminal');
       if (isApi) {
         const injected = takeFailure(method, path);
         if (injected) throw injected;
       }
       const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req);
-      const [st, out] = matched[0](matched[1], body, url.searchParams);
+      const [st, out] = matched[0](matched[1], body, url.searchParams, res, req);
       status = st;
       send(res, st, out);
     } catch (err) {
@@ -232,7 +331,8 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     if (!path.startsWith('/__fake/state')) log(`${method} ${path} ${status}`);
   });
 
-  const wss = new WebSocketServer({ noServer: true });
+  // Answers with hub.v1 only, never with the session subprotocol.
+  const wss = new WebSocketServer({ noServer: true, handleProtocols: (offered) => (offered.has(WS_PROTOCOL) ? WS_PROTOCOL : false) });
 
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', 'http://fake.invalid');
@@ -244,6 +344,8 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     if (url.pathname !== '/ws') return reject(404, 'not_found');
     const bad = headerCheck(req);
     if (bad) return reject(bad.status, bad.code);
+    if (!offeredProtocols(req).includes(WS_PROTOCOL)) return reject(400, 'bad_protocol');
+    if (needsSession('/ws') && !hub.hasSession(wsSessionOf(req))) return reject(401, 'not_signed_in');
     const roomId = url.searchParams.get('roomId');
     wss.handleUpgrade(req, socket, head, (ws) => {
       const key = roomId ?? '';
@@ -253,7 +355,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
         ws.close(CLOSE_ROOM_GONE, 'Room not found');
         return;
       }
-      clients.set(ws, { roomId });
+      clients.set(ws, { roomId, session: wsSessionOf(req) });
       ws.on('close', () => clients.delete(ws));
       ws.on('error', () => clients.delete(ws));
       // Server to client only: anything the client sends is ignored.
@@ -271,8 +373,11 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
         if (c.roomId === scope.roomId) deliver(ws, e);
         continue;
       }
-      const isRoomEvent = e.type === 'room.updated' || e.type === 'room.deleted';
-      if (!isRoomEvent || c.roomId === null || c.roomId === scope.roomId) deliver(ws, e);
+      // Room and approval events go to the app-wide sockets and that room's; notices only app-wide.
+      const isRoomEvent = e.type === 'room.updated' || e.type === 'room.deleted' || e.type === 'approval.updated';
+      if (e.type === 'notice') {
+        if (c.roomId === null) deliver(ws, e);
+      } else if (!isRoomEvent || c.roomId === null || c.roomId === scope.roomId) deliver(ws, e);
       if (e.type === 'room.deleted' && c.roomId === e.roomId) {
         clients.delete(ws);
         ws.close(CLOSE_ROOM_GONE, 'Room deleted');
@@ -313,6 +418,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     socketCount: (roomId?: string | null) =>
       [...clients.values()].filter((c) => roomId === undefined || c.roomId === roomId).length,
     upgrades,
+    signInLink,
     close: async () => {
       hub.shutdown();
       for (const ws of clients.keys()) ws.terminate();
@@ -334,8 +440,28 @@ const MIME: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
+/**
+ * The policy the built app runs under, the same as the hub's: no inline or eval'd scripts, no
+ * inline styles, nothing from other origins, connections only to this address, no frames.
+ */
+export function contentSecurityPolicy(port: number): string {
+  return [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "img-src 'self' data: blob:",
+    "font-src 'self'",
+    "manifest-src 'self'",
+    `connect-src http://127.0.0.1:${port} ws://127.0.0.1:${port} http://localhost:${port} ws://localhost:${port}`,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
+
 /** Serve a file from `dir`, never outside it. Unknown paths get index.html (hash routes need no fallback, but it is harmless). */
-async function serveStatic(dir: string, path: string, res: ServerResponse): Promise<number> {
+async function serveStatic(dir: string, path: string, res: ServerResponse, csp: string): Promise<number> {
   const root = resolve(dir);
   let rel: string;
   try {
@@ -351,7 +477,12 @@ async function serveStatic(dir: string, path: string, res: ServerResponse): Prom
   }
   try {
     const body = await readFile(file);
-    res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
+    res.writeHead(200, {
+      'Content-Type': MIME[extname(file)] ?? 'application/octet-stream',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': csp,
+      'Referrer-Policy': 'no-referrer',
+    });
     res.end(body);
     return 200;
   } catch {

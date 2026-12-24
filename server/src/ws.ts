@@ -1,3 +1,4 @@
+import { WS_PROTOCOL, type OwnerAuth } from './auth.js';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -6,27 +7,39 @@ import { checkMainRequest } from './security.js';
 import type { HubEvent } from './types.js';
 
 export const CLOSE_NO_ROOM = 4404;
+/** Close code when the browser session behind a socket ends. */
+export const CLOSE_SIGNED_OUT = 4401;
+
+const STATUS_TEXT: Record<number, string> = { 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found' };
 
 function reject(socket: Duplex, status: number, code: string, message: string): void {
   const body = JSON.stringify({ error: { code, message } });
   socket.write(
-    `HTTP/1.1 ${status} ${status === 403 ? 'Forbidden' : 'Not Found'}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+    `HTTP/1.1 ${status} ${STATUS_TEXT[status] ?? 'Error'}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
   );
   socket.destroy();
 }
 
 /** Live events at /ws (app-wide) and /ws?roomId=<id> (one room). Server to client only. */
-export function attachWebSocket(server: Server, hub: Hub, port: () => number): { close(): void } {
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+export function attachWebSocket(server: Server, hub: Hub, port: () => number, auth: OwnerAuth): { close(): void } {
+  // The page offers hub.v1 and hub-session.<token>; the answer is hub.v1 only, so the token is
+  // never echoed back.
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024, handleProtocols: (protocols) => (protocols.has(WS_PROTOCOL) ? WS_PROTOCOL : false) });
   const roomSockets = new Map<string, Set<WebSocket>>();
   const appSockets = new Set<WebSocket>();
+  /** Session hash behind each socket, so a socket closes when its session ends. */
+  const sessionOf = new Map<WebSocket, string>();
+  const closeSession = (hash: string) => {
+    for (const [ws, h] of sessionOf) if (h === hash) ws.close(CLOSE_SIGNED_OUT, 'Signed out');
+  };
+  const offSessionEnd = auth.onSessionEnd(closeSession);
 
   const send = (ws: WebSocket, ev: HubEvent) => {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(ev));
   };
 
   const onEvent = (ev: HubEvent, scope: EventScope) => {
-    const appWide = ev.type.startsWith('agent.') || ev.type.startsWith('room.');
+    const appWide = ev.type.startsWith('agent.') || ev.type.startsWith('room.') || ev.type.startsWith('approval.') || ev.type === 'notice';
     if (appWide) for (const ws of appSockets) send(ws, ev);
     if (ev.type.startsWith('agent.')) {
       // Room views show agent status too.
@@ -49,7 +62,11 @@ export function attachWebSocket(server: Server, hub: Hub, port: () => number): {
     if (url.pathname !== '/ws') return reject(socket, 404, 'not_found', 'Not found');
     const bad = checkMainRequest(req, port());
     if (bad) return reject(socket, bad.status, bad.code, bad.message);
+    const session = auth.wsSessionOf(req);
+    if (!session) return reject(socket, 401, 'not_signed_in', 'Sign in first');
     wss.handleUpgrade(req, socket, head, (ws) => {
+      sessionOf.set(ws, session);
+      ws.on('close', () => sessionOf.delete(ws));
       ws.on('message', () => {
         /* server to client only */
       });
@@ -71,8 +88,9 @@ export function attachWebSocket(server: Server, hub: Hub, port: () => number): {
     });
   });
 
-  // Keep idle connections alive through sleep and proxies.
+  // Keep idle connections alive through sleep and proxies, and close those whose session expired.
   const ping = setInterval(() => {
+    for (const [ws, h] of sessionOf) if (!auth.sessionLive(h)) ws.close(CLOSE_SIGNED_OUT, 'Session expired');
     for (const ws of wss.clients) if (ws.readyState === ws.OPEN) ws.ping();
   }, 30_000);
   ping.unref();
@@ -81,6 +99,7 @@ export function attachWebSocket(server: Server, hub: Hub, port: () => number): {
     close() {
       clearInterval(ping);
       hub.off('event', onEvent);
+      offSessionEnd();
       for (const ws of wss.clients) ws.terminate();
       wss.close();
     },

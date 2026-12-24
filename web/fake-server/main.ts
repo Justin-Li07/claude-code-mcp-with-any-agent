@@ -2,6 +2,7 @@
 // Environment: PORT (default 4317), FAKE_CHUNK_MS, FAKE_SLOW_MS, FAKE_GROKBOT_DELAY_MS,
 // FAKE_GROKBOT_TIMEOUT_MS, FAKE_MOCK_AGENTS (default 1), FAKE_GATEWAY (default 1), FAKE_QUIET=1,
 // FAKE_STATIC=<folder> to serve a built app (e.g. dist) from the hub's own address.
+// FAKE_SIGN_IN=1 requires the owner's browser session (phase 2) and prints sign-in links.
 
 import { startFakeServer } from './server';
 
@@ -26,6 +27,7 @@ const server = await startFakeServer({
   mockAgents: process.env.FAKE_MOCK_AGENTS !== '0',
   gatewayOn: process.env.FAKE_GATEWAY !== '0',
   staticDir: process.env.FAKE_STATIC || undefined,
+  requireSignIn: process.env.FAKE_SIGN_IN === '1',
   log: quiet ? () => {} : (line) => console.log(`[fake-hub] ${line}`),
 }).catch((err: NodeJS.ErrnoException) => {
   if (err.code === 'EADDRINUSE') console.error(`Port ${num('PORT') ?? 4317} is in use. Is the real hub running? Set PORT to use another.`);
@@ -34,6 +36,12 @@ const server = await startFakeServer({
 });
 
 console.log(`[fake-hub] listening on ${server.url} (REST /api, live /ws, test controls /__fake)`);
+if (server.hub.opts.requireSignIn) {
+  // Like the real hub opening the browser. Each link works once, for 5 minutes; POST /__fake/sign-in-link makes another.
+  console.log(`[fake-hub] sign in (Vite dev): ${server.signInLink('http://127.0.0.1:5173')}`);
+  console.log(`[fake-hub] sign in (this server): ${server.signInLink()}`);
+  console.log('[fake-hub] an expired link, to see the failure: /#signin=expired-sign-in-link');
+}
 
 const stop = () => {
   void server.close().then(() => process.exit(0));

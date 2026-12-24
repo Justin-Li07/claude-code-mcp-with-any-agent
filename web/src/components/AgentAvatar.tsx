@@ -25,11 +25,12 @@ export function Avatar({
   name: string;
   provider?: Provider | null;
   kind?: 'agent' | 'user' | 'system';
-  size?: number;
+  size?: 20 | 22 | 28 | 32;
 }) {
-  const color = kind === 'user' ? 'var(--t-provider-user)' : provider ? `var(--t-provider-${provider})` : 'var(--t-provider-mock)';
+  // Classes only, no inline styles, so the app runs under a style-src without 'unsafe-inline'.
+  const tone = kind === 'user' ? 'user' : provider && provider in PROVIDER_LABEL ? provider : 'mock';
   return (
-    <span className="avatar" aria-hidden="true" style={{ width: size, height: size, background: color, fontSize: size * 0.38 }}>
+    <span className={`avatar avatar-${size} avatar-${tone}`} aria-hidden="true">
       {kind === 'system' ? '·' : initials(name)}
     </span>
   );

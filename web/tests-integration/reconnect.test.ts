@@ -102,6 +102,8 @@ describe('reconnecting', () => {
     const r2 = await h.api.createRoom({ name: 'Made while offline', agentIds: ['gpt'] });
     await h.api.deleteAgent('grok');
     await waitFor(() => app.store.get().conn === 'live', 4000, 'live again');
+    // "live" comes with the socket opening; the refetch lands just after.
+    await waitFor(() => app.store.get().rooms.some((r) => r.id === r2.id) && !app.store.get().agents.some((a) => a.id === 'grok'), 2000, 'refetched');
     const s = app.store.get();
     expect(s.rooms.length).toBe(before + 2);
     expect(s.rooms.some((r) => r.id === r2.id)).toBe(true);

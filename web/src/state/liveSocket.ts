@@ -1,15 +1,20 @@
-import { CLOSE_ROOM_GONE, type HubEvent } from '../api/types';
+import { wsProtocols, type SessionStore } from '../api/session';
+import { CLOSE_ROOM_GONE, CLOSE_SIGNED_OUT, type HubEvent } from '../api/types';
 
-export type WebSocketCtor = new (url: string) => WebSocket;
+export type WebSocketCtor = new (url: string, protocols?: string | string[]) => WebSocket;
 
 export interface LiveSocketOptions {
   url: string;
   WebSocketImpl?: WebSocketCtor;
+  /** The session offered as a subprotocol on every connect. */
+  session?: SessionStore;
   /** Called after every (re)open. Events that arrive while it runs are held and delivered after. */
   onOpen: () => Promise<void>;
   /** Return true if the client is out of step and must sync again. */
   onEvent: (e: HubEvent) => boolean;
   onStatus: (s: 'connecting' | 'syncing' | 'live' | 'reconnecting' | 'gone', detail?: string) => void;
+  /** The session ended (close code 4401). The socket stops and does not reconnect; start() again after signing in. */
+  onSignedOut?: () => void;
   /** Reconnect delays in ms; the last one repeats. */
   delays?: number[];
 }
@@ -40,7 +45,8 @@ export class LiveSocket {
 
   /** Safe to call again after dispose (React StrictMode mounts effects twice). */
   start() {
-    if (this.ws) return;
+    // Already open, or waiting to reconnect: starting again would open a second socket.
+    if (this.ws || (this.timer && !this.disposed)) return;
     this.disposed = false;
     this.attempt = 0;
     this.connect();
@@ -63,9 +69,11 @@ export class LiveSocket {
   private connect() {
     if (this.disposed || this.gone) return;
     this.opts.onStatus(this.attempt === 0 ? 'connecting' : 'reconnecting');
+    // Read at every connect, so a new sign-in is used after a reconnect.
+    const token = this.opts.session?.get() ?? null;
     let ws: WebSocket;
     try {
-      ws = new this.Impl(this.opts.url);
+      ws = new this.Impl(this.opts.url, wsProtocols(token));
     } catch {
       this.scheduleReconnect();
       return;
@@ -94,6 +102,19 @@ export class LiveSocket {
       this.ws = null;
       this.syncing = false;
       this.held = [];
+      if (ev.code === CLOSE_SIGNED_OUT) {
+        const session = this.opts.session;
+        // Only the token this socket used is removed. If another sign-in has replaced it, connect again with the new one.
+        if (session && session.get() !== token && session.get() !== null) {
+          this.attempt = 0;
+          this.connect();
+          return;
+        }
+        session?.clear(token);
+        this.disposed = true;
+        this.opts.onSignedOut?.();
+        return;
+      }
       if (ev.code === CLOSE_ROOM_GONE) {
         this.gone = true;
         this.opts.onStatus('gone');

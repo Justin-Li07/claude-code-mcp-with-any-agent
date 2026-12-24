@@ -18,6 +18,11 @@ export interface TurnInput {
   access: 'read' | 'edit';
   /** Absolute project folder, or null. Never sent off this machine. */
   projectPath: string | null;
+  /**
+   * For a team with a worktree: its recorded Git folders, which any Git command the driver runs
+   * must name instead of discovering a repository from `projectPath`.
+   */
+  teamGit?: { root: string; gitDir: string; commonDir: string };
   roomId: string;
   roomName: string;
   /** Id of the streaming message this turn fills. */
@@ -36,8 +41,15 @@ export interface TurnInput {
   onDelta: (text: string) => void;
   /** Posts a system message in the room (used by the Grok Bot driver). */
   postSystem: (text: string) => void;
+  /** Whether the agent may use its own web search and page reading. Default true. */
+  webAccess?: boolean;
   /** Grok Bot only: the routine webhook and its key. */
   webhook?: { url: string; key: string };
+  /**
+   * The hub's MCP tools for this turn: the /mcp URL and a random token that stops working when
+   * the turn ends. Adapters pass the token through the environment, never on the command line.
+   */
+  mcp?: { url: string; token: string };
 }
 
 export interface TurnResult {

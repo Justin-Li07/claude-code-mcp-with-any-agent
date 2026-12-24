@@ -29,7 +29,7 @@ const { spawn } = require('child_process');
 const name = process.argv[2];
 const args = process.argv.slice(3);
 const billing = Object.keys(process.env).filter((k) => /API_KEY|AUTH_TOKEN|USE_BEDROCK|USE_VERTEX|USE_FOUNDRY|VERTEXAI|BASE_URL|APPLICATION_CREDENTIALS/i.test(k));
-const log = (extra) => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ name, args, cwd: process.cwd(), billing, keep: process.env.KEEP_ME ?? null, ...extra }) + '\n');
+const log = (extra) => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ name, args, cwd: process.cwd(), billing, keep: process.env.KEEP_ME ?? null, turnToken: process.env.AGENT_HUB_TURN_TOKEN ?? null, ...extra }) + '\n');
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const auth = process.env.FAKE_AUTH || 'sub';
 if (name === 'claude' && args[0] === 'auth') { log({}); if (auth === 'none') { out({ authMethod: 'none' }); process.exit(1); } out({ authMethod: auth === 'sub' ? 'claude.ai' : auth, email: 'someone@example.com' }); process.exit(0); }
@@ -206,10 +206,15 @@ describe('vendor adapters with fake CLIs', () => {
     expect(r).toEqual({ inputTokens: 15, outputTokens: 7 });
     const run = logLines().filter((l) => l.name === 'claude' && l.stdin !== undefined).at(-1)!;
     expect(run.stdin).toBe(NASTY);
-    expect(run.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'plan', '--allowedTools', 'WebSearch', 'WebFetch']);
+    expect(run.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'dontAsk', '--restricted', '--tools', 'Read,Grep,Glob,WebSearch,WebFetch', '--allowedTools', 'WebSearch', 'WebFetch']);
+    expect(run.args).not.toContain('plan');
     expect(run.args.join(' ')).not.toContain('calc');
     expect(run.billing).toEqual([]);
     expect((run as unknown as { keep: string }).keep).toBe('yes');
+    // With web research off in the room, both web tools are denied instead of allowed.
+    await a.run(turn({ webAccess: false }));
+    const noWeb = logLines().filter((l) => l.name === 'claude' && l.stdin !== undefined).at(-1)!;
+    expect(noWeb.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'dontAsk', '--restricted', '--tools', 'Read,Grep,Glob', '--disallowedTools', 'WebSearch', 'WebFetch']);
     expect(path.resolve(run.cwd).toLowerCase()).toBe(path.resolve(work).toLowerCase());
     await a.run(turn({ access: 'edit', model: 'opus' }));
     const edit = logLines().filter((l) => l.name === 'claude' && l.stdin !== undefined).at(-1)!;
@@ -243,6 +248,23 @@ describe('vendor adapters with fake CLIs', () => {
       await expect(a.run(turn())).rejects.toThrow(/gemini-api-key/);
       expect(logLines().filter((l) => l.name === 'gemini').length).toBe(before);
       rmSync(wsFile);
+      // .env files Gemini loads by itself must not bring back removed variables. Only names are read.
+      const envFiles = [path.join(work, '.env'), path.join(work, '.gemini', '.env'), path.join(work, 'home', '.env'), path.join(work, 'home', '.gemini', '.env')];
+      write(envFiles[0]!, 'FOO=1\n# GEMINI_API_KEY=commented\n');
+      await a.run(turn());
+      const cases: [string, string][] = [
+        [envFiles[0]!, 'FOO=1\nGEMINI_API_KEY=very-secret-value\n'],
+        [envFiles[1]!, 'export GOOGLE_GEMINI_BASE_URL=https://elsewhere.example\n'],
+        [envFiles[2]!, 'GOOGLE_GENAI_USE_VERTEXAI=true\n'],
+        [envFiles[3]!, 'CODE_ASSIST_ENDPOINT=https://elsewhere.example\n'],
+      ];
+      for (const [file, text] of cases) {
+        write(file, text);
+        const err = await a.run(turn()).then(() => null, (e: Error) => e.message);
+        expect(err).toContain(file);
+        expect(err).not.toMatch(/very-secret-value|elsewhere/);
+        rmSync(file);
+      }
       // System settings override the user's, and an old-style key counts too.
       write(sysFile, '{ "selectedAuthType": "vertex-ai" }');
       expect((await a.detect()).reason).toMatch(/vertex-ai/);
@@ -251,7 +273,7 @@ describe('vendor adapters with fake CLIs', () => {
       write(userFile, '{ not json');
       expect((await a.detect()).reason).toMatch(/cannot read/);
     } finally {
-      for (const f of [userFile, sysFile, wsFile]) rmSync(f, { force: true });
+      for (const f of [userFile, sysFile, wsFile, path.join(work, '.env'), path.join(work, '.gemini', '.env'), path.join(work, 'home', '.env'), path.join(work, 'home', '.gemini', '.env')]) rmSync(f, { force: true });
     }
   });
 
@@ -284,6 +306,10 @@ describe('vendor adapters with fake CLIs', () => {
     expect(run.args).toEqual(['exec', '--json', '--cd', work, '--sandbox', 'read-only', '--skip-git-repo-check', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-']);
     expect(run.args.join(' ')).not.toContain('sandbox_workspace_write');
     expect(run.billing).toEqual([]);
+    // With web research off in the room, Codex's search tool is disabled.
+    await a.run(turn({ webAccess: false }));
+    const noWeb = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
+    expect(noWeb.args.slice(noWeb.args.indexOf('--web-search'), noWeb.args.indexOf('--web-search') + 2)).toEqual(['--web-search', 'disabled']);
     await a.run(turn({ access: 'edit', hubFolder: false }));
     run = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
     // Edit access is the project folder only: the temp folders workspace-write allows by default are excluded.
@@ -298,6 +324,35 @@ describe('vendor adapters with fake CLIs', () => {
     run = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
     expect(run.args).toContain('sandbox_workspace_write.exclude_tmpdir_env_var=true');
     expect(run.args).toContain('sandbox_workspace_write.exclude_slash_tmp=true');
+  });
+
+  it('claude and gpt get the hub tools for the turn, with the token only in their environment', async () => {
+    const token = 'turn-token-' + 'z'.repeat(40);
+    const mcp = { url: 'http://127.0.0.1:4317/mcp', token };
+    await new ClaudeAdapter(env()).detect();
+    const claude = new ClaudeAdapter(env());
+    await claude.detect();
+    await claude.run(turn({ mcp }));
+    let run = logLines().filter((l) => l.name === 'claude' && (l as { stdin?: string }).stdin !== undefined).at(-1)! as ReturnType<typeof logLines>[number] & { turnToken: string | null };
+    expect(run.turnToken).toBe(token);
+    expect(run.args.join(' ')).not.toContain(token);
+    const cfg = JSON.parse(run.args[run.args.indexOf('--mcp-config') + 1]!);
+    expect(cfg).toEqual({ mcpServers: { 'hub-turn': { type: 'http', url: mcp.url, headers: { Authorization: 'Bearer ${AGENT_HUB_TURN_TOKEN}' } } } });
+    expect(run.args).toContain('mcp__hub-turn');
+    // Without tools, nothing is added and no token is set.
+    await claude.run(turn());
+    run = logLines().filter((l) => l.name === 'claude' && (l as { stdin?: string }).stdin !== undefined).at(-1)! as typeof run;
+    expect(run.args).not.toContain('--mcp-config');
+    expect(run.turnToken).toBeNull();
+
+    const gpt = new GptAdapter(env());
+    await gpt.detect();
+    await gpt.run(turn({ mcp }));
+    run = logLines().filter((l) => l.name === 'codex' && (l as { stdin?: string }).stdin !== undefined).at(-1)! as typeof run;
+    expect(run.turnToken).toBe(token);
+    expect(run.args.join(' ')).not.toContain(token);
+    expect(run.args).toContain(`mcp_servers.hub_turn.url="${mcp.url}"`);
+    expect(run.args).toContain('mcp_servers.hub_turn.bearer_token_env_var="AGENT_HUB_TURN_TOKEN"');
   });
 
   it('grok: unavailable (sign-in cannot be told), refuses read rooms; its prompt is one argument', async () => {

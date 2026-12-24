@@ -56,7 +56,7 @@ interface Room {
   team: Team | null; // null for an ordinary room
 }
 interface Team {
-  parentRoomId: string; goal: string; startedBy: { id: string; name: string };
+  parentRoomId: string; goal: string; startedBy: { id: string | null; name: string }; // id null: an MCP client with the owner key
   branch: string | null; turnLimit: number;
   status: 'waiting' | 'working' | 'paused' | 'finished' | 'stopped'; summary: string | null;
 }
@@ -122,6 +122,8 @@ type Event =
 Open the socket first, then refetch agents, the room, messages, tasks and usage. `GET` messages returns the full text so far of a streaming message.
 `offset` is the length of the message text before this delta, in JavaScript string units. If it is less than the length you hold, ignore the delta; if equal, append; if greater, refetch.
 
+In phase 2 the socket must be opened with two subprotocols, `hub.v1` and `hub-session.<sessionToken>`; the server answers with `hub.v1` only. Without both, or with a token that is not a live session, the upgrade gets 401.
+
 If the room does not exist, the server accepts the socket and closes it with code 4404. When a room is deleted, it sends `room.deleted` and then closes with 4404. Do not reconnect after 4404.
 
 ## Agents
@@ -145,7 +147,7 @@ The owner's rule: no agent ever uses a paid API key, in any phase or mode.
 - The hub cannot tell a free key from a paid one, so it treats every API key as paid.
 - Phase 1 uses no API keys at all. The hub ignores provider keys in its environment, and removes them from the environment of every CLI it starts, because some CLIs would otherwise use them instead of the subscription.
 - If a CLI reports that it is signed in with an API key, or the hub cannot tell how it is signed in, that agent is `unavailable` with a plain reason. It is also unavailable if its own settings point to an API key or another paid provider, where the hub can detect that.
-- Phase 2 lets the owner add a free key to an agent. POST and PATCH agents take `{ apiKey, apiKeyIsFree: true }`; a key without `apiKeyIsFree: true` returns 400 `key_not_marked_free`. Agents gain `hasFreeApiKey: boolean`. The key is write-only and kept in the credential store. The interface says plainly that a key marked free must have no billing attached, because the hub cannot check.
+- Free API keys are later work, not part of phase 2. Until then, POST and PATCH agents with an `apiKey` or `apiKeyIsFree` field, whatever its value, return 400 `api_key_not_supported`, and agents have no `hasFreeApiKey` field. Later, the plan is: POST and PATCH agents take `{ apiKey, apiKeyIsFree: true }`, a key without `apiKeyIsFree: true` returns 400 `key_not_marked_free`, agents gain `hasFreeApiKey: boolean`, the key is write-only and kept in the credential store, and the interface says plainly that a key marked free must have no billing attached, because the hub cannot check.
 - The hub never switches an agent between a subscription and a key by itself.
 - Some subscriptions can charge for extra usage after the limit is reached. The hub cannot see or control that, so the interface and `server/README.md` tell the owner to turn it off with each provider.
 
@@ -166,7 +168,7 @@ Publishing means anything that leaves the project for others to see or use: push
 - Creating a room, or changing its `agentIds`, needs at least one agent; only deleting an agent can leave a room empty. Unavailable agents are allowed. Unknown agents return 400 `invalid_agent`.
 - `projectPath` must be an existing absolute folder, not a drive root or a system folder; otherwise 400 `invalid_project_path`. Without one, agents run in an empty folder the hub creates for that room.
 - `access: 'read'` lets agents read `projectPath`. `'edit'` also lets them change files inside it, using each vendor's documented edit or workspace-write mode. The hub never uses a mode that skips permission checks or sandboxing altogether. If a CLI has no suitable edit mode, it stays read-only and says so in its reply. If it has no real read-only mode, its turns in `'read'` rooms fail with a plain reason. `server/README.md` lists the modes used for each CLI. A change of `access` applies from the next turn. Agents can always edit the folder the hub made for a room without a `projectPath`. Only the owner can change `access`, through REST; agents and MCP clients cannot.
-- Web research: local agents may use their CLI's own web search and page reading in any room, through its documented settings. This does not include general network access for commands. What they find is untrusted, and they give links to their sources. An agent misled by untrusted text could put room or file content into an address it opens, so `server/README.md` states that risk. Phase 2 adds `webAccess` to POST and PATCH rooms, so the owner can turn research off for a sensitive project.
+- Web research: local agents may use their CLI's own web search and page reading in any room, through its documented settings. This does not include general network access for commands. What they find is untrusted, and they give links to their sources. An agent misled by untrusted text could put room or file content into an address it opens, so `server/README.md` states that risk. Phase 2 adds `webAccess` to POST and PATCH rooms, so the owner can turn research off for a sensitive project. With it off, Claude and ChatGPT run with their web tools disabled and are told not to research. Gemini, Grok and Grok Bots, whose web search the hub cannot reliably turn off, fail their turn there with a reason saying so. A team takes its parent room's `webAccess`.
 - Handoffs: the message an agent is answering is always included in full, even when older messages are left out. If it is too long for the CLI, the turn fails with a plain reason instead of cutting it silently.
 - In a room with `edit` access, agents save longer research and what they build as files in the project folder and name them in the message, so the next local agent can open them. Grok Bots cannot see those files, so work meant for them goes in the message or through GitHub.
 - Removing a busy agent, or deleting a room, stops the affected agents first.
@@ -189,7 +191,7 @@ Publishing means anything that leaves the project for others to see or use: push
 
 `list_rooms`, `read_messages`, `post_message`, `list_agents`, `ask_agent`, `list_tasks`, `create_task`, `update_task`.
 
-- Inputs match the REST bodies, plus `roomId` where the REST path has one. Results are the same JSON types.
+- Inputs match the REST bodies, plus `roomId` where the REST path has one. Results are the same JSON types. During an agent's turn, `roomId` may be left out of `post_message` (and the other tools that take it) and means the room of the turn; an owner-key client must give it, or gets 400 `invalid_request`.
 - MCP messages have author kind `agent`, id `null` and the client's name with ` (MCP)` added. The name is `clientInfo.name` from MCP initialization, or `MCP client` if that is empty. They can mention agents but do not count as the user.
 - MCP clients cannot be mentioned in v1. They read replies with `read_messages`.
 - `ask_agent` takes `{ roomId, agentId, text, timeoutSeconds? }` and waits for the reply: 120 seconds by default, 600 at most. A value outside 1 to 600 returns an error. On timeout it returns the message as it stands and the turn continues. In a paused room it returns an error.
@@ -244,7 +246,7 @@ Official references: `docs.grok.com/grok-bot/routine-triggers`, `/mcp`, `/comput
 - Limits: 256 KB per request (413), 100,000 characters per reply (tool error), 120 requests a minute in total and 30 a minute per `turnToken` (429). They are not per address, because every tunnel request comes from the same one. Failed bearer checks have their own limit of 30 a minute, so they cannot use up the allowance of valid requests.
 - Tools: `read_turn { turnToken, limit? }` returns the latest messages in that room, 1 to 50 and 50 by default; other values return an error. It includes system messages but not the bot's own empty message, and no tasks, usage or agent details. `submit_reply { turnToken, text }` accepts one reply. Neither exposes files, other rooms, settings or `projectPath`.
 - `recall { room?, limit? }` lets a Grok Bot answer the owner in its own app, outside a turn, so it takes no `turnToken`. Without `room` it lists the names of rooms with `recall` on; with a room's name it returns the latest messages there, with the same limits and content as `read_turn`. Rooms with `recall` off are never listed, and asking for one gives the same error as a room that does not exist. If names repeat, it returns an error asking for the id, which the list includes.
-- `recall` has its own limit of 30 calls a minute in total. In phase 2, its use outside a turn shows a notice in the app, at most one per room every 10 minutes, naming the room.
+- `recall` has its own limit of 30 calls a minute in total. In phase 2, its use outside a turn shows a notice in the app, at most one per room every 10 minutes, naming the room. Listing rooms reads no messages and shows none; a search names only the rooms it found something in. A team room is named by its id, because team names are written by agents.
 - All Grok Bots on the owner's account share one connector, so any of them can look up a room with `recall` on. The setting says so. It is on by default, because the owner wants every agent to remember what the others said. It works only while a room has a `grokbot` in it. When the last one is removed from the room or deleted, `recall` stops at once and the room is no longer listed or readable. The setting is kept, and applies again if a `grokbot` is added later. Only the owner can change it.
 
 ### Setup
@@ -266,9 +268,10 @@ A team lets Claude, or any other local agent, start helpers that work with Grok 
 ### Starting and finishing
 
 - MCP tools: `start_team { roomId, name, goal, members, turnLimit? }` returns the team's `Room`; `finish_team { roomId, summary }` ends it; `list_teams { roomId }` lists a room's teams.
-- Each member is an existing agent, `{ agentId }`, or a new helper, `{ name, provider, model?, instructions }`. A helper cannot be a `grokbot`. The first member is the lead and must be a local agent. The hub starts the team by giving the lead the goal. A team has 1 to 10 members.
+- Each member is an existing agent, `{ agentId }`, or a new helper, `{ name, provider, model?, instructions }`. A helper cannot be a `grokbot`. The first member is the lead and must be a local agent that gets the hub's tools during its turns (Claude or GPT), so that it can call `finish_team`. The hub starts the team by giving the lead the goal. A team has 1 to 10 members.
 - Helpers appear in `GET /api/agents` with `teamRoomId` set, and work only in their team's room. They are deleted with that room, not when the team finishes.
 - When a team finishes, its summary is posted in the parent room with the lead as author, and the agent that started it gets a turn there. If a team pauses or stops without finishing, the parent room gets a system message saying so, and no agent gets a turn. Mentions in system messages and summaries never start turns.
+- System messages never contain text written by an agent, a helper, a team or a Grok Bot, such as approval titles, team names and goals, commit messages, file or branch names, or unknown mentions in a reply. They name only what the hub made or checked (agent names, ids, counts) and point to where the details are, such as the Approvals list. A team's goal is posted in the team room as a message from whoever started it.
 
 ### Who is calling
 
@@ -293,7 +296,7 @@ interface Approval {
 - `share_branch` commits locally, then creates an approval with `push` filled in by the hub. Nothing is pushed until the owner approves. The hub then pushes that commit by its full hash to the team branch, so commits added later are never included and need their own approval. If the remote branch has moved in a way that would need a force-push, it fails.
 - `GET /api/approvals/:id/diff` returns the hub's own diff for a push, with line counts per file, against what is already on the remote. The interface shows it, and keeps facts from the hub clearly apart from the agent's text.
 - An agent can have one pending approval per room; another request returns an error until it is decided.
-- `request_approval { roomId, title, details }` is for any other publishing. The hub cannot check that what the agent then publishes matches what was approved, and the interface labels these approvals `Not enforced`. Grok Bots use an optional `approvalRequest { title, details }` on `submit_reply`.
+- `request_approval { roomId, title, details }` is for any other publishing. For an agent in a turn, `roomId` may be left out and means its own room; the prompt gives the room id. The tool is marked read-only, because it only asks, so CLIs in a read-only mode may call it. Claude in a read room runs with `--permission-mode dontAsk --restricted` and only reading tools (plus web search when `webAccess` is on), so it cannot edit or read outside the room's folder. The hub cannot check that what the agent then publishes matches what was approved, and the interface labels these approvals `Not enforced`. Grok Bots use an optional `approvalRequest { title, details }` on `submit_reply`.
 - Asking ends the matter for that turn. After a decision, the agent gets a turn with the result and the owner's note. Approvals expire after 7 days, or when the room is stopped or deleted. An approval can be decided once.
 - The hub can enforce this only for its own tools. For anything else, it relies on each CLI's permission checks. Grok Bots work in Grok's cloud, so the owner should also set approval rules in Grok, and protect the main branch on GitHub. The interface and `server/README.md` say this plainly.
 
@@ -301,16 +304,20 @@ interface Approval {
 
 Phase 2 closes a gap: without it, an agent able to run network commands on this computer could call the hub as if it were the owner.
 
-- On first run the hub creates a random owner key and keeps it in the credential store. All of `/api` except `/api/health` and `/api/session`, plus `/ws` and `/mcp`, then need signing in. `/api` and `/ws` accept only the owner's browser session. `/mcp` accepts only the owner key or a turn token. Anything else gets 401 `not_signed_in`. So a program holding the owner key can use the MCP tools, but cannot approve requests, change access or start AFK mode.
-- The hub opens the browser with a single-use code in the URL fragment. The page sends it to `POST /api/session` as `{ code }`, gets an `HttpOnly`, `SameSite=Strict` cookie, and removes it from the address bar. A command in `server/` opens a new link.
+- On first run the hub creates a random owner key and keeps it in the credential store. All of `/api` except `/api/health` and `/api/session`, plus `/ws` and `/mcp`, then need signing in. `/api` and `/ws` accept only the owner's browser session token. The owner key and turn tokens are not accepted there, and a session token is not accepted on `/mcp`. `/mcp` accepts only the owner key or a turn token. Anything else gets 401 `not_signed_in`. So a program holding the owner key can use the MCP tools, but cannot approve requests, change access or start AFK mode.
+- The hub opens the browser with a single-use code in the URL fragment. The page sends it to `POST /api/session` as `{ code }`, gets a `sessionToken`, and removes the code from the address bar. A command in `server/` opens a new link.
+- There is no session cookie, because browsers send cookies for `127.0.0.1` to every port, so a server an agent starts on another port would receive it. The page keeps the token in `localStorage`, which pages on other ports cannot read, and sends it as `Authorization: Bearer <sessionToken>` on every `/api` call except `/api/health` and `/api/session`, and as a WebSocket subprotocol (see "Reconnecting"). The token never appears in a URL, a log or an error. A cookie is never set or accepted; a request that still carries the old `hub_session` cookie gets a `Set-Cookie` that deletes it.
+- Sessions live only in the memory of the running hub, stored as SHA-256 hashes, so closing or restarting the app ends all of them, and each fresh start signs the browser in again with a new link. This matters because another program could take port 4317 while the app is closed and read what the page stored; a token it finds there is already dead.
+- The web app's Content-Security-Policy is strict, because the page holds the token: `default-src 'none'`, `script-src 'self'` (no inline script or eval), `connect-src` only its own HTTP and WebSocket address, images, fonts and styles only from itself (so nothing in a message loads from another site by itself), and `object-src`, `base-uri`, `form-action` and `frame-ancestors` all `'none'`, with `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 - MCP clients send the owner key as a bearer token. The stdio server reads it from the credential store itself. A command shows the key for setting up a client.
 - Both commands need an interactive terminal and a typed confirmation, and refuse otherwise. Each use, and each new sign-in, shows a notice in the app. This makes misuse by an agent harder and visible, not impossible.
 - The key is never given to agents, or put in their environment, prompts or project folders.
 - This is not a complete barrier. Agents run under the owner's own computer account, so the CLIs' permission checks and sandboxes remain the main protection. `server/README.md` says so plainly.
+- In particular, any program running as the owner can change the hub's database directly, for example to add an approval or a sign-in code, and the app cannot prevent or always detect that.
 
 ### Limits
 
-- A team cannot start teams. At most 4 run at once, or `MAX_ACTIVE_TEAMS`; the rest have status `waiting`.
+- A team cannot start teams. At most 4 run at once, or `MAX_ACTIVE_TEAMS`; the rest have status `waiting`. Paused teams do not count, since they run nothing. A paused team that the owner continues while 4 are running gets status `waiting` and a system message, and when a slot frees it continues with the owner's message (the goal is not posted again).
 - `turnLimit` is the total number of agent turns in the team since the owner last posted there, 8 by default and 50 at most. It replaces the 8-turn pause. On reaching it the team becomes `paused`, and a message from the owner in the team's room continues it.
 - Turns caused by a finished team count toward the parent room's 8-turn pause. A room can start at most 8 teams between messages from the owner. So nothing runs on indefinitely without them.
 - Stopping a room also stops the teams it started. Stopped and finished teams cannot be restarted.
@@ -319,17 +326,26 @@ Phase 2 closes a gap: without it, an agent able to run network commands on this 
 
 - A team starts with its parent's `access` and `shareToGitHub`. Only the owner can change either, through REST.
 - If `projectPath` is a Git repository and access is `edit`, the team works in its own worktree on branch `team/<name>-<short id>`, with the name cleaned like an agent id. Worktrees live in the hub's data folder, never inside the project. Uncommitted work in the project is not included, and the hub says so in the team's room.
+- Files inside a worktree never decide which repository, settings or remote the hub uses:
+  - When the team is created, the hub records the project's common Git folder and the worktree's own Git folder, and runs every Git command for the team against those folders explicitly (status, diff, commit, merge, fetch, push and removal).
+  - If the worktree's `.git` file no longer points at the recorded folder, every one of these refuses with `worktree_redirected` and changes nothing; deleting the team returns 409 `worktree_redirected`. Restoring the file makes the team work again.
+  - The remote is read only from the project's own config file (`.git/config`, without its includes), never from worktree-level config. A `<helper>::` URL is never used.
+  - Settings in the project's or the worktree's own Git config (including files they include) that could make a hub Git command run a program or send data elsewhere are refused with `unsafe_git_config`, naming the setting, before anything runs. This also applies when a team is created. The settings are: `credential.*helper`, `core.sshCommand`, `core.askPass`, `core.gitProxy`, `core.alternateRefsCommand`, `core.editor`, `core.pager`, `sequence.editor`, `filter.*.clean`/`smudge`/`process`, `diff.external`, `diff.*.command`/`textconv`, `merge.*.driver`, `gpg.*program`, `protocol.*allow`, `remote.*.proxy`/`uploadpack`/`receivepack`/`vcs`, the `http.*` proxy, TLS-verification, certificate, `extraHeader` and cookie-file settings, and `submodule.*.update`. The owner's global and system settings, such as a credential helper for GitHub, still apply.
+  - Hooks and `core.fsmonitor` are always off, submodules are never entered, and `ext::` URLs are never allowed.
+  - A team created before the folders were recorded has them found once from the project's repository, never from the worktree. If its worktree is no longer registered there, Git tools return `not_a_team_worktree` with a message to delete the team.
 - Local agents cannot normally commit or push, because the CLIs' permission checks stay on. When `shareToGitHub` is on, the hub offers a team's local agents two tools instead:
   - `share_branch { roomId, message }` commits the worktree's changes, leaving out ignored files, and asks the owner to approve pushing the team branch.
     - It first checks changed and new files for likely secrets, by file name (such as `.env` and key files) and content. If it finds any, it commits nothing and names the files, but never shows the secret.
-    - It pushes only the team branch, only to the remote shown in `repo`, giving both explicitly so that upstream settings are ignored. It never force-pushes, and Git hooks do not run.
-    - It posts the list of committed files in the team's room.
+    - It commits and pushes only the team's own branch, recorded when the team was created. If the worktree is on any other branch or on a detached commit, it refuses with `wrong_branch` and commits nothing.
+    - The approval records the remote's exact URL, as configured, and the push goes to that stored URL, never to a remote looked up again by name. If the project's remote no longer has exactly that URL when the owner approves, the push fails (approval `failed`) and the agent must ask again. If `url.<base>.insteadOf` or `pushInsteadOf` from any level of Git config (system, global, the project's, the worktree's, or a file they include) would rewrite the URL, `share_branch`, the push and `merge_bot_branch`'s fetch refuse with `url_rewritten`; the message says which level. Other global and system Git settings still apply.
+    - It never force-pushes, giving the branch and URL explicitly so that upstream settings are ignored, and Git hooks do not run.
+    - The team room gets a system message with the commit, the number of files and the team room id, pointing to the approval, where the hub's own file list and diff are. File and branch names stay out of system messages.
   - `merge_bot_branch { roomId, branch, commit }` fetches a `grokbot/...` branch and merges it into the team branch. `commit` is the full hash the bot named, and the merge is refused if the branch now points elsewhere. On a conflict it undoes the merge and returns an error.
     - The merged code is untrusted. The hub does not run it, and Git hooks do not run.
     - It posts the list of changed files, with scripts, package files, CI workflows and Git configuration listed first, and tells the lead to review those before running anything.
 - The lead is told to use `share_branch`, and wait for approval, before asking a Grok Bot for code work. `shareToGitHub` only lets a team ask; it never replaces approval. Without it, Grok Bots can still discuss and review text, and see the usual warning about code that is not up to date.
 - Bringing a team branch into the project's main branch is always the owner's decision.
-- Deleting a team room removes its worktree only if it has no uncommitted changes; otherwise nothing is deleted and it returns 409 `uncommitted_changes`. The branch is kept. Deleting a parent room deletes its team rooms too, and is refused the same way if any of them has uncommitted changes.
+- Deleting a team room removes its worktree only if it has no uncommitted changes; otherwise nothing is deleted and it returns 409 `uncommitted_changes`. Files that Git ignores (such as build output or an ignored `.env`) do not count as changes and are deleted with the worktree; the delete confirmation in the app says so. The branch is kept. Deleting a parent room deletes its team rooms too, and is refused the same way if any of them has uncommitted changes.
 
 ## AFK mode (phase 3)
 
@@ -406,7 +422,7 @@ interface Notice {
 - Notes: `GET /api/rooms/:id/notes` returns `Note[]`, oldest first. `PATCH /api/notes/:id` takes `{ text }` and returns the `Note`. `DELETE /api/notes/:id` returns 204. Text that is empty or over 500 characters returns 400 `invalid_text`. When a room has 100 notes, `remember` returns the error `notes_full`; none is removed silently.
 - Note events, on the room's socket: `{ type: 'note.updated'; note: Note }` when created or changed, and `{ type: 'note.deleted'; roomId: string; noteId: string }`.
 - `GET /api/approvals/:id/diff` returns `ApprovalDiff`, or 404 `no_diff` if the approval has no push. `GET /api/approvals` without `status` returns all, newest first.
-- `POST /api/session` returns 204 and sets the cookie. An unknown, used or expired code returns 401 `invalid_code`, with no difference between them. A code expires after 5 minutes. A `/ws` upgrade without a session is refused.
+- The sign-in link is `http://127.0.0.1:<port>/#signin=<code>`. `POST /api/session` returns 200 with `{ sessionToken }` (random, 256 bits) and `Cache-Control: no-store`, and sets no cookie. An unknown, used or expired code returns 401 `invalid_code`, with no difference between them. A code expires after 5 minutes and stops working once used. A `/ws` upgrade without a session is refused. `DELETE /api/session` with the bearer token signs this browser out: it ends the session and returns 204, even without a session. When a session ends, by sign-out or expiry, its sockets close with code 4401; do not reconnect until signed in again.
 - `GET /api/notices` returns the last 50, newest first. The app-wide socket sends `{ type: 'notice'; notice: Notice }`.
 - Teams have no REST of their own. The owner changes a team room's `access` and `shareToGitHub` with `PATCH /api/rooms/:id`, stops it with `POST /api/rooms/:id/stop`, and continues a paused team by posting there.
 

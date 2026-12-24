@@ -55,7 +55,8 @@ export function buildRoomGroups(rooms: Room[], search = ''): ProjectGroup[] {
   }
   const newest = (n: RoomNode) => n.room.createdAt;
   const out = [...groups.values()];
-  for (const g of out) g.rooms.sort((a, b) => newest(b).localeCompare(newest(a)));
+  // ISO times sort as plain strings; localeCompare is much slower and this runs on every update.
+  for (const g of out) g.rooms.sort((a, b) => (newest(a) < newest(b) ? 1 : newest(a) > newest(b) ? -1 : 0));
   // Folders alphabetically, rooms without a folder last.
   out.sort((a, b) => (a.key === '' ? 1 : b.key === '' ? -1 : a.label.localeCompare(b.label) || a.key.localeCompare(b.key)));
   return out;

@@ -44,12 +44,13 @@ describe('seed data', () => {
     expect(new Set(rooms.map((r) => r.projectPath).filter(Boolean)).size).toBeGreaterThanOrEqual(5);
     expect(rooms.length).toBeGreaterThanOrEqual(10);
     expect(rooms.some((r) => r.agentIds.length === 0)).toBe(true);
-    expect(rooms.every((r) => r.team === null && r.shareToGitHub === false)).toBe(true);
+    // Phase 2 seed adds team rooms and their helpers; ordinary rooms have no team.
+    expect(rooms.filter((r) => r.team === null).every((r) => r.webAccess === true)).toBe(true);
     for (const a of agents) {
       expect(a).toHaveProperty('busyRoomIds');
       expect(a).toHaveProperty('webhookHost');
       expect(a).toHaveProperty('hasWebhookKey');
-      expect(a.teamRoomId).toBeNull();
+      if (a.teamRoomId !== null) expect(rooms.find((r) => r.id === a.teamRoomId)?.team).toBeTruthy();
     }
     expect((await h.api.tasks('tessera-chat-ui')).length).toBeGreaterThan(0);
     const usage = await h.api.usage('tessera-chat-ui');

@@ -1,4 +1,5 @@
-import type { Agent, Message, Provider, Room, Task, Usage } from './types';
+import { authHeader, isValidToken, memorySession, type SessionStore } from './session';
+import type { Agent, Approval, ApprovalDiff, Message, Note, Notice, Provider, Room, Task, Usage } from './types';
 
 export interface AgentCreate {
   name: string;
@@ -12,6 +13,32 @@ export interface AgentCreate {
   webhookKey?: string;
 }
 export type AgentPatch = Partial<Omit<AgentCreate, 'provider'>>;
+
+export interface RoomCreate {
+  name: string;
+  projectPath?: string;
+  agentIds: string[];
+  access?: Room['access'];
+  recall?: boolean;
+  /** Phase 2. Default false. */
+  shareToGitHub?: boolean;
+  /** Phase 2. Default true. */
+  webAccess?: boolean;
+}
+/** Also used for a team's room: only the owner can change its access and shareToGitHub. */
+export interface RoomPatch {
+  name?: string;
+  agentIds?: string[];
+  access?: Room['access'];
+  recall?: boolean;
+  shareToGitHub?: boolean;
+  webAccess?: boolean;
+}
+
+export interface ApprovalDecision {
+  decision: 'approve' | 'reject';
+  note?: string;
+}
 
 export class ApiError extends Error {
   constructor(
@@ -30,18 +57,36 @@ export interface ApiOptions {
   /** Base URL of the hub, e.g. "http://127.0.0.1:4317". Empty for same origin. */
   baseUrl?: string;
   fetch?: FetchLike;
+  /** Where the session token lives. The default keeps it in memory only. */
+  session?: SessionStore;
+  /**
+   * Called when a request gets 401 not_signed_in with the current token (the session is missing
+   * or ended); the token has been removed by then. Not called for a 401 from an older token that
+   * has since been replaced, nor for POST /api/session, whose failures go to the caller.
+   */
+  onSignedOut?: () => void;
+}
+
+/** Thrown for any 401 not_signed_in. */
+export function isSignedOutError(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 401 && e.code === 'not_signed_in';
 }
 
 export function createApi(opts: ApiOptions = {}) {
   const base = opts.baseUrl ?? '';
   const doFetch: FetchLike = opts.fetch ?? ((i, init) => fetch(i, init));
+  const session = opts.session ?? memorySession();
 
   async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    // Read once, so a 401 is matched against the token this request actually sent.
+    const token = path === '/health' || (path === '/session' && method === 'POST') ? null : session.get();
     let res: Response;
     try {
       res = await doFetch(base + '/api' + path, {
         method,
-        headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+        // No cookies: the session travels only in the Authorization header.
+        credentials: 'omit',
+        headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...authHeader(token) },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch {
@@ -59,23 +104,31 @@ export function createApi(opts: ApiOptions = {}) {
     }
     if (!res.ok) {
       const err = (data as { error?: { code?: string; message?: string } } | null)?.error;
-      throw new ApiError(res.status, err?.code ?? 'http_' + res.status, err?.message ?? `Request failed (${res.status})`);
+      const e = new ApiError(res.status, err?.code ?? 'http_' + res.status, err?.message ?? `Request failed (${res.status})`);
+      if (isSignedOutError(e) && path !== '/session') {
+        // A late 401 from a token that another sign-in has since replaced changes nothing.
+        if (session.get() === token) {
+          session.clear(token);
+          opts.onSignedOut?.();
+        }
+      }
+      throw e;
     }
     return data as T;
   }
 
   const enc = encodeURIComponent;
   return {
+    /** The one place the session token is kept. */
+    session,
     health: () => request<{ ok: true; version: string }>('GET', '/health'),
     agents: () => request<Agent[]>('GET', '/agents'),
     createAgent: (body: AgentCreate) => request<Agent>('POST', '/agents', body),
     updateAgent: (id: string, body: AgentPatch) => request<Agent>('PATCH', `/agents/${enc(id)}`, body),
     deleteAgent: (id: string) => request<void>('DELETE', `/agents/${enc(id)}`),
     rooms: () => request<Room[]>('GET', '/rooms'),
-    createRoom: (body: { name: string; projectPath?: string; agentIds: string[]; access?: Room['access']; recall?: boolean }) =>
-      request<Room>('POST', '/rooms', body),
-    updateRoom: (id: string, body: { name?: string; agentIds?: string[]; access?: Room['access']; recall?: boolean }) =>
-      request<Room>('PATCH', `/rooms/${enc(id)}`, body),
+    createRoom: (body: RoomCreate) => request<Room>('POST', '/rooms', body),
+    updateRoom: (id: string, body: RoomPatch) => request<Room>('PATCH', `/rooms/${enc(id)}`, body),
     deleteRoom: (id: string) => request<void>('DELETE', `/rooms/${enc(id)}`),
     messages: (roomId: string, q: { before?: string; limit?: number } = {}) => {
       const p = new URLSearchParams();
@@ -92,6 +145,39 @@ export function createApi(opts: ApiOptions = {}) {
     updateTask: (id: string, body: { title?: string; assigneeId?: string | null; status?: Task['status'] }) =>
       request<Task>('PATCH', `/tasks/${enc(id)}`, body),
     usage: (roomId: string) => request<Usage[]>('GET', `/rooms/${enc(roomId)}/usage`),
+
+    // Phase 2
+    /**
+     * Exchange the single-use code from the sign-in link for a session token, and keep the token.
+     * Returns nothing. 401 invalid_code for an unknown, used or expired code. Neither the code nor
+     * the token is ever logged, shown or put in an error.
+     */
+    signIn: async (code: string) => {
+      const res = await request<{ sessionToken?: unknown } | null>('POST', '/session', { code });
+      const token = res?.sessionToken;
+      if (!isValidToken(token) || !session.set(token)) throw new ApiError(500, 'bad_session', 'The hub sent no usable session');
+    },
+    /** Ends this browser's session. The token is removed even if the hub cannot be reached. */
+    signOut: async () => {
+      const token = session.get();
+      try {
+        if (token) await request<void>('DELETE', '/session');
+      } finally {
+        session.clear(token);
+      }
+    },
+    /** Without `status`: all approvals, newest first. */
+    approvals: (q: { status?: Approval['status'] } = {}) =>
+      request<Approval[]>('GET', '/approvals' + (q.status ? `?status=${enc(q.status)}` : '')),
+    decideApproval: (id: string, body: ApprovalDecision) => request<Approval>('POST', `/approvals/${enc(id)}`, body),
+    /** 404 no_diff for an approval without a push. */
+    approvalDiff: (id: string) => request<ApprovalDiff>('GET', `/approvals/${enc(id)}/diff`),
+    /** Oldest first. */
+    notes: (roomId: string) => request<Note[]>('GET', `/rooms/${enc(roomId)}/notes`),
+    updateNote: (id: string, text: string) => request<Note>('PATCH', `/notes/${enc(id)}`, { text }),
+    deleteNote: (id: string) => request<void>('DELETE', `/notes/${enc(id)}`),
+    /** The last 50, newest first. */
+    notices: () => request<Notice[]>('GET', '/notices'),
   };
 }
 

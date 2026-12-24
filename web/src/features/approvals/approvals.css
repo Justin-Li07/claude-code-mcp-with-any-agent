@@ -1,0 +1,324 @@
+/* Approvals: facts from the app in the plain card; agent-written text in a dashed, labelled box. */
+
+.approvals-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-3);
+  padding: 10px 16px;
+  background: var(--t-warn-soft);
+  border-bottom: 2px solid var(--t-warn);
+  font-size: var(--t-text-sm);
+}
+.approvals-bar-icon {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--t-warn);
+  color: var(--t-bg);
+  font-weight: 800;
+}
+.approvals-bar-text {
+  flex: 1;
+  min-width: 0;
+}
+.approvals-bar-btn {
+  flex: 0 0 auto;
+  text-decoration: none;
+  border-color: var(--t-warn);
+}
+
+.count-pill {
+  display: inline-block;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--t-surface-3);
+  color: var(--t-text-muted);
+  font-size: 0.75rem;
+  text-align: center;
+  vertical-align: middle;
+}
+.count-pill-alert {
+  background: var(--t-warn);
+  color: var(--t-bg);
+  font-weight: 700;
+}
+
+.page-approvals {
+  /* The whole width scrolls; the content stays in a centred 900px column. */
+  padding-inline: max(32px, calc((100% - 900px) / 2));
+}
+.page-approvals h1 {
+  margin: 0 0 var(--t-space-2);
+}
+.page-approvals h2 {
+  font-size: var(--t-text-lg);
+  margin: var(--t-space-5) 0 var(--t-space-3);
+}
+.approvals-intro {
+  margin: 0 0 var(--t-space-2);
+  font-size: var(--t-text-sm);
+  max-width: 70ch;
+}
+.approval-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-4);
+}
+.approvals-history .approval {
+  opacity: 0.92;
+}
+
+.approval {
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-lg);
+  background: var(--t-surface);
+  padding: var(--t-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-3);
+}
+.approval-pending {
+  border-color: var(--t-warn);
+  box-shadow: 0 0 0 1px var(--t-warn) inset;
+}
+.approval-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+}
+.approval-kind {
+  margin: 0;
+  font-size: var(--t-text-base);
+}
+.badge-ok {
+  background: rgba(95, 191, 127, 0.14);
+  color: var(--t-ok);
+}
+.approval-status {
+  margin-left: auto;
+  font-size: var(--t-text-sm);
+  color: var(--t-text-muted);
+}
+.approval-status.status-pending {
+  color: var(--t-warn);
+  font-weight: 600;
+}
+.approval-status.status-approved {
+  color: var(--t-ok);
+}
+.approval-status.status-rejected,
+.approval-status.status-failed {
+  color: var(--t-danger);
+}
+
+.approval-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px var(--t-space-4);
+  margin: 0;
+  font-size: var(--t-text-sm);
+}
+.approval-facts > div {
+  display: contents;
+}
+.approval-facts dt {
+  color: var(--t-text-muted);
+}
+.approval-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.approval-who {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+}
+.approval-branch {
+  font-weight: 600;
+}
+
+.approval-files h4 {
+  margin: 0 0 var(--t-space-2);
+  font-size: var(--t-text-sm);
+}
+.approval-files ul {
+  margin: 0 0 var(--t-space-2);
+  padding-left: 18px;
+  font-size: var(--t-text-sm);
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* Agent-written text: dashed border, sunken, labelled, plain text only. */
+.agent-text {
+  border: 1px dashed var(--t-border-strong);
+  border-radius: var(--t-radius);
+  background: var(--t-bg-sunken);
+  padding: var(--t-space-3);
+}
+.agent-text-label {
+  margin: 0 0 var(--t-space-2);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--t-text-faint);
+}
+.agent-text-title,
+.agent-text-body {
+  font-family: var(--t-font-mono);
+  font-size: var(--t-text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agent-text-title {
+  margin: 0;
+  font-weight: 600;
+}
+.agent-text-body {
+  margin-top: var(--t-space-2);
+  max-height: 320px;
+  overflow-y: auto;
+  color: var(--t-text-muted);
+}
+
+.approval-warning {
+  margin: 0;
+  padding: var(--t-space-2) var(--t-space-3);
+  border-radius: var(--t-radius);
+  background: var(--t-danger-soft);
+  font-size: var(--t-text-sm);
+}
+.approval-decide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+.approval-note-label {
+  font-size: var(--t-text-sm);
+}
+.approval-actions {
+  display: flex;
+  gap: var(--t-space-2);
+}
+.approval-outcome p {
+  margin: 0;
+  font-size: var(--t-text-sm);
+}
+.approval-outcome-note {
+  margin-top: 4px !important;
+  white-space: pre-wrap;
+}
+
+/* Diff */
+.banner.banner-danger {
+  background: var(--t-danger-soft);
+  border: 1px solid var(--t-danger);
+  color: var(--t-text);
+}
+.diff {
+  margin-top: var(--t-space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+.diff-summary {
+  margin: 0;
+  font-size: var(--t-text-sm);
+}
+.diff-files {
+  border-collapse: collapse;
+  font-size: var(--t-text-sm);
+  width: 100%;
+}
+.diff-files th,
+.diff-files td {
+  text-align: left;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--t-border);
+}
+.diff-files .num {
+  text-align: right;
+  white-space: nowrap;
+}
+.diff-add-n {
+  color: var(--t-ok);
+}
+.diff-del-n {
+  color: var(--t-danger);
+}
+.diff-patch {
+  margin: 0;
+  max-height: 420px;
+  overflow: auto;
+  padding: var(--t-space-2);
+  background: var(--t-bg-sunken);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  font-family: var(--t-font-mono);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+.diff-patch > span {
+  display: block;
+  white-space: pre;
+}
+.diff-add {
+  background: rgba(95, 191, 127, 0.12);
+}
+.diff-del {
+  background: var(--t-danger-soft);
+}
+.diff-hunk {
+  color: var(--t-iris);
+}
+.diff-meta {
+  color: var(--t-text-faint);
+}
+.diff-cut {
+  color: var(--t-danger);
+  font-weight: 600;
+}
+.banner.diff-truncated {
+  display: block;
+  font-size: var(--t-text-base);
+}
+.approval-focused {
+  outline: 2px solid var(--t-focus);
+  outline-offset: 2px;
+}
+
+/* Where an approved push goes, beside the buttons: the hub's push.remote and branch in full, wrapped, never cut. */
+.approval-destination {
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius);
+  padding: var(--t-space-2) var(--t-space-3);
+  font-size: var(--t-text-sm);
+}
+.approval-destination-label {
+  margin: 0 0 var(--t-space-1, 4px);
+  font-weight: 600;
+}
+.approval-destination dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px var(--t-space-3);
+  margin: 0;
+}
+.approval-destination dl > div {
+  display: contents;
+}
+.approval-destination dt {
+  color: var(--t-text-muted);
+}
+.approval-destination dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

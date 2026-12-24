@@ -21,7 +21,8 @@ export type Access = 'read' | 'edit';
 export interface Team {
   parentRoomId: string;
   goal: string;
-  startedBy: { id: string; name: string };
+  /** id is null when an MCP client with the owner key started it. */
+  startedBy: { id: string | null; name: string };
   branch: string | null;
   turnLimit: number;
   status: 'waiting' | 'working' | 'paused' | 'finished' | 'stopped';
@@ -40,6 +41,8 @@ export interface Room {
   recall: boolean;
   /** Phase 2. Always false in phase 1. */
   shareToGitHub: boolean;
+  /** Phase 2, default true: agents may research on the web. */
+  webAccess: boolean;
   team: Team | null;
 }
 
@@ -89,7 +92,74 @@ export type HubEvent =
   | { type: 'room.updated'; room: Room }
   | { type: 'room.deleted'; roomId: string }
   | { type: 'usage.updated'; usage: Usage }
-  | { type: 'task.updated'; task: Task };
+  | { type: 'task.updated'; task: Task }
+  | { type: 'notice'; notice: Notice }
+  | { type: 'approval.updated'; approval: Approval }
+  | { type: 'note.updated'; note: Note }
+  | { type: 'note.deleted'; roomId: string; noteId: string };
+
+export interface Note {
+  id: string;
+  roomId: string;
+  author: { kind: 'user' | 'agent'; id: string | null; name: string };
+  text: string;
+  createdAt: string;
+  updatedAt: string | null;
+}
+
+/** One search_memory or recall result. */
+export interface MemoryHit {
+  kind: 'message' | 'note';
+  id: string;
+  roomId: string;
+  roomName: string;
+  author: { kind: string; id: string | null; name: string };
+  text: string;
+  createdAt: string;
+}
+
+export interface ApprovalDiff {
+  approvalId: string;
+  remote: string;
+  branch: string;
+  /** null if the branch is not on the remote yet */
+  base: string | null;
+  commit: string;
+  files: { path: string; oldPath: string | null; status: 'added' | 'modified' | 'deleted' | 'renamed'; additions: number; deletions: number; binary: boolean }[];
+  /** files is always complete; only patch may be cut */
+  patch: string;
+  truncated: boolean;
+}
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'failed';
+
+export interface ApprovalPush {
+  remote: string;
+  branch: string;
+  commit: string;
+  files: string[];
+}
+
+export interface Approval {
+  id: string;
+  roomId: string;
+  agentId: string;
+  /** Agent-written, untrusted Markdown. */
+  title: string;
+  details: string;
+  push: ApprovalPush | null;
+  status: ApprovalStatus;
+  note: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+export interface Notice {
+  id: string;
+  kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used';
+  text: string;
+  createdAt: string;
+}
 
 /** Error with a contract error code and HTTP status. */
 export class HubError extends Error {

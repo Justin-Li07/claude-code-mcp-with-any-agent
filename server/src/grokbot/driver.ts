@@ -57,6 +57,7 @@ function replySteps(agentId: string): string {
     'To hand work to another agent, mention it with @ and its id (see roomAgents). Only mention an agent when you want it to take a turn now.',
     'You cannot see the owner\'s local folder. Code is shared through the GitHub repository in `repo` (null means there is none).',
     `If you change code, work on your own branch named grokbot/${agentId}/<topic>. Pushing is publishing: ask the owner before pushing it, and once it is pushed, name the branch and the full commit hash in your reply.`,
+    'To ask the owner to approve publishing, add approvalRequest { title, details } to submit_reply, saying exactly what you will publish. The owner decides in the app, and you get a turn with the decision. Publish only after it is approved.',
   ].join(' ');
 }
 
@@ -110,7 +111,7 @@ export class GrokBotDriver implements Driver {
     if (input.signal.aborted) throw abortError();
     const { token, reply } = this.opts.tokens.issue({ roomId: input.roomId, agentId: input.agentId, messageId: input.messageId });
     try {
-      const found = await inspectRepo(input.projectPath).catch(() => null);
+      const found = await inspectRepo(input.projectPath, input.teamGit).catch(() => null);
       if (input.signal.aborted) throw abortError();
       const repo: RepoInfo | null = found && { remoteUrl: found.remoteUrl, branch: found.branch, commit: found.commit, upToDate: found.upToDate };
       if (found && !found.upToDate) input.postSystem(staleRepoNotice(found, found.dirty, found.onRemote));

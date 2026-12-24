@@ -12,6 +12,9 @@ export interface TestApp {
   port: number;
   dataDir: string;
   secrets: MemorySecretStore;
+  /** The owner's session token (sent as a bearer token) and owner key, for raw requests. */
+  session: string;
+  ownerKey: string;
   api<T = unknown>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: T }>;
   close(): Promise<void>;
 }
@@ -34,16 +37,24 @@ export async function startTestApp(opts: Partial<AppOptions> = {}): Promise<Test
     secrets,
   });
   const base = `http://127.0.0.1:${app.port}`;
+  // Sign in as the owner's browser would.
+  const code = app.auth.newSignInCode();
+  const signIn = await fetch(base + '/api/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
+  if (signIn.status !== 200) throw new Error(`sign-in failed: ${signIn.status}`);
+  const { sessionToken: session } = (await signIn.json()) as { sessionToken: string };
+  const ownerKey = (await secrets.get('__owner_key__'))!;
   return {
     app,
     base,
     port: app.port,
     dataDir,
     secrets,
+    session,
+    ownerKey,
     async api(method, p, body, headers) {
       const res = await fetch(base + p, {
         method,
-        headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers },
+        headers: { authorization: `Bearer ${session}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
       const text = await res.text();
@@ -67,7 +78,7 @@ export interface EventSocket {
 
 /** Opens /ws (or /ws?roomId=) and records every event. */
 export async function openSocket(t: TestApp, roomId?: string): Promise<EventSocket> {
-  const ws = new WebSocket(`ws://127.0.0.1:${t.port}/ws${roomId ? `?roomId=${encodeURIComponent(roomId)}` : ''}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${t.port}/ws${roomId ? `?roomId=${encodeURIComponent(roomId)}` : ''}`, ['hub.v1', `hub-session.${t.session}`]);
   const events: HubEvent[] = [];
   const listeners = new Set<() => void>();
   ws.on('message', (d) => {

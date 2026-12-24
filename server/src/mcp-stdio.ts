@@ -7,6 +7,8 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { OWNER_KEY_ACCOUNT } from './auth.js';
+import { KeyringStore } from './secrets.js';
 import {
   ASK_MAX_SECONDS,
   errorResult,
@@ -51,6 +53,23 @@ function isSessionGone(err: unknown): boolean {
   return code === 404 || /session not found/i.test((err as Error)?.message ?? '');
 }
 
+/**
+ * The owner key, read from the credential store like the hub does. AGENT_HUB_OWNER_KEY overrides
+ * it for tests; avoid putting the key in configuration files.
+ */
+async function ownerKey(): Promise<string> {
+  if (process.env.AGENT_HUB_OWNER_KEY) return process.env.AGENT_HUB_OWNER_KEY;
+  const key = await new KeyringStore().get(OWNER_KEY_ACCOUNT);
+  if (!key) throw new NoOwnerKey();
+  return key;
+}
+
+class NoOwnerKey extends Error {
+  constructor() {
+    super('The owner key is not in the credential store yet. Start the hub once with `npm start` in the server/ folder, then try again.');
+  }
+}
+
 let client: Client | null = null;
 let connecting: Promise<Client> | null = null;
 
@@ -64,7 +83,8 @@ function connect(clientName: string): Promise<Client> {
         if (client === c) client = null;
       };
       try {
-        await c.connect(new StreamableHTTPClientTransport(new URL(hubUrl)));
+        const key = await ownerKey();
+        await c.connect(new StreamableHTTPClientTransport(new URL(hubUrl), { requestInit: { headers: { Authorization: `Bearer ${key}` } } }));
       } catch (err) {
         await c.close().catch(() => {});
         throw err;
@@ -91,6 +111,9 @@ const backend: McpBackend = {
       try {
         c = await connect(ctx.clientName);
       } catch (err) {
+        if (err instanceof NoOwnerKey) return errorResult(`not_signed_in: ${err.message}`);
+        if (!isConnectionError(err) && /\b401\b|not_signed_in/.test((err as Error).message ?? ''))
+          return errorResult('not_signed_in: The hub refused the owner key. Run `npm run owner-key` in server/ to check it');
         log('Could not reach the hub:', (err as Error).message);
         return notRunning();
       }

@@ -1,3 +1,4 @@
+import { memorySession, type SessionStore } from '../api/session';
 import type { Api } from '../api/client';
 import type { Agent, HubEvent, Message, Room, Task, Usage } from '../api/types';
 
@@ -16,7 +17,10 @@ export class FakeWebSocket {
   onclose: ((ev: CloseEvent) => void) | null = null;
   onerror: ((ev: Event) => void) | null = null;
   closedWith: number | null = null;
-  constructor(readonly url: string) {
+  constructor(
+    readonly url: string,
+    readonly protocols?: string | string[],
+  ) {
     FakeWebSocket.instances.push(this);
   }
   open() {
@@ -63,6 +67,7 @@ export function room(p: Partial<Room> & { id: string }): Room {
     access: 'read',
     recall: true,
     shareToGitHub: false,
+    webAccess: true,
     team: null,
     ...p,
   };
@@ -94,7 +99,11 @@ export interface FakeHub {
 }
 
 /** An in-memory Api whose responses tests can change between calls. */
-export function fakeApi(hub: FakeHub): Api {
+/** A token in the hub's format, for tests. */
+export const TEST_TOKEN = 'test-session-token-0123456789abcdef';
+
+/** An in-memory Api whose responses tests can change between calls. Signed in unless `session` says otherwise. */
+export function fakeApi(hub: FakeHub, session: SessionStore = memorySession(TEST_TOKEN)): Api {
   const call = async <T,>(name: string, value: () => T): Promise<T> => {
     hub.calls.push(name);
     await Promise.resolve();
@@ -103,6 +112,7 @@ export function fakeApi(hub: FakeHub): Api {
   };
   const notImpl = () => Promise.reject(new Error('not used in this test'));
   return {
+    session,
     health: () => call('health', () => ({ ok: true as const, version: 'test' })),
     agents: () => call('agents', () => hub.agents),
     createAgent: notImpl,
@@ -125,6 +135,15 @@ export function fakeApi(hub: FakeHub): Api {
     createTask: notImpl,
     updateTask: notImpl,
     usage: () => call('usage', () => hub.usage),
+    signIn: notImpl,
+    signOut: async () => undefined,
+    approvals: () => Promise.resolve([]),
+    decideApproval: notImpl,
+    approvalDiff: notImpl,
+    notes: () => Promise.resolve([]),
+    updateNote: notImpl,
+    deleteNote: notImpl,
+    notices: () => Promise.resolve([]),
   } as Api;
 }
 

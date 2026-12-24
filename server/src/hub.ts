@@ -1,20 +1,35 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { Detection, Driver, TurnResult } from './adapters/types.js';
 import { AdapterError, isAbort } from './adapters/types.js';
-import type { AgentRecord, Store } from './db.js';
+import type { AgentRecord, Store, TeamInternal } from './db.js';
 import { newId, nowIso } from './db.js';
 import { folderKey, TurnLocks } from './locks.js';
 import { resolveMentions } from './mentions.js';
 import { buildPrompt } from './prompt.js';
 import type { SecretStore } from './secrets.js';
-import type { Access, Agent, Author, HubEvent, Message, Provider, Room, Task, TaskStatus, Usage } from './types.js';
+import type { Access, Agent, Approval, ApprovalDiff, ApprovalStatus, Author, HubEvent, MemoryHit, Message, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
 import { HubError } from './types.js';
 import { checkWebhookUrl } from './webhook-url.js';
+import type { TeamPromptInfo } from './prompt.js';
+import { teamRemote } from './teams/remote.js';
+import { commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, pushTeamCommit, redactCredentials, TeamSharingError } from './teams/sharing.js';
+import { createTeamWorktree, findTeamGitDirs, getTeamWorktreeStatus, inspectProject, isTeamWorktreeError, removeTeamWorktree, type TeamGitDirs } from './teams/worktrees.js';
 
 export const DEFAULT_TURN_LIMIT = 8;
 const AUTH_FAILURE_MS = 2 * 60_000;
+export const APPROVAL_TTL_MS = 7 * 24 * 60 * 60_000;
+/** Providers whose CLI gets the hub's MCP tools for each turn. */
+const MCP_PROVIDERS: ReadonlySet<Provider> = new Set(['claude', 'gpt']);
+/** recall notices: at most one per room in this time. */
+const RECALL_NOTICE_MS = 10 * 60_000;
+/** Providers whose web tools the hub can switch off for a room with webAccess false. */
+const WEB_SWITCH_PROVIDERS = new Set<string>(['claude', 'gpt', 'mock']);
+
+/** Who is calling the MCP tools: the owner (owner key) or an agent during its turn. */
+export type Caller = { kind: 'owner' } | { kind: 'agent'; agentId: string; roomId: string };
 const SEEDED = [
   { id: 'claude', name: 'Claude', provider: 'claude' },
   { id: 'gemini', name: 'Gemini', provider: 'gemini' },
@@ -41,7 +56,15 @@ export interface HubOptions {
   /** Tests only: accept http:// and local webhook addresses. */
   allowUnsafeWebhooks?: boolean;
   turnLimit?: number;
+  /** Teams that may run at once (MAX_ACTIVE_TEAMS); default 4. */
+  maxActiveTeams?: number;
+  /** Tests only: allow team remotes that are not on GitHub. */
+  allowNonGitHubRemotes?: boolean;
 }
+
+export const DEFAULT_MAX_ACTIVE_TEAMS = 4;
+/** Teams a room may start between messages from the owner. */
+export const MAX_TEAMS_BETWEEN_OWNER = 8;
 
 interface Waiter {
   onStart(message: Message): void;
@@ -115,6 +138,30 @@ function str(v: unknown, field: string, { max = 100_000, allowEmpty = false } = 
   return v;
 }
 
+export const MAX_NOTE_CHARS = 500;
+export const MAX_NOTES = 100;
+/** Newest notes put in each turn's prompt. */
+const PROMPT_NOTES = 30;
+
+function clip(s: string, n: number): string {
+  return s.length > n ? s.slice(0, n) + '…' : s;
+}
+
+function teamEnded(r: Room): boolean {
+  return r.team?.status === 'finished' || r.team?.status === 'stopped';
+}
+
+function boolField(v: unknown, field: string): boolean {
+  if (typeof v !== 'boolean') throw new HubError(400, 'invalid_request', `${field} must be true or false`);
+  return v;
+}
+
+/** Agents never take API keys; free keys are later work (PROTOCOL: No paid usage). */
+function refuseApiKey(body: Record<string, unknown>): void {
+  if ('apiKey' in body || 'apiKeyIsFree' in body)
+    throw new HubError(400, 'api_key_not_supported', 'Agents cannot use API keys. Every agent uses its own CLI sign-in with your plan');
+}
+
 function nameField(v: unknown): string {
   if (typeof v !== 'string' || !v.trim() || v.trim().length > 80)
     throw new HubError(400, 'invalid_name', 'name must be 1 to 80 characters');
@@ -136,6 +183,9 @@ export class Hub extends EventEmitter {
   private readonly allowUnsafeWebhooks: boolean;
   private readonly turnLimit: number;
   private readonly locks = new TurnLocks();
+  /** Turn tokens for /mcp, by token. Each lasts for one turn. */
+  private readonly turnCallers = new Map<string, { agentId: string; roomId: string }>();
+  private mcpUrl: string | null = null;
   private readonly runtimes = new Map<string, RoomRuntime>();
   private readonly detections = new Map<Provider, Detection>();
   private readonly authFailures = new Map<Provider, { reason: string; until: number }>();
@@ -159,7 +209,14 @@ export class Hub extends EventEmitter {
       opts.gatewayOffReason ?? 'The Grok Bot gateway is off. Set GATEWAY_TOKEN (at least 32 characters) and GATEWAY_PUBLIC_HOST';
     this.allowUnsafeWebhooks = opts.allowUnsafeWebhooks ?? false;
     this.turnLimit = opts.turnLimit ?? DEFAULT_TURN_LIMIT;
+    this.maxActiveTeams = opts.maxActiveTeams ?? DEFAULT_MAX_ACTIVE_TEAMS;
+    this.allowNonGitHubRemotes = opts.allowNonGitHubRemotes ?? false;
+    this.pushApproved = (a) => this.pushTeamApproval(a);
+    this.pushDiff = (a) => this.teamPushDiff(a);
   }
+
+  private readonly maxActiveTeams: number;
+  private readonly allowNonGitHubRemotes: boolean;
 
   /** Seeds agents, recovers from a previous run and checks which providers are available. */
   async init(): Promise<void> {
@@ -211,6 +268,664 @@ export class Hub extends EventEmitter {
 
   private emitEvent(ev: HubEvent, roomId: string | null): void {
     this.emit('event', ev, { roomId } satisfies EventScope);
+  }
+
+
+  // Notes and memory ---------------------------------------------------------------------------
+
+  private noteText(v: unknown): string {
+    if (typeof v !== 'string' || !v.trim() || v.trim().length > MAX_NOTE_CHARS)
+      throw new HubError(400, 'invalid_text', `text must be 1 to ${MAX_NOTE_CHARS} characters`);
+    return v.trim();
+  }
+
+  listNotes(roomId: string): Note[] {
+    this.mustRoom(roomId);
+    return this.store.listNotes(roomId);
+  }
+
+  /** remember: saves a short note for everyone in the room. Never removes old notes by itself. */
+  remember(caller: Caller, body: Record<string, unknown>, clientName = ''): Note {
+    const roomId = caller.kind === 'agent' ? this.agentRoom(caller, body.roomId) : str(body.roomId, 'roomId');
+    this.mustRoom(roomId);
+    const text = this.noteText(body.text);
+    if (this.store.countNotes(roomId) >= MAX_NOTES)
+      throw new HubError(409, 'notes_full', `This room already has ${MAX_NOTES} notes. The owner can delete some in the app`);
+    let author: Note['author'];
+    if (caller.kind === 'agent') {
+      const a = this.record(caller.agentId);
+      author = { kind: 'agent', id: caller.agentId, name: a?.name ?? caller.agentId };
+    } else author = { kind: 'agent', id: null, name: this.mcpAuthor(clientName).name };
+    const note: Note = { id: newId('note'), roomId, author, text, createdAt: nowIso(), updatedAt: null };
+    this.store.insertNote(note);
+    this.emitEvent({ type: 'note.updated', note }, roomId);
+    return note;
+  }
+
+  updateNote(id: string, body: Record<string, unknown>): Note {
+    const n = this.store.getNote(id);
+    if (!n) throw new HubError(404, 'not_found', 'No such note');
+    this.store.updateNoteText(id, this.noteText(body.text), nowIso());
+    const note = this.store.getNote(id)!;
+    this.emitEvent({ type: 'note.updated', note }, note.roomId);
+    return note;
+  }
+
+  deleteNote(id: string): void {
+    const n = this.store.getNote(id);
+    if (!n) throw new HubError(404, 'not_found', 'No such note');
+    this.store.deleteNote(id);
+    this.emitEvent({ type: 'note.deleted', roomId: n.roomId, noteId: id }, n.roomId);
+  }
+
+  private searchArgs(body: Record<string, unknown>): { words: string[]; limit: number } {
+    const query = str(body.query, 'query', { max: 500 });
+    const words = [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))].slice(0, 10);
+    const limit = body.limit === undefined || body.limit === null ? 20 : body.limit;
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50) throw new HubError(400, 'invalid_request', 'limit must be a whole number from 1 to 50');
+    return { words, limit };
+  }
+
+  /**
+   * search_memory: past messages and notes containing every word of the query. An agent in a
+   * turn searches the rooms it belongs to; the owner's MCP clients search every room.
+   */
+  searchMemory(caller: Caller, body: Record<string, unknown>): MemoryHit[] {
+    const { words, limit } = this.searchArgs(body);
+    let rooms = this.store.listRooms();
+    // An agent searches the rooms it belongs to (PROTOCOL: search_memory).
+    if (caller.kind === 'agent') rooms = rooms.filter((r) => r.agentIds.includes(caller.agentId));
+    if (body.roomId !== undefined && body.roomId !== null) {
+      const id = String(body.roomId);
+      if (!rooms.some((r) => r.id === id)) throw new HubError(404, 'unknown_room', 'No room with that id that you can search');
+      rooms = rooms.filter((r) => r.id === id);
+    }
+    return this.store.searchMemory(rooms.map((r) => r.id), words, limit).map((h) => ({ ...h, text: clip(h.text, 2000) }));
+  }
+
+  /** recall with a query: the same search, only in rooms recall can reach. */
+  recallSearch(query: unknown, room: string | undefined, limit: number): MemoryHit[] {
+    const { words } = this.searchArgs({ query });
+    let rooms = this.recallable();
+    if (room !== undefined) {
+      const byId = rooms.filter((r) => r.id === room);
+      const matches = byId.length ? byId : rooms.filter((r) => r.name.trim().toLowerCase() === room.trim().toLowerCase());
+      if (!matches.length) throw new HubError(404, 'unknown_room', 'No room with that name or id can be recalled');
+      if (matches.length > 1) throw new HubError(409, 'ambiguous_room', 'Several rooms have that name. Call recall without room to list them, then use the id');
+      rooms = matches;
+    }
+    const hits = this.store.searchMemory(rooms.map((r) => r.id), words, limit);
+    this.noteRecall(rooms.filter((r) => hits.some((h) => h.roomId === r.id)));
+    return hits.map((h) => ({ ...h, text: clip(h.text, 2000) }));
+  }
+
+  private lastRecallNotice = new Map<string, number>();
+
+  /**
+   * recall runs outside any turn, so its reads are shown as notices: at most one per room every
+   * 10 minutes. Team names are written by agents, so a team room is named by its id.
+   */
+  private noteRecall(rooms: Room[]): void {
+    const now = Date.now();
+    for (const r of rooms) {
+      const last = this.lastRecallNotice.get(r.id);
+      if (last !== undefined && now - last < RECALL_NOTICE_MS) continue;
+      this.lastRecallNotice.set(r.id, now);
+      this.addNotice('recall_used', `A Grok Bot used recall to read ${r.team ? `team ${r.id}` : `the room "${r.name}"`}.`);
+    }
+  }
+
+  // Teams --------------------------------------------------------------------------------------
+
+  private setTeam(roomId: string, patch: Partial<Team>): void {
+    const room = this.store.getRoom(roomId);
+    if (!room?.team) return;
+    this.store.updateRoom(roomId, { team: { ...room.team, ...patch } });
+    this.emitRoom(roomId);
+  }
+
+  /** The teams a room started, oldest first. */
+  listTeams(roomId: string): Room[] {
+    this.mustRoom(roomId);
+    return this.store.listRooms().filter((r) => r.team?.parentRoomId === roomId);
+  }
+
+  /** What a turn's prompt says about the team it runs in. */
+  private teamPromptInfo(room: Room, agentId: string): TeamPromptInfo | undefined {
+    if (!room.team) return undefined;
+    const internal = this.store.getTeamInternal(room.id);
+    const parent = this.store.getRoom(room.team.parentRoomId);
+    return {
+      name: room.name,
+      goal: room.team.goal,
+      parentName: parent?.name ?? 'its parent room',
+      isLead: internal?.leadId === agentId,
+      branch: room.team.branch,
+      canShare: room.shareToGitHub && !!internal?.worktreePath,
+    };
+  }
+
+  /**
+   * Starts a team (MCP start_team). An agent may start one only from its own room, and a team
+   * cannot start teams. Returns the team's room, and a finishKey for an owner-key client.
+   */
+  async startTeam(caller: Caller, body: Record<string, unknown>, clientName = ''): Promise<{ room: Room; finishKey?: string }> {
+    const parentId = caller.kind === 'agent' ? this.agentRoom(caller, body.roomId) : str(body.roomId, 'roomId');
+    const parent = this.mustRoom(parentId);
+    if (parent.team) throw new HubError(403, 'teams_cannot_start_teams', 'A team cannot start teams');
+    if (caller.kind === 'agent' && caller.roomId !== parentId) throw new HubError(403, 'teams_cannot_start_teams', 'Start teams only from your own room');
+    if (this.store.getTeamsSinceOwner(parentId) >= MAX_TEAMS_BETWEEN_OWNER)
+      throw new HubError(409, 'too_many_teams', `This room has started ${MAX_TEAMS_BETWEEN_OWNER} teams since the owner last posted. The owner must post before another can start`);
+    const name = nameField(body.name);
+    const goal = str(body.goal, 'goal', { max: 20_000 }).trim();
+    const turnLimit = body.turnLimit === undefined || body.turnLimit === null ? DEFAULT_TURN_LIMIT : body.turnLimit;
+    if (typeof turnLimit !== 'number' || !Number.isInteger(turnLimit) || turnLimit < 1 || turnLimit > 50)
+      throw new HubError(400, 'invalid_request', 'turnLimit must be a whole number from 1 to 50');
+    if (!Array.isArray(body.members) || body.members.length < 1 || body.members.length > 10)
+      throw new HubError(400, 'invalid_request', 'members must list 1 to 10 members');
+
+    // Check every member before creating anything.
+    type Planned = { agentId: string } | { helper: { name: string; provider: Provider; model: string | null; instructions: string } };
+    const planned: Planned[] = [];
+    for (const m of body.members as unknown[]) {
+      if (!m || typeof m !== 'object') throw new HubError(400, 'invalid_request', 'Each member is { agentId } or { name, provider, model?, instructions }');
+      const o = m as Record<string, unknown>;
+      if (o.agentId !== undefined) {
+        const rec = typeof o.agentId === 'string' ? this.record(o.agentId) : null;
+        if (!rec) throw new HubError(400, 'invalid_agent', `Unknown agent: ${String(o.agentId)}`);
+        if (rec.teamRoomId) throw new HubError(400, 'invalid_agent', `${rec.id} is a helper in another team`);
+        planned.push({ agentId: rec.id });
+      } else {
+        const provider = o.provider as Provider;
+        if (!PROVIDERS.includes(provider) || provider === 'grokbot' || (provider === 'mock' && !this.mockAgents))
+          throw new HubError(400, 'invalid_provider', 'A helper provider must be claude, gemini, grok or gpt; a helper cannot be a Grok Bot');
+        planned.push({
+          helper: {
+            name: nameField(o.name),
+            provider,
+            model: this.modelField(o.model),
+            instructions: o.instructions == null ? '' : str(o.instructions, 'instructions', { allowEmpty: true, max: 20_000 }),
+          },
+        });
+      }
+    }
+    const first = planned[0]!;
+    const leadProvider = 'agentId' in first ? this.record(first.agentId)!.provider : first.helper.provider;
+    if (leadProvider === 'grokbot') throw new HubError(400, 'invalid_lead', 'The first member is the lead and must be a local agent, not a Grok Bot');
+    if (!MCP_PROVIDERS.has(leadProvider) && leadProvider !== 'mock')
+      throw new HubError(400, 'invalid_lead', 'The lead needs the hub tools to finish the team, so it must be a Claude or GPT agent');
+
+    const id = newId('room');
+    const shortId = id.slice(-6).toLowerCase();
+    let worktree: { path: string; root: string; branch: string; baseCommit: string; uncommittedInParent: boolean; git: TeamGitDirs } | null = null;
+    if (parent.projectPath && parent.access === 'edit') {
+      const info = await inspectProject(parent.projectPath).catch(() => null);
+      if (info?.isRepo && info.hasCommits) {
+        try {
+          worktree = await createTeamWorktree({ projectPath: parent.projectPath, teamName: name, shortId, worktreesDir: path.join(this.dataDir, 'worktrees') });
+        } catch (err) {
+          if (isTeamWorktreeError(err)) throw new HubError(409, err.code, err.message);
+          throw err;
+        }
+      }
+    }
+    const agentIds: string[] = [];
+    for (const p of planned) {
+      if ('agentId' in p) {
+        if (!agentIds.includes(p.agentId)) agentIds.push(p.agentId);
+        continue;
+      }
+      const hid = this.makeAgentId(p.helper.name, p.helper.provider);
+      this.store.insertAgent({ id: hid, ...p.helper, webhookUrl: null, teamRoomId: id, createdAt: nowIso() });
+      agentIds.push(hid);
+    }
+    const starter = caller.kind === 'agent' ? this.record(caller.agentId) : null;
+    const startedBy = starter ? { id: starter.id, name: starter.name } : { id: null, name: this.mcpAuthor(clientName).name };
+    let remoteName: string | null = null;
+    if (worktree) remoteName = (await teamRemote(worktree.git.commonDir, this.allowNonGitHubRemotes))?.name ?? null;
+    const room: Room = {
+      id,
+      name,
+      projectPath: parent.projectPath,
+      agentIds,
+      paused: false,
+      createdAt: nowIso(),
+      access: parent.access,
+      recall: parent.recall,
+      shareToGitHub: parent.shareToGitHub,
+      webAccess: parent.webAccess,
+      team: { parentRoomId: parentId, goal, startedBy, branch: worktree?.branch ?? null, turnLimit, status: 'waiting', summary: null },
+    };
+    let finishKey: string | undefined;
+    if (caller.kind === 'owner') finishKey = randomBytes(32).toString('base64url');
+    this.store.insertRoom(room);
+    this.store.setTeamInternal({
+      roomId: id,
+      leadId: agentIds[0]!,
+      starterAgentId: starter?.id ?? null,
+      finishKeyHash: finishKey ? createHash('sha256').update(finishKey).digest('hex') : null,
+      worktreePath: worktree?.path ?? null,
+      worktreeRoot: worktree?.root ?? null,
+      baseCommit: worktree?.baseCommit ?? null,
+      remoteName,
+      gitDir: worktree?.git.gitDir ?? null,
+      commonDir: worktree?.git.commonDir ?? null,
+    });
+    if (!room.projectPath) mkdirSync(this.roomFolder(room), { recursive: true });
+    this.store.setTeamsSinceOwner(parentId, this.store.getTeamsSinceOwner(parentId) + 1);
+    for (const a of agentIds) if (this.record(a)?.teamRoomId === id) this.emitAgent(a);
+    this.noteGrokBots(id, agentIds);
+    this.emitEvent({ type: 'room.updated', room }, id);
+    // Team names and goals are written by agents, so system messages leave them out.
+    this.postSystem(parentId, `${startedBy.name} started a team (${id}) with ${agentIds.map((a) => this.record(a)?.name ?? a).join(', ')}. It is in this room's teams list.`);
+    if (worktree) {
+      // Branch names come from the team name an agent chose, so system messages name the team room id.
+      this.postSystem(id, `Team ${id} works in its own worktree and branch, in the hub's data folder.`);
+      if (worktree.uncommittedInParent)
+        this.postSystem(id, 'The project has uncommitted changes. They are not in this team\'s worktree, which starts from the last commit.');
+    }
+    this.activateTeams();
+    return { room: this.mustRoom(id), finishKey };
+  }
+
+  /** Starts waiting teams, oldest first, while fewer than MAX_ACTIVE_TEAMS are working or paused. */
+  private activateTeams(): void {
+    const teams = this.store.listRooms().filter((r) => r.team);
+    // Paused teams do not count: they run nothing until the owner continues them.
+    let active = teams.filter((r) => r.team!.status === 'working').length;
+    for (const r of teams) {
+      if (active >= this.maxActiveTeams) break;
+      if (r.team!.status !== 'waiting') continue;
+      const internal = this.store.getTeamInternal(r.id);
+      const lead = internal?.leadId;
+      this.setTeam(r.id, { status: 'working' });
+      active++;
+      // A paused team the owner continued while the running teams were full: answer that message.
+      const resume = internal?.resumeMessageId ? this.store.getMessage(internal.resumeMessageId) : null;
+      if (internal?.resumeMessageId) this.store.setTeamInternal({ ...internal, resumeMessageId: null });
+      if (resume) {
+        const { targets } = resolveMentions(resume.text, r.agentIds, null);
+        const queue = targets.length ? targets : r.agentIds.slice(0, 1);
+        this.enqueue(r.id, queue.map((agentId) => ({ agentId, triggerId: resume.id })));
+        continue;
+      }
+      // The hub starts the team by giving the lead the goal.
+      // The goal is the starter's words, so it is posted as theirs and not as a system message.
+      const goal = this.insert(r.id, { kind: 'agent', id: r.team!.startedBy.id, name: r.team!.startedBy.name }, r.team!.goal, null);
+      if (lead) this.enqueue(r.id, [{ agentId: lead, triggerId: goal.id }]);
+    }
+  }
+
+  /**
+   * Ends a team (MCP finish_team). Only its lead, during a turn in the team room, or the owner-key
+   * client that started it with its finishKey. The summary goes to the parent room with the lead
+   * as author, and the agent that started the team gets a turn there.
+   */
+  finishTeam(caller: Caller, body: Record<string, unknown>): Room {
+    const roomId = caller.kind === 'agent' ? this.agentRoom(caller, body.roomId) : str(body.roomId, 'roomId');
+    const room = this.mustRoom(roomId);
+    if (!room.team) throw new HubError(400, 'not_a_team', 'This room is not a team');
+    const internal = this.store.getTeamInternal(roomId);
+    if (caller.kind === 'agent') {
+      if (caller.roomId !== roomId || internal?.leadId !== caller.agentId) throw new HubError(403, 'not_the_lead', "Only the team's lead can finish it");
+    } else {
+      const key = typeof body.finishKey === 'string' ? body.finishKey : '';
+      const hash = createHash('sha256').update(key).digest('hex');
+      if (!internal?.finishKeyHash || !key || hash !== internal.finishKeyHash)
+        throw new HubError(403, 'invalid_finish_key', 'finish_team needs the finishKey that start_team returned');
+    }
+    if (teamEnded(room)) throw new HubError(409, 'team_ended', `This team has already ${room.team.status}`);
+    const summary = str(body.summary, 'summary', { max: 20_000 }).trim();
+    const rt = this.runtimes.get(roomId);
+    if (rt) this.dropQueued(rt, () => true, 'The team finished');
+    this.store.updateRoom(roomId, { paused: false });
+    this.setTeam(roomId, { status: 'finished', summary });
+    const parent = this.store.getRoom(room.team.parentRoomId);
+    if (parent) {
+      const lead = internal ? this.record(internal.leadId) : null;
+      // The summary is the lead's text, so it is never posted as a system message.
+      const author: Author = lead ? { kind: 'agent', id: lead.id, name: lead.name } : { kind: 'agent', id: internal?.leadId ?? null, name: 'Team lead' };
+      // Mentions in a summary never start turns.
+      const msg = this.insert(parent.id, author, `Team "${room.name}" finished.\n\n${summary}`, null);
+      const starter = internal?.starterAgentId;
+      if (starter && parent.agentIds.includes(starter) && !parent.paused) this.enqueue(parent.id, [{ agentId: starter, triggerId: msg.id }]);
+    }
+    this.activateTeams();
+    return this.mustRoom(roomId);
+  }
+
+  /**
+   * The Git folders every hub Git command for this team runs against. Recorded when the team was
+   * made; for a team made before that, found once from the project's repository (never from files
+   * in the worktree) and stored.
+   */
+  private async teamGit(room: Room, internal: TeamInternal): Promise<TeamGitDirs> {
+    const worktreesDir = path.join(this.dataDir, 'worktrees');
+    const root =
+      internal.worktreeRoot ??
+      (internal.worktreePath ? path.join(worktreesDir, path.relative(worktreesDir, internal.worktreePath).split(/[\\/]/)[0] ?? '') : null);
+    if (!root) throw new HubError(409, 'no_worktree', 'This team has no worktree');
+    if (internal.gitDir && internal.commonDir) return { root, gitDir: internal.gitDir, commonDir: internal.commonDir };
+    const found = room.projectPath ? await findTeamGitDirs(room.projectPath, root).catch(() => null) : null;
+    if (!found)
+      throw new HubError(
+        409,
+        'not_a_team_worktree',
+        `This team was made before the hub recorded its Git folders, and its worktree ${root} is no longer registered in the project's repository, so the hub will not run Git for it. Delete the team; its branch is kept.`,
+      );
+    this.store.setTeamInternal({ ...internal, worktreeRoot: internal.worktreeRoot ?? root, gitDir: found.gitDir, commonDir: found.commonDir });
+    return found;
+  }
+
+  /** Removes a team's worktree (when clean) and helpers, before its room is deleted. */
+  private async removeTeamParts(room: Room): Promise<void> {
+    const internal = this.store.getTeamInternal(room.id);
+    if (internal?.worktreePath && room.projectPath && existsSync(internal.worktreePath)) {
+      try {
+        await removeTeamWorktree({ git: await this.teamGit(room, internal), worktreesDir: path.join(this.dataDir, 'worktrees') });
+      } catch (err) {
+        if (err instanceof HubError) throw err;
+        if (isTeamWorktreeError(err) && err.code === 'uncommitted_changes') throw new HubError(409, 'uncommitted_changes', err.message);
+        throw new HubError(409, isTeamWorktreeError(err) ? err.code : 'remove_failed', (err as Error).message);
+      }
+    }
+    for (const a of this.store.listAgents()) {
+      if (a.teamRoomId !== room.id) continue;
+      await this.deleteAgent(a.id).catch(() => {});
+    }
+    this.store.deleteTeamInternal(room.id);
+  }
+
+  /** The team room and worktree a sharing tool works on, after checking the caller. */
+  private sharingTeam(caller: Caller, roomId: unknown): { room: Room; internal: TeamInternal; agentId: string } {
+    if (caller.kind !== 'agent') throw new HubError(403, 'not_an_agent', "Only a team's local agents can use this tool during their turn");
+    const id = this.agentRoom(caller, roomId);
+    const room = this.mustRoom(id);
+    const internal = this.store.getTeamInternal(id);
+    if (!room.team || !internal || caller.roomId !== id) throw new HubError(400, 'not_a_team', 'Use this tool in your team room');
+    if (!room.shareToGitHub) throw new HubError(403, 'sharing_off', 'Sharing to GitHub is off for this team. Only the owner can turn it on');
+    if (!internal.worktreePath) throw new HubError(409, 'no_worktree', 'This team has no worktree, because the project is not a Git repository or access is read');
+    if (!internal.remoteName) throw new HubError(409, 'remote_not_found', 'The project has no GitHub remote to share through');
+    return { room, internal, agentId: caller.agentId };
+  }
+
+  /** share_branch: commits the worktree, then asks the owner to approve pushing the team branch. */
+  async shareBranch(caller: Caller, body: Record<string, unknown>): Promise<Approval> {
+    const { room, internal, agentId } = this.sharingTeam(caller, body.roomId);
+    const message = str(body.message, 'message', { max: 5000 }).trim();
+    if (this.store.listApprovals('pending').some((a) => a.agentId === agentId && a.roomId === room.id))
+      throw new HubError(409, 'approval_pending', 'You already have a request waiting for the owner in this room. Wait for the decision');
+    // Only the team's own branch, recorded when the team was made, and the exact remote URL now,
+    // which the approval stores and the push later uses.
+    const teamBranch = room.team!.branch;
+    if (!teamBranch) throw new HubError(409, 'not_a_team_worktree', 'This team has no branch of its own');
+    let commit;
+    let pushUrl: string;
+    const git = await this.teamGit(room, internal);
+    try {
+      pushUrl = await currentRemoteUrl(git, internal.remoteName!, !this.allowNonGitHubRemotes);
+      commit = await commitTeamWorktree({ git, message, branch: teamBranch });
+    } catch (err) {
+      if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
+      throw err;
+    }
+    const n = commit.files.length;
+    this.postSystem(room.id, `Committed ${commit.commit.slice(0, 12)} on the branch of team ${room.id} (${n} file${n === 1 ? '' : 's'}). The request in the Approvals list has the hub's own file list and diff.`);
+    return this.requestApproval(agentId, room.id, { title: `Push ${teamBranch}`, details: message }, {
+      remote: redactCredentials(pushUrl),
+      branch: teamBranch,
+      commit: commit.commit,
+      files: commit.files,
+    }, pushUrl);
+  }
+
+  private async pushTeamApproval(a: Approval): Promise<void> {
+    const internal = this.store.getTeamInternal(a.roomId);
+    if (!a.push || !internal?.worktreePath || !internal.remoteName) throw new Error('The team or its worktree no longer exists');
+    const url = this.store.getApprovalPushUrl(a.id);
+    if (!url) throw new Error('This request has no recorded remote URL. Nothing was pushed; ask for a new approval');
+    const room = this.store.getRoom(a.roomId);
+    if (!room) throw new Error('The team or its worktree no longer exists');
+    try {
+      await pushTeamCommit({ git: await this.teamGit(room, internal), remote: internal.remoteName, url, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
+    } catch (err) {
+      throw new Error((err as Error).message);
+    }
+  }
+
+  private async teamPushDiff(a: Approval): Promise<ApprovalDiff> {
+    const internal = this.store.getTeamInternal(a.roomId);
+    if (!a.push || !internal?.worktreePath || !internal.remoteName) throw new HubError(404, 'no_diff', 'The team or its worktree no longer exists');
+    const room = this.store.getRoom(a.roomId);
+    if (!room) throw new HubError(404, 'no_diff', 'The team or its worktree no longer exists');
+    const git = await this.teamGit(room, internal);
+    let d;
+    try {
+      d = await diffAgainstRemote({ git, remote: internal.remoteName, url: this.store.getApprovalPushUrl(a.id) ?? undefined, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
+    } catch (err) {
+      if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
+      throw err;
+    }
+    return {
+      approvalId: a.id,
+      remote: d.remoteUrl,
+      branch: d.branch,
+      // null when the team branch is not on the remote yet (the patch then starts from where it
+      // meets the remote's default branch, or from nothing).
+      base: d.baseSource === 'remote_branch' ? d.base : null,
+      commit: d.commit,
+      files: d.files.map((f) => ({
+        path: f.path,
+        oldPath: null,
+        status: f.status === 'type_changed' ? 'modified' : f.status,
+        additions: f.additions ?? 0,
+        deletions: f.deletions ?? 0,
+        binary: f.binary,
+      })),
+      patch: d.patch,
+      truncated: d.patchTruncated,
+    };
+  }
+
+  /** merge_bot_branch: merges a Grok Bot's branch at the commit it named into the team branch. */
+  async mergeBotBranch(caller: Caller, body: Record<string, unknown>): Promise<{ merged: boolean; before: string; after: string; files: { path: string; status: string; review: string | null }[] }> {
+    const { room, internal } = this.sharingTeam(caller, body.roomId);
+    const branch = str(body.branch, 'branch', { max: 200 }).trim();
+    const commit = str(body.commit, 'commit', { max: 64 }).trim().toLowerCase();
+    if (!branch.startsWith('grokbot/')) throw new HubError(400, 'invalid_request', 'branch must be a grokbot/... branch');
+    if (!/^[0-9a-f]{40}$/.test(commit)) throw new HubError(400, 'invalid_request', 'commit must be the full 40-character hash the bot named');
+    const git = await this.teamGit(room, internal);
+    let r;
+    try {
+      r = await mergeBotBranchGit({ git, remote: internal.remoteName!, branch, commit, requireGitHub: !this.allowNonGitHubRemotes });
+    } catch (err) {
+      if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
+      throw err;
+    }
+    const files = r.files.map((f) => ({ path: f.path, status: f.status, review: f.category }));
+    const review = files.filter((f) => f.review);
+    // Branch and file names come from the bot, so the system message gives only counts.
+    const lines = [
+      `Merged a Grok Bot branch at commit ${commit.slice(0, 12)} into the branch of team ${room.id}: ${files.length} changed file${files.length === 1 ? '' : 's'}. This code is untrusted; the hub did not run it.`,
+    ];
+    if (review.length) lines.push(`${review.length} of them need review before anything is run; the agent that merged has the list.`);
+    this.postSystem(room.id, lines.join('\n'));
+    return { merged: r.merged, before: r.before, after: r.after, files };
+  }
+
+  // Turn tokens and approvals ------------------------------------------------------------------
+
+  /** Where local agents reach the hub's MCP tools, once the server listens. */
+  setMcpUrl(url: string): void {
+    this.mcpUrl = url;
+  }
+
+  /** A random token that lets an agent use the MCP tools as itself, for one turn. */
+  issueTurnToken(agentId: string, roomId: string): string {
+    const token = randomBytes(32).toString('base64url');
+    this.turnCallers.set(token, { agentId, roomId });
+    return token;
+  }
+
+  revokeTurnToken(token: string): void {
+    this.turnCallers.delete(token);
+  }
+
+  /** The agent a turn token belongs to, while its turn runs. */
+  turnCaller(token: string | null): Caller | null {
+    if (!token) return null;
+    const c = this.turnCallers.get(token);
+    return c ? { kind: 'agent', ...c } : null;
+  }
+
+  private emitApproval(a: Approval): void {
+    this.emitEvent({ type: 'approval.updated', approval: a }, a.roomId);
+  }
+
+  /** Marks matching pending approvals expired. */
+  private expireApprovals(pred: (a: Approval) => boolean, reason: string): void {
+    for (const a of this.store.listApprovals('pending')) {
+      if (!pred(a)) continue;
+      if (this.store.decideApproval(a.id, 'expired', reason, nowIso())) this.emitApproval(this.store.getApproval(a.id)!);
+    }
+  }
+
+  /** Approvals older than 7 days expire. */
+  expireOldApprovals(now = Date.now()): void {
+    this.expireApprovals((a) => now - Date.parse(a.createdAt) >= APPROVAL_TTL_MS, 'Not decided within 7 days');
+  }
+
+  /**
+   * An agent asks the owner to approve publishing. One pending approval per agent per room.
+   * Asking ends the matter for that turn; the agent gets a turn after the decision.
+   */
+  requestApproval(agentId: string, roomId: string, body: { title: unknown; details: unknown }, push: Approval['push'] = null, pushUrl: string | null = null): Approval {
+    const room = this.mustRoom(roomId);
+    const agent = this.record(agentId);
+    if (!agent || !room.agentIds.includes(agentId)) throw new HubError(400, 'invalid_agent', `${agentId} is not in this room`);
+    const title = str(body.title, 'title', { max: 200 }).trim();
+    const details = typeof body.details === 'string' ? body.details : str(body.details, 'details');
+    if (details.length > 20_000) throw new HubError(400, 'invalid_request', 'details is too long (at most 20,000 characters)');
+    this.expireOldApprovals();
+    if (this.store.listApprovals('pending').some((a) => a.agentId === agentId && a.roomId === roomId))
+      throw new HubError(409, 'approval_pending', 'You already have a request waiting for the owner in this room. Wait for the decision');
+    const a: Approval = { id: newId('apr'), roomId, agentId, title, details, push, status: 'pending', note: null, createdAt: nowIso(), decidedAt: null };
+    this.store.insertApproval(a, pushUrl);
+    this.emitApproval(a);
+    // The title is the agent's own text, so it stays out of the system message.
+    this.postSystem(roomId, `${agent.name} asked the owner for an approval. The request is in the Approvals list.`);
+    return a;
+  }
+
+  /** Removes a request whose reply was never accepted, as if it had expired. */
+  withdrawApproval(id: string): void {
+    this.expireApprovals((a) => a.id === id, 'The reply with this request was not accepted');
+  }
+
+  listApprovals(status: unknown): Approval[] {
+    this.expireOldApprovals();
+    if (status !== null && status !== undefined && !['pending', 'approved', 'rejected', 'expired', 'failed'].includes(status as string))
+      throw new HubError(400, 'invalid_request', 'status must be pending, approved, rejected, expired or failed');
+    return this.store.listApprovals((status as ApprovalStatus | null) ?? null);
+  }
+
+  getApproval(id: string): Approval {
+    const a = this.store.getApproval(id);
+    if (!a) throw new HubError(404, 'unknown_approval', 'No approval with that id');
+    return a;
+  }
+
+  /** The hub's own diff for a push approval; set by the team sharing code. */
+  pushDiff: ((a: Approval) => Promise<ApprovalDiff>) | null = null;
+
+  async approvalDiff(id: string): Promise<ApprovalDiff> {
+    const a = this.getApproval(id);
+    if (!a.push || !this.pushDiff) throw new HubError(404, 'no_diff', 'This approval has no push, so there is no diff');
+    return this.pushDiff(a);
+  }
+
+  /** Runs an approved push; set by the team sharing code. Throws with a plain reason on failure. */
+  pushApproved: ((a: Approval) => Promise<void>) | null = null;
+
+  /** The owner decides, from a signed-in browser session only. Each approval is decided once. */
+  async decideApproval(id: string, body: Record<string, unknown>): Promise<Approval> {
+    this.expireOldApprovals();
+    const a = this.getApproval(id);
+    const decision = body.decision;
+    if (decision !== 'approve' && decision !== 'reject') throw new HubError(400, 'invalid_request', "decision must be 'approve' or 'reject'");
+    let note: string | null = null;
+    if (body.note !== undefined && body.note !== null) {
+      if (typeof body.note !== 'string' || body.note.length > 2000) throw new HubError(400, 'invalid_request', 'note must be text of at most 2,000 characters');
+      note = body.note.trim() || null;
+    }
+    if (a.status !== 'pending') throw new HubError(409, 'already_decided', `This approval is already ${a.status}`);
+    const status = decision === 'approve' ? 'approved' : 'rejected';
+    if (!this.store.decideApproval(id, status, note, nowIso())) throw new HubError(409, 'already_decided', 'This approval was already decided');
+    let outcome = this.store.getApproval(id)!;
+    this.emitApproval(outcome);
+    let failure: string | null = null;
+    if (status === 'approved' && outcome.push) {
+      try {
+        if (!this.pushApproved) throw new Error('The hub cannot push from here');
+        await this.pushApproved(outcome);
+      } catch (err) {
+        failure = (err as Error).message || 'The push failed';
+        this.store.setApprovalStatus(id, 'failed', note ? `${note}\n\nPush failed: ${failure}` : `Push failed: ${failure}`);
+        outcome = this.store.getApproval(id)!;
+        this.emitApproval(outcome);
+      }
+    }
+    this.afterDecision(outcome, failure);
+    return outcome;
+  }
+
+  /** Tells the agent the result in its room and gives it a turn there. */
+  private afterDecision(a: Approval, failure: string | null): void {
+    const room = this.store.getRoom(a.roomId);
+    if (!room) return;
+    const what = a.status === 'approved' ? 'approved' : a.status === 'failed' ? 'approved, but the push failed' : 'rejected';
+    const lines = [`The owner ${what} request ${a.id} from ${this.record(a.agentId)?.name ?? a.agentId}.`];
+    if (a.push && a.status === 'approved') lines.push(`The hub pushed commit ${a.push.commit} to the branch of team ${a.roomId}.`);
+    if (failure) lines.push(`Reason: ${failure}`);
+    if (a.note && !failure) lines.push(`The owner's note: ${a.note}`);
+    const msg = this.postSystem(room.id, lines.join(' '));
+    if (room.agentIds.includes(a.agentId) && !room.paused) this.enqueue(room.id, [{ agentId: a.agentId, triggerId: msg.id }]);
+  }
+
+  // Notices ------------------------------------------------------------------------------------
+
+  private noticeSeq = -1;
+  private noticeTimer: NodeJS.Timeout | null = null;
+
+  /** Records a notice and sends it on the app-wide socket. */
+  addNotice(kind: Notice['kind'], text: string): Notice {
+    const n: Notice = { id: newId('ntc'), kind, text, createdAt: nowIso() };
+    this.store.insertNotice(n);
+    this.pollNotices();
+    return n;
+  }
+
+  listNotices(): Notice[] {
+    return this.store.listNotices(50);
+  }
+
+  /**
+   * Sends notices not yet sent, including those written to the database by the server's own
+   * commands (`npm run sign-in-link`, `npm run owner-key`) while the hub runs.
+   */
+  pollNotices(): void {
+    if (this.noticeSeq < 0) return;
+    for (const { seq, notice } of this.store.noticesAfter(this.noticeSeq)) {
+      this.noticeSeq = seq;
+      this.emitEvent({ type: 'notice', notice }, null);
+    }
+  }
+
+  /** Starts watching for notices from the commands. */
+  watchNotices(intervalMs = 2000): void {
+    this.noticeSeq = this.store.lastNoticeSeq();
+    this.noticeTimer = setInterval(() => this.pollNotices(), intervalMs);
+    this.noticeTimer.unref();
   }
 
   // Agents -------------------------------------------------------------------------------------
@@ -318,6 +1033,7 @@ export class Hub extends EventEmitter {
   }
 
   async createAgent(body: Record<string, unknown>): Promise<Agent> {
+    refuseApiKey(body);
     const name = nameField(body.name);
     const provider = body.provider as Provider;
     if (!PROVIDERS.includes(provider) || (provider === 'mock' && !this.mockAgents))
@@ -349,6 +1065,7 @@ export class Hub extends EventEmitter {
   }
 
   async updateAgent(id: string, body: Record<string, unknown>): Promise<Agent> {
+    refuseApiKey(body);
     const a = this.record(id);
     if (!a) throw new HubError(404, 'not_found', 'No such agent');
     if (a.provider === 'mock') throw new HubError(409, 'builtin_agent', 'Mock agents cannot be edited');
@@ -382,7 +1099,7 @@ export class Hub extends EventEmitter {
   async deleteAgent(id: string): Promise<void> {
     const a = this.record(id);
     if (!a) throw new HubError(404, 'not_found', 'No such agent');
-    if (a.provider === 'mock') throw new HubError(409, 'builtin_agent', 'Mock agents cannot be deleted');
+    if (a.provider === 'mock' && !a.teamRoomId) throw new HubError(409, 'builtin_agent', 'Mock agents cannot be deleted');
     // Stop its turns and drop its queued turns everywhere.
     for (const [roomId, rt] of this.runtimes) {
       this.dropQueued(rt, (q) => q.agentId === id, 'The agent was deleted');
@@ -436,11 +1153,13 @@ export class Hub extends EventEmitter {
     if (r) this.emitEvent({ type: 'room.updated', room: r }, id);
   }
 
-  private agentIdsField(v: unknown): string[] {
+  private agentIdsField(v: unknown, roomId: string | null = null): string[] {
     if (!Array.isArray(v) || v.length === 0) throw new HubError(400, 'invalid_agent', 'agentIds needs at least one agent');
     const out: string[] = [];
     for (const id of v) {
       if (typeof id !== 'string' || !this.record(id)) throw new HubError(400, 'invalid_agent', `Unknown agent: ${String(id)}`);
+      const team = this.record(id)!.teamRoomId;
+      if (team && team !== roomId) throw new HubError(400, 'invalid_agent', `${id} is a helper that works only in its own team's room`);
       if (!out.includes(id)) out.push(id);
     }
     return out;
@@ -483,11 +1202,16 @@ export class Hub extends EventEmitter {
     if (!matches.length) matches = rooms.filter((r) => r.name.trim().toLowerCase() === ref.trim().toLowerCase());
     if (!matches.length) throw new HubError(404, 'unknown_room', 'No room with that name or id can be recalled');
     if (matches.length > 1) throw new HubError(409, 'ambiguous_room', 'Several rooms have that name. Call recall without room to list them, then use the id');
+    this.noteRecall([matches[0]!]);
     const msgs = this.store.listMessages(matches[0]!.id, null, limit + 5) ?? [];
     return msgs.filter((m) => !(m.status === 'streaming' && !this.liveText.get(m.id))).map((m) => this.withLive(m)).slice(-limit);
   }
 
   roomFolder(room: Room): string {
+    if (room.team) {
+      const wt = this.store.getTeamInternal(room.id)?.worktreePath;
+      if (wt) return wt;
+    }
     return room.projectPath ?? path.join(this.dataDir, 'rooms', room.id);
   }
 
@@ -497,6 +1221,8 @@ export class Hub extends EventEmitter {
     const projectPath = body.projectPath == null || body.projectPath === '' ? null : validateProjectPath(body.projectPath);
     const access = body.access === undefined ? 'read' : this.accessField(body.access);
     const recall = body.recall === undefined ? true : this.recallField(body.recall);
+    const shareToGitHub = body.shareToGitHub === undefined ? false : boolField(body.shareToGitHub, 'shareToGitHub');
+    const webAccess = body.webAccess === undefined ? true : boolField(body.webAccess, 'webAccess');
     const room: Room = {
       id: newId('room'),
       name,
@@ -506,7 +1232,8 @@ export class Hub extends EventEmitter {
       createdAt: nowIso(),
       access,
       recall,
-      shareToGitHub: false,
+      shareToGitHub,
+      webAccess,
       team: null,
     };
     if (!projectPath) mkdirSync(this.roomFolder(room), { recursive: true });
@@ -518,9 +1245,11 @@ export class Hub extends EventEmitter {
 
   updateRoom(id: string, body: Record<string, unknown>): Room {
     const room = this.mustRoom(id);
-    const fields: { name?: string; agentIds?: string[]; access?: Access; recall?: boolean } = {};
+    const fields: { name?: string; agentIds?: string[]; access?: Access; recall?: boolean; shareToGitHub?: boolean; webAccess?: boolean } = {};
     if (body.name !== undefined) fields.name = str(body.name, 'name', { max: 200 }).trim();
-    if (body.agentIds !== undefined) fields.agentIds = this.agentIdsField(body.agentIds);
+    if (body.agentIds !== undefined) fields.agentIds = this.agentIdsField(body.agentIds, id);
+    if (body.shareToGitHub !== undefined) fields.shareToGitHub = boolField(body.shareToGitHub, 'shareToGitHub');
+    if (body.webAccess !== undefined) fields.webAccess = boolField(body.webAccess, 'webAccess');
     if (body.access !== undefined) fields.access = this.accessField(body.access);
     if (body.recall !== undefined) fields.recall = this.recallField(body.recall);
     if (fields.agentIds) {
@@ -537,8 +1266,21 @@ export class Hub extends EventEmitter {
     return this.mustRoom(id);
   }
 
-  deleteRoom(id: string): void {
+  async deleteRoom(id: string): Promise<void> {
     const room = this.mustRoom(id);
+    // A parent takes its team rooms with it. Refuse if any worktree has uncommitted work.
+    const teams = this.store.listRooms().filter((r) => r.team?.parentRoomId === id);
+    for (const r of [room, ...teams]) {
+      const internal = r.team ? this.store.getTeamInternal(r.id) : null;
+      const wt = internal?.worktreePath;
+      if (!internal || !wt || !existsSync(wt)) continue;
+      const git = await this.teamGit(r, internal).catch(() => null);
+      const st = git ? await getTeamWorktreeStatus(git).catch(() => null) : null;
+      if (st && !st.clean)
+        throw new HubError(409, 'uncommitted_changes', `Team "${r.name}" has uncommitted changes in its worktree ${wt}. Commit or remove them first; nothing was deleted`);
+    }
+    for (const t of teams) await this.deleteRoom(t.id);
+    if (room.team) await this.removeTeamParts(room);
     this.stopRoom(id);
     this.runtimes.delete(id);
     this.store.deleteRoom(id);
@@ -579,6 +1321,15 @@ export class Hub extends EventEmitter {
     return m;
   }
 
+  /**
+   * With web research off, only agents whose CLI the hub can tell to turn its web tools off may
+   * reply: Claude and ChatGPT. Gemini, Grok and Grok Bots fail the turn with this reason.
+   */
+  private webAccessProblem(room: Room, agent: AgentRecord): string | null {
+    if (room.webAccess || WEB_SWITCH_PROVIDERS.has(agent.provider)) return null;
+    return `Web research is off in this room, and the hub cannot turn off ${agent.name}'s own web search, so it does not reply here. Turn web research on in the room's settings, or use Claude or ChatGPT.`;
+  }
+
   postSystem(roomId: string, text: string): Message {
     return this.insert(roomId, { kind: 'system', id: null, name: 'System' }, text, null);
   }
@@ -597,11 +1348,29 @@ export class Hub extends EventEmitter {
     const text = str(body.text, 'text');
     const replyTo = this.replyToField(roomId, body.replyTo);
     this.store.setStreak(roomId, 0);
+    this.store.setTeamsSinceOwner(roomId, 0);
     if (room.paused) {
       this.store.updateRoom(roomId, { paused: false });
       this.emitRoom(roomId);
     }
+    // A paused team continues now, or waits its turn if the running teams are full.
+    let waitForSlot = false;
+    if (room.team?.status === 'paused') {
+      const working = this.store.listRooms().filter((r) => r.team?.status === 'working').length;
+      waitForSlot = working >= this.maxActiveTeams;
+      this.setTeam(roomId, { status: waitForSlot ? 'waiting' : 'working' });
+    }
     const msg = this.insert(roomId, { kind: 'user', id: null, name: 'You' }, text, replyTo);
+    if (waitForSlot) {
+      const internal = this.store.getTeamInternal(roomId);
+      if (internal) this.store.setTeamInternal({ ...internal, resumeMessageId: msg.id });
+      this.postSystem(roomId, `${this.maxActiveTeams} teams are running. This team continues, starting with your message, when one of them pauses or ends.`);
+      return msg;
+    }
+    if (room.team && (room.team.status === 'finished' || room.team.status === 'stopped')) {
+      this.postSystem(roomId, `This team has ${room.team.status} and cannot be restarted, so no agent replies here.`);
+      return msg;
+    }
     if (room.agentIds.length === 0) {
       this.postSystem(roomId, 'This room has no agents. Add an agent to the room to get a reply.');
       return msg;
@@ -611,6 +1380,41 @@ export class Hub extends EventEmitter {
     const hasMention = targets.length > 0 || unknown.length > 0;
     const queue = hasMention ? targets : [room.agentIds[0]!];
     this.enqueue(roomId, queue.map((agentId) => ({ agentId, triggerId: msg.id })));
+    return msg;
+  }
+
+  /** The room an agent caller may use; other rooms give the same error as unknown ones. */
+  agentRoom(caller: Caller, roomId: unknown): string {
+    if (caller.kind !== 'agent') return String(roomId);
+    // Agents may leave it out or give the room's name; either means their own room.
+    const own = this.store.getRoom(caller.roomId);
+    const byName = typeof roomId === 'string' && !!own && roomId.trim().toLowerCase() === own.name.trim().toLowerCase();
+    // It may also use the teams its room started.
+    if (typeof roomId === 'string' && this.store.getRoom(roomId)?.team?.parentRoomId === caller.roomId) return roomId;
+    if (roomId !== undefined && roomId !== null && roomId !== '' && roomId !== caller.roomId && !byName) throw new HubError(404, 'unknown_room', 'You can use only the room of your current turn');
+    return caller.roomId;
+  }
+
+  taskRoom(taskId: string): string | null {
+    return this.store.getTask(taskId)?.roomId ?? null;
+  }
+
+  /**
+   * A message an agent posts with its MCP tools during its turn: it carries the agent's id and
+   * name, and its mentions hand off like mentions in a reply.
+   */
+  postAgentToolMessage(agentId: string, roomId: string, body: Record<string, unknown>): Message {
+    const room = this.mustRoom(roomId);
+    const agent = this.record(agentId);
+    if (!agent || !room.agentIds.includes(agentId)) throw new HubError(400, 'invalid_agent', `${agentId} is not in this room`);
+    const text = str(body.text, 'text');
+    const replyTo = this.replyToField(roomId, body.replyTo);
+    const msg = this.insert(roomId, { kind: 'agent', id: agent.id, name: agent.name }, text, replyTo);
+    if (!room.paused) {
+      const { targets, unknown } = resolveMentions(text, room.agentIds, agent.id);
+      this.reportUnknown(roomId, unknown);
+      this.enqueue(roomId, targets.map((id) => ({ agentId: id, triggerId: msg.id })));
+    }
     return msg;
   }
 
@@ -675,8 +1479,12 @@ export class Hub extends EventEmitter {
     });
   }
 
-  private reportUnknown(roomId: string, unknown: string[]): void {
-    if (unknown.length)
+  private reportUnknown(roomId: string, unknown: string[], fromAgent = false): void {
+    if (!unknown.length) return;
+    // Mentions in an agent's reply are the agent's text, so they are counted, not repeated.
+    if (fromAgent)
+      this.postSystem(roomId, `The last reply mentioned ${unknown.length === 1 ? 'a name that is' : `${unknown.length} names that are`} not in this room. No reply was started for ${unknown.length > 1 ? 'them' : 'it'}.`);
+    else
       this.postSystem(roomId, `Not in this room: ${unknown.map((u) => '@' + u).join(', ')}. No reply was started for ${unknown.length > 1 ? 'them' : 'it'}.`);
   }
 
@@ -713,9 +1521,20 @@ export class Hub extends EventEmitter {
     return !!rt && (!!rt.running || rt.queue.length > 0);
   }
 
-  /** Stops the running turn and drops the queue. */
-  stopRoom(roomId: string): void {
-    this.mustRoom(roomId);
+  /** Stops the running turn and drops the queue. Pending approvals in the room expire. */
+  stopRoom(roomId: string, opts: { expireApprovals?: boolean } = {}): void {
+    const room = this.mustRoom(roomId);
+    const byOwner = opts.expireApprovals ?? true; // false only at shutdown
+    if (byOwner) {
+      this.expireApprovals((a) => a.roomId === roomId, 'The room was stopped');
+      // Stopping a room stops the teams it started, and a team that has not finished stops for good.
+      for (const t of this.store.listRooms()) if (t.team?.parentRoomId === roomId && !teamEnded(t)) this.stopRoom(t.id);
+      if (room.team && !teamEnded(room)) {
+        this.setTeam(roomId, { status: 'stopped' });
+        this.postSystem(room.team.parentRoomId, `Team ${roomId} was stopped before it finished.`);
+        this.activateTeams();
+      }
+    }
     const rt = this.runtimes.get(roomId);
     if (!rt) return;
     this.dropQueued(rt, () => true, 'The room was stopped');
@@ -734,7 +1553,22 @@ export class Hub extends EventEmitter {
       this.dropQueued(rt, () => true, 'The room is paused');
       return;
     }
-    if (this.store.getStreak(roomId) >= this.turnLimit) {
+    if (room.team && room.team.status !== 'working') {
+      this.dropQueued(rt, () => true, `The team is ${room.team.status}`);
+      return;
+    }
+    if (room.team && this.store.getStreak(roomId) >= room.team.turnLimit) {
+      // A team's own turn limit replaces the 8-turn pause.
+      this.dropQueued(rt, () => true, 'The team reached its turn limit');
+      this.store.updateRoom(roomId, { paused: true });
+      this.setTeam(roomId, { status: 'paused' });
+      this.postSystem(roomId, `Paused after ${room.team.turnLimit} agent turns, the team's limit. Post a message here to continue.`);
+      this.postSystem(room.team.parentRoomId, `Team ${roomId} paused after its turn limit, without finishing. Open it and post a message there to continue.`);
+      // A paused team no longer counts toward the running teams, so a waiting one may start.
+      this.activateTeams();
+      return;
+    }
+    if (!room.team && this.store.getStreak(roomId) >= this.turnLimit) {
       this.dropQueued(rt, () => true, 'The room paused after too many agent turns in a row');
       this.store.updateRoom(roomId, { paused: true });
       this.emitRoom(roomId);
@@ -771,7 +1605,7 @@ export class Hub extends EventEmitter {
     const cwd = this.roomFolder(room);
     const canEdit = room.access === 'edit' || !room.projectPath;
     // Locks: edit turns in the same or nested folders, and one turn per Grok Bot.
-    const folders = room.access === 'edit' && room.projectPath ? [folderKey(room.projectPath)] : [];
+    const folders = room.access === 'edit' && room.projectPath ? [folderKey(cwd)] : [];
     const names = agent.provider === 'grokbot' ? [`bot:${agent.id}`] : [];
     let release: () => void;
     try {
@@ -789,7 +1623,7 @@ export class Hub extends EventEmitter {
       }
       this.store.setStreak(room.id, this.store.getStreak(room.id) + 1);
       const author: Author = { kind: 'agent', id: agent.id, name: agent.name };
-      const reason = this.unavailableReason(agent);
+      const reason = this.unavailableReason(agent) ?? this.webAccessProblem(current, agent);
       if (reason) {
         const failed = this.insert(room.id, author, '', trigger.id, 'failed', reason);
         turn.waiter?.onStart(failed);
@@ -804,13 +1638,21 @@ export class Hub extends EventEmitter {
       this.setBusy(agent.id, room.id, true);
       let final: Message;
       let result: TurnResult = { inputTokens: null, outputTokens: null };
+      let turnToken: string | null = null;
       try {
         const driver = this.drivers[agent.provider]!;
         let webhook: { url: string; key: string } | undefined;
+        let teamGit: TeamGitDirs | undefined;
         if (agent.provider === 'grokbot') {
           const key = await this.secrets.get(agent.id).catch(() => null);
           if (!key || !agent.webhookUrl) throw new AdapterError('The webhook key or URL for this Grok Bot is missing');
           webhook = { url: agent.webhookUrl, key };
+          const internal = current.team ? this.store.getTeamInternal(room.id) : null;
+          // Null when the folders cannot be found: the driver then sends no repository details.
+          if (internal?.worktreePath) teamGit = (await this.teamGit(current, internal).catch(() => null)) ?? { root: cwd, gitDir: '', commonDir: '' };
+        }
+        if (this.mcpUrl && MCP_PROVIDERS.has(agent.provider)) {
+          turnToken = this.issueTurnToken(agent.id, room.id);
         }
         const history = this.store.listMessages(room.id, null, 40) ?? [];
         const roomAgents = current.agentIds
@@ -823,7 +1665,8 @@ export class Hub extends EventEmitter {
           model: agent.model,
           instructions: agent.instructions,
           access: canEdit ? 'edit' : 'read',
-          projectPath: current.projectPath,
+          projectPath: current.team && current.projectPath ? cwd : current.projectPath,
+          teamGit,
           roomId: room.id,
           roomName: current.name,
           messageId: msg.id,
@@ -835,7 +1678,13 @@ export class Hub extends EventEmitter {
             canEdit,
             history: history.filter((m) => m.id !== msg.id),
             trigger,
+            tools: !!turnToken,
+            roomId: room.id,
+            team: this.teamPromptInfo(current, agent.id),
+            notes: this.store.listNotes(room.id).slice(-PROMPT_NOTES),
+            webAccess: current.webAccess,
           }),
+          webAccess: current.webAccess,
           trigger: { id: trigger.id, authorName: trigger.author.name, authorKind: trigger.author.kind, text: trigger.text },
           roomAgents,
           cwd,
@@ -852,6 +1701,7 @@ export class Hub extends EventEmitter {
             this.postSystem(room.id, text);
           },
           webhook,
+          mcp: turnToken && this.mcpUrl ? { url: this.mcpUrl, token: turnToken } : undefined,
         });
         final = { ...msg, text: this.liveText.get(msg.id) ?? '', status: running.abort.signal.aborted ? 'stopped' : 'complete' };
       } catch (err) {
@@ -866,6 +1716,7 @@ export class Hub extends EventEmitter {
           }
         }
       }
+      if (turnToken) this.revokeTurnToken(turnToken);
       this.liveText.delete(msg.id);
       if (this.store.getMessage(msg.id)) {
         this.store.updateMessage(final);
@@ -879,7 +1730,7 @@ export class Hub extends EventEmitter {
         const latest = this.store.getRoom(room.id);
         if (latest && !latest.paused) {
           const { targets, unknown } = resolveMentions(final.text, latest.agentIds, agent.id);
-          this.reportUnknown(room.id, unknown);
+          this.reportUnknown(room.id, unknown, true);
           const rt = this.runtime(room.id);
           rt.queue.push(...targets.map((agentId) => ({ agentId, triggerId: final.id })));
         }
@@ -950,9 +1801,10 @@ export class Hub extends EventEmitter {
 
   /** Stops every running turn, for shutdown. */
   stopAll(): void {
+    if (this.noticeTimer) clearInterval(this.noticeTimer);
     for (const id of this.runtimes.keys()) {
       try {
-        this.stopRoom(id);
+        this.stopRoom(id, { expireApprovals: false });
       } catch {
         // room already gone
       }

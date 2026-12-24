@@ -519,7 +519,7 @@ describe('restart', () => {
       mkdirSync(dataDir, { recursive: true });
       const store = new Store(path.join(dataDir, 'hub.sqlite'));
       const now = new Date().toISOString();
-      store.insertRoom({ id: 'room_1', name: 'r', projectPath: null, agentIds: ['mock-a'], paused: false, createdAt: now, access: 'read', recall: true, shareToGitHub: false, team: null });
+      store.insertRoom({ id: 'room_1', name: 'r', projectPath: null, agentIds: ['mock-a'], paused: false, createdAt: now, access: 'read', recall: true, shareToGitHub: false, webAccess: true, team: null });
       store.insertMessage({ id: 'msg_1', roomId: 'room_1', author: { kind: 'agent', id: 'mock-a', name: 'Mock A' }, text: 'half', status: 'streaming', error: null, replyTo: null, createdAt: now });
       store.close();
       const second = await startTestApp({ dataDir });
@@ -560,8 +560,7 @@ describe('web app', () => {
     const r = await fetch(`${t.base}/`);
     expect(r.status).toBe(200);
     expect(await r.text()).toContain('npm run build');
-    expect((await fetch(`${t.base}/api/nope`)).body).toBeTruthy();
-    expect((await fetch(`${t.base}/api/nope`)).status).toBe(404);
+    expect((await t.api('GET', '/api/nope')).status).toBe(404);
   });
 
   it('serves web/dist with a CSP, falls back to index.html, and blocks traversal', async () => {
@@ -576,9 +575,21 @@ describe('web app', () => {
       expect(index.status).toBe(200);
       expect(await index.text()).toContain('<title>app</title>');
       const csp = index.headers.get('content-security-policy')!;
-      expect(csp).toContain("default-src 'self'");
-      expect(csp).toContain("frame-ancestors 'none'");
-      expect(csp).toContain(`ws://127.0.0.1:${t.port}`);
+      // Strict: the page holds the session token, so only its own scripts run and it talks only to itself.
+      const directives = Object.fromEntries(csp.split(';').map((d) => d.trim().split(/\s+/)).map(([k, ...v]) => [k, v]));
+      expect(directives['default-src']).toEqual(["'none'"]);
+      expect(directives['script-src']).toEqual(["'self'"]);
+      expect(csp).not.toMatch(/unsafe-eval|'unsafe-inline'[^;]*;?\s*$|script-src[^;]*unsafe/);
+      expect(directives['connect-src']).toEqual([`http://127.0.0.1:${t.port}`, `ws://127.0.0.1:${t.port}`, `http://localhost:${t.port}`, `ws://localhost:${t.port}`]);
+      for (const k of ['object-src', 'base-uri', 'form-action', 'frame-ancestors']) expect(directives[k], k).toEqual(["'none'"]);
+      // Images, fonts and styles only from the app itself: nothing in a message loads from another site.
+      expect(directives['img-src']).toEqual(["'self'", 'data:', 'blob:']);
+      expect(directives['font-src']).toEqual(["'self'"]);
+      expect(directives['style-src']).toEqual(["'self'"]);
+      expect(csp).not.toContain('unsafe-inline');
+      expect(csp).not.toMatch(/https?:\/\/(?!127\.0\.0\.1|localhost)|\*/);
+      expect(index.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(index.headers.get('referrer-policy')).toBe('no-referrer');
       const js = await fetch(`${t.base}/assets/app.js`);
       expect(js.headers.get('content-type')).toMatch(/javascript/);
       expect((await fetch(`${t.base}/rooms/abc`)).status).toBe(200);
@@ -586,7 +597,7 @@ describe('web app', () => {
       expect((await rawRequest(t.port, { path: '/..%2f..%2fpackage.json', headers: { host: `127.0.0.1:${t.port}` } })).status).toBe(404);
       expect((await rawRequest(t.port, { path: '/', headers: { host: 'evil.example' } })).status).toBe(403);
       expect((await fetch(`${t.base}/api/health`)).status).toBe(200);
-      expect((await fetch(`${t.base}/api/nope`)).status).toBe(404);
+      expect((await t.api('GET', '/api/nope')).status).toBe(404);
     } finally {
       await t?.close();
       t = undefined;

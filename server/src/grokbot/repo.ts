@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { findUnsafeGitConfig, teamGitDirsProblem, type TeamGitDirs } from '../teams/worktrees.js';
 
 /** What a Grok Bot is told about the project's GitHub repository. See "Setup" in docs/PROTOCOL.md. */
 export interface RepoInfo {
@@ -17,11 +19,12 @@ const NO_HOOKS = process.platform === 'win32' ? 'NUL' : '/dev/null';
  * Runs a read-only git command. Never through a shell, with prompts, hooks and fsmonitor
  * programs turned off, and without taking optional locks.
  */
-function git(cwd: string, args: string[]): Promise<string | null> {
+function git(cwd: string, args: string[], team?: TeamGitDirs): Promise<string | null> {
+  const pinned = team ? ['--git-dir', team.gitDir, '--work-tree', team.root] : [];
   return new Promise((resolve) => {
     execFile(
       'git',
-      ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false', '-c', 'credential.helper=', ...args],
+      ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false', '-c', 'credential.helper=', '-c', 'submodule.recurse=false', ...pinned, ...args],
       {
         cwd,
         timeout: 10_000,
@@ -34,6 +37,7 @@ function git(cwd: string, args: string[]): Promise<string | null> {
           SSH_ASKPASS: '',
           GCM_INTERACTIVE: 'never',
           GIT_OPTIONAL_LOCKS: '0',
+          ...(team ? { GIT_COMMON_DIR: team.commonDir } : {}),
         },
       },
       (err, stdout) => resolve(err ? null : String(stdout)),
@@ -91,26 +95,40 @@ function pickRemote(remoteVerbose: string): { name: string; url: string } | null
  * Repository details for a project folder, or null when there is no folder, it is not a git
  * repository, or it has no GitHub remote. Never fetches, pulls, pushes, commits or merges.
  */
-export async function getRepoInfo(projectPath: string | null): Promise<RepoInfo | null> {
-  const r = await inspectRepo(projectPath);
+export async function getRepoInfo(projectPath: string | null, team?: TeamGitDirs): Promise<RepoInfo | null> {
+  const r = await inspectRepo(projectPath, team);
   return r && { remoteUrl: r.remoteUrl, branch: r.branch, commit: r.commit, upToDate: r.upToDate };
 }
 
 /** getRepoInfo plus which part of "up to date" failed, for the hub's own notice. */
-export async function inspectRepo(projectPath: string | null): Promise<(RepoInfo & { dirty: boolean; onRemote: boolean }) | null> {
+export async function inspectRepo(
+  projectPath: string | null,
+  team?: TeamGitDirs,
+): Promise<(RepoInfo & { dirty: boolean; onRemote: boolean }) | null> {
   if (!projectPath) return null;
-  const inside = await git(projectPath, ['rev-parse', '--is-inside-work-tree']);
+  if (team) {
+    // A team worktree: only its recorded folders, and only when nothing there was redirected or
+    // made unsafe. Otherwise no repository details are sent.
+    if (!team.gitDir || !team.commonDir) return null;
+    if ((await teamGitDirsProblem(team).catch(() => 'error')) !== null) return null;
+    if ((await findUnsafeGitConfig(team.root, team).catch(() => [{}])).length > 0) return null;
+  }
+  const g = (args: string[]) => git(team ? team.root : projectPath, args, team);
+  const inside = await g(['rev-parse', '--is-inside-work-tree']);
   if (inside?.trim() !== 'true') return null;
-  const remotes = await git(projectPath, ['remote', '-v']);
+  // A team's remote comes from the project's own config file only.
+  const remotes = team
+    ? await remotesFromProjectConfig(team)
+    : await g(['remote', '-v']);
   if (!remotes) return null;
   const remote = pickRemote(remotes);
   if (!remote) return null;
-  const commit = (await git(projectPath, ['rev-parse', '--verify', '-q', 'HEAD']))?.trim();
+  const commit = (await g(['rev-parse', '--verify', '-q', 'HEAD']))?.trim();
   if (!commit) return null; // no commits yet, so there is nothing to share
-  const branch = (await git(projectPath, ['symbolic-ref', '--short', '-q', 'HEAD']))?.trim() || 'HEAD';
-  const status = await git(projectPath, ['status', '--porcelain', '--untracked-files=normal']);
+  const branch = (await g(['symbolic-ref', '--short', '-q', 'HEAD']))?.trim() || 'HEAD';
+  const status = await g(['status', '--porcelain', '--untracked-files=normal', ...(team ? ['--ignore-submodules=all'] : [])]);
   const clean = status !== null && status.trim() === '';
-  const contains = await git(projectPath, ['branch', '-r', '--contains', 'HEAD', '--format=%(refname)']);
+  const contains = await g(['branch', '-r', '--contains', 'HEAD', '--format=%(refname)']);
   const prefix = `refs/remotes/${remote.name}/`;
   const onRemote =
     contains !== null &&
@@ -119,4 +137,16 @@ export async function inspectRepo(projectPath: string | null): Promise<(RepoInfo
       .map((l) => l.trim())
       .some((ref) => ref.startsWith(prefix) && ref !== `${prefix}HEAD`);
   return { remoteUrl: remote.url, branch, commit, upToDate: clean && onRemote, dirty: !clean, onRemote };
+}
+
+/** `git remote -v` style lines built from the project's own config file, without includes. */
+async function remotesFromProjectConfig(team: TeamGitDirs): Promise<string | null> {
+  const out = await git(team.commonDir, ['config', '--file', path.join(team.commonDir, 'config'), '--get-regexp', '^remote\\..*\\.url$']);
+  if (out === null) return null;
+  return out
+    .split(/\r?\n/)
+    .map((l) => /^remote\.(.+)\.url (\S+)$/.exec(l.trim()))
+    .filter((m): m is RegExpExecArray => !!m)
+    .map((m) => `${m[1]}\t${m[2]} (fetch)`)
+    .join('\n');
 }

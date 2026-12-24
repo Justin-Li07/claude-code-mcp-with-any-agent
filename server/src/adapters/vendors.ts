@@ -18,10 +18,15 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Launch } from '../spawn.js';
 import { runQuick } from '../spawn.js';
-import { subscriptionEnv } from './billing.js';
+import { isRemovedVar, subscriptionEnv } from './billing.js';
 import { json, locate, runCliTurn, TextJoiner, type Env } from './cli.js';
 import type { Detection, Driver, TurnInput, TurnResult } from './types.js';
 import { AdapterError, isAbort } from './types.js';
+
+/** MCP server name for the hub's per-turn tools, and the variable that carries the token. */
+export const TURN_MCP_SERVER = 'hub-turn';
+const TURN_MCP_SERVER_CODEX = 'hub_turn';
+export const TURN_TOKEN_VAR = 'AGENT_HUB_TURN_TOKEN';
 
 const SHIM_REASON = (name: string) =>
   `${name} is installed as a Windows batch file that cannot be started safely. Reinstall it with npm`;
@@ -58,7 +63,9 @@ abstract class VendorDriver implements Driver {
     if (!launch) throw new AdapterError(`${this.label} is not available`);
     const problem = await this.checkSignIn(launch, input.cwd);
     if (problem) throw new AdapterError(problem, true);
-    return this.runCli(input, input.model ?? this.model, launch, this.env);
+    // The turn token reaches the CLI only through its environment, for this run only.
+    const env = input.mcp ? { ...this.env, [TURN_TOKEN_VAR]: input.mcp.token } : this.env;
+    return this.runCli(input, input.model ?? this.model, launch, env);
   }
 
   /** Locates the CLI and checks its sign-in. */
@@ -112,13 +119,29 @@ export class ClaudeAdapter extends VendorDriver {
 
   protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
-    // Edit access: acceptEdits auto-accepts file edits in the working folder; other tools keep
-    // their normal checks. Read access: plan mode, Claude Code's read-only mode, which reads and
-    // analyses but does not change files or run commands, whatever the user's allow rules say.
-    args.push('--permission-mode', input.access === 'edit' ? 'acceptEdits' : 'plan');
+    if (input.access === 'edit') {
+      // Edit access: acceptEdits auto-accepts file edits in the working folder; other tools keep
+      // their normal checks.
+      args.push('--permission-mode', 'acceptEdits');
+    } else {
+      // Read access: --restricted confines the file tools to the working folder, removes the
+      // tools that run commands, and ignores the user's and project's settings files, so their
+      // allow rules cannot widen it. --tools offers only reading tools (no Edit or Write), and
+      // dontAsk refuses anything not allowed instead of waiting for a person.
+      const tools = ['Read', 'Grep', 'Glob', ...(input.webAccess === false ? [] : ['WebSearch', 'WebFetch'])];
+      args.push('--permission-mode', 'dontAsk', '--restricted', '--tools', tools.join(','));
+    }
     // Web research: let its own WebSearch and WebFetch tools run without a prompt. This gives
     // shell commands no network access; Bash still needs approval, which -p cannot give.
-    args.push('--allowedTools', 'WebSearch', 'WebFetch');
+    // With web research off in the room, both tools are denied outright.
+    if (input.webAccess === false) args.push('--disallowedTools', 'WebSearch', 'WebFetch');
+    else args.push('--allowedTools', 'WebSearch', 'WebFetch');
+    if (input.mcp) {
+      // The hub's tools for this turn. The token stays in the environment: Claude Code expands
+      // ${VAR} in MCP configuration, so neither the command line nor any file holds it.
+      const config = { mcpServers: { [TURN_MCP_SERVER]: { type: 'http', url: input.mcp.url, headers: { Authorization: `Bearer \${${TURN_TOKEN_VAR}}` } } } };
+      args.push('--mcp-config', JSON.stringify(config), '--allowedTools', `mcp__${TURN_MCP_SERVER}`);
+    }
     if (model) args.push('--model', model);
     const out = new TextJoiner(input.onDelta);
     let partial = false;
@@ -202,6 +225,53 @@ export function stripJsonComments(text: string): string {
 }
 
 /**
+ * `.env` files Gemini CLI may load by itself: `.gemini/.env` and `.env` in the room's folder and
+ * each folder above it, then in the home folder. Its docs give no way to turn this off without
+ * changing the owner's settings, and `.gemini/.env` is never filtered.
+ */
+export function geminiEnvFiles(env: Env, cwd: string): string[] {
+  const out: string[] = [];
+  for (let dir = path.resolve(cwd); ; ) {
+    out.push(path.join(dir, '.gemini', '.env'), path.join(dir, '.env'));
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  const home = env.USERPROFILE || env.HOME || os.homedir();
+  for (const f of [path.join(home, '.gemini', '.env'), path.join(home, '.env')]) if (!out.includes(f)) out.push(f);
+  return out;
+}
+
+/** Variable names set in a .env file. Values are dropped as each line is read and never kept. */
+export function envFileNames(text: string): string[] {
+  const names: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=/.exec(line);
+    if (m) names.push(m[1]!);
+  }
+  return names;
+}
+
+/**
+ * Why Gemini cannot run here, or null: a .env file it could load sets a variable the hub removes
+ * (an API key, Vertex AI or a base URL), which would bring it back.
+ */
+export function geminiEnvFileProblem(env: Env, cwd: string): string | null {
+  for (const file of geminiEnvFiles(env, cwd)) {
+    let text: string;
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    const bad = [...new Set(envFileNames(text).filter(isRemovedVar))];
+    if (bad.length)
+      return `Gemini CLI would load ${bad.join(', ')} from ${file}, which the hub removes so that no API key or other server is used. Remove ${bad.length > 1 ? 'them' : 'it'} from that file to use Gemini`;
+  }
+  return null;
+}
+
+/**
  * Gemini CLI's settings files, lowest precedence first: system defaults, user, workspace, system.
  * These hold preferences only; the sign-in itself is cached elsewhere and never opened.
  * See https://geminicli.com/docs/reference/configuration
@@ -270,7 +340,7 @@ export class GeminiAdapter extends VendorDriver {
     // (security.auth.selectedType) without any secret, so those are read, in the room's folder
     // too because workspace settings can change it. The cached sign-in itself is never opened.
     // API-key and Vertex variables are already removed from its environment (billing.ts).
-    return geminiSignInProblem(geminiSettingsFiles(this.env, cwd));
+    return geminiSignInProblem(geminiSettingsFiles(this.env, cwd)) ?? geminiEnvFileProblem(this.env, cwd);
   }
 
   protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
@@ -414,8 +484,13 @@ export class GptAdapter extends VendorDriver {
     // paid provider set there is never used.
     args.push('-c', 'model_provider="openai"');
     // Web research with Codex's own search tool. This is separate from the sandbox's network
-    // access, which stays off.
-    args.push('--web-search', 'live');
+    // access, which stays off. With web research off in the room, the search tool is disabled.
+    args.push('--web-search', input.webAccess === false ? 'disabled' : 'live');
+    if (input.mcp) {
+      // The hub's tools for this turn; Codex reads the bearer token from the named variable.
+      args.push('-c', `mcp_servers.${TURN_MCP_SERVER_CODEX}.url=${JSON.stringify(input.mcp.url)}`);
+      args.push('-c', `mcp_servers.${TURN_MCP_SERVER_CODEX}.bearer_token_env_var="${TURN_TOKEN_VAR}"`);
+    }
     if (model) args.push('--model', model);
     args.push('-');
     const out = new TextJoiner(input.onDelta);

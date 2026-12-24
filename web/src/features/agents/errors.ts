@@ -29,7 +29,8 @@ const KNOWN: Record<string, FieldError> = {
   invalid_agent: { field: 'agentIds', message: 'One of the chosen agents no longer exists. Refresh the list and choose again.' },
   uncommitted_changes: {
     field: null,
-    message: 'This room was not deleted because its work folder has uncommitted changes. Commit or discard them first.',
+    message:
+      'Nothing was deleted, because a team copy of the project has changes that are not committed. Ask the team to commit them, or discard them, first.',
   },
   network: { field: null, message: 'Cannot reach the hub. Is the server running?' },
   forbidden_host: { field: null, message: 'The hub refused the request (unexpected host).' },

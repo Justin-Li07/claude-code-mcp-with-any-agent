@@ -4,6 +4,7 @@ import { formatTime } from '../lib/time';
 import { Avatar } from './AgentAvatar';
 import { GrokBotWaiting } from './GrokBotWaiting';
 import { Markdown } from './Markdown';
+import { SystemText } from './SystemText';
 
 export const MessageItem = memo(function MessageItem({ message, agent }: { message: Message; agent?: Agent }) {
   const m = message;
@@ -11,7 +12,7 @@ export const MessageItem = memo(function MessageItem({ message, agent }: { messa
     return (
       <li className="msg msg-system" data-status={m.status}>
         <div className="msg-system-body">
-          <Markdown text={m.text} />
+          <SystemText text={m.text} />
         </div>
       </li>
     );

@@ -202,11 +202,26 @@ kbd {
   min-width: 0;
   min-height: 0;
   display: flex;
+  flex-direction: column;
   outline: none;
 }
 .main > * {
   flex: 1;
   min-width: 0;
+  min-height: 0;
+}
+/* Bars above the screen (approvals, a failed sign-in link) take only their own height. */
+.main > .approvals-bar,
+.main > .app-banner {
+  flex: 0 0 auto;
+}
+.app-banner {
+  margin: 8px 16px 0;
+  justify-content: space-between;
+}
+.nav-link-alert {
+  color: var(--t-warn);
+  font-weight: 700;
 }
 .nav-toggle,
 .nav-scrim {
@@ -388,6 +403,17 @@ kbd {
   letter-spacing: 0.02em;
   user-select: none;
 }
+.avatar-20 { width: 20px; height: 20px; font-size: 7.6px; }
+.avatar-22 { width: 22px; height: 22px; font-size: 8.36px; }
+.avatar-28 { width: 28px; height: 28px; font-size: 10.64px; }
+.avatar-32 { width: 32px; height: 32px; font-size: 12.16px; }
+.avatar-claude { background: var(--t-provider-claude); }
+.avatar-gemini { background: var(--t-provider-gemini); }
+.avatar-grok { background: var(--t-provider-grok); }
+.avatar-grokbot { background: var(--t-provider-grokbot); }
+.avatar-gpt { background: var(--t-provider-gpt); }
+.avatar-mock { background: var(--t-provider-mock); }
+.avatar-user { background: var(--t-provider-user); }
 .avatar-all {
   width: 22px;
   height: 22px;
@@ -821,15 +847,23 @@ kbd {
 .grokbot-bar {
   flex: 1;
   height: 4px;
+  border: 0;
   border-radius: 2px;
   background: var(--t-surface-3);
   overflow: hidden;
+  appearance: none;
+  -webkit-appearance: none;
+  color: var(--t-provider-grokbot);
 }
-.grokbot-bar span {
-  display: block;
-  height: 100%;
+.grokbot-bar::-webkit-progress-bar {
+  background: var(--t-surface-3);
+}
+.grokbot-bar::-webkit-progress-value {
   background: var(--t-provider-grokbot);
   transition: width 1s linear;
+}
+.grokbot-bar::-moz-progress-bar {
+  background: var(--t-provider-grokbot);
 }
 .jump-latest {
   position: sticky;
@@ -1224,4 +1258,111 @@ kbd {
   max-width: 980px;
   margin: 0 auto;
   width: 100%;
+}
+
+/* Teams under their parent room (phase 2) */
+.room-children {
+  margin-left: 14px;
+  border-left: 1px solid var(--t-border);
+  padding-left: 4px;
+}
+.teams-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 0 14px;
+  padding: 2px 8px;
+  border: none;
+  background: none;
+  color: var(--t-text-faint);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  border-radius: var(--t-radius-sm);
+}
+.teams-toggle:hover {
+  color: var(--t-text);
+  background: var(--t-surface-2);
+}
+.teams-toggle-alert {
+  color: var(--t-warn);
+}
+.team-link {
+  padding: 4px 8px;
+  font-size: var(--t-text-sm);
+}
+.team-tag {
+  flex: 0 0 auto;
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0 4px;
+  border: 1px solid var(--t-border-strong);
+  border-radius: 4px;
+  color: var(--t-text-faint);
+}
+.team-status {
+  flex: 0 0 auto;
+  font-size: 0.68rem;
+  color: var(--t-text-faint);
+}
+.team-status-working {
+  color: var(--t-ok);
+}
+.team-status-waiting {
+  color: var(--t-iris);
+}
+.team-status-paused {
+  color: var(--t-warn);
+  font-weight: 700;
+}
+.team-ended .room-link-name {
+  opacity: 0.7;
+}
+.sidebar-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* System messages: hub text, with ids turned into labelled chips. */
+.sys-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sys-ref {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0 6px;
+  border: 1px solid var(--t-border-strong);
+  border-radius: 999px;
+  background: var(--t-surface-2);
+  color: var(--t-text);
+  text-decoration: none;
+  vertical-align: baseline;
+}
+.sys-ref:hover {
+  border-color: var(--t-focus);
+}
+.sys-ref-kind {
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--t-text-faint);
+}
+.sys-ref-name {
+  font-style: italic;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sys-ref-status {
+  font-size: 0.75rem;
+}
+.sys-id {
+  font-size: 0.75rem;
 }

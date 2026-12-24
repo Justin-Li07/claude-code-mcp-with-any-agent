@@ -56,9 +56,9 @@ describe('RoomForm create', () => {
     expect(read).toBeChecked();
     // Agreed wording: no promise the backend cannot keep.
     expect(screen.queryByText(/nothing outside the folder/i)).toBeNull();
-    expect(screen.getAllByText(/Agents can look but are set not to change anything\. They may be able to read other files on this computer\./)).toHaveLength(2);
+    expect(screen.getAllByText(/Agents can look but are set not to change anything\. They can read other files on this computer\./)).toHaveLength(2);
     expect(
-      screen.getAllByText(/Agents can change files in this folder, and are set to keep changes inside it\. They may be able to read other files on this computer\./),
+      screen.getAllByText(/Agents can change files in this folder, and are set to keep changes inside it\. They can read other files on this computer\./),
     ).toHaveLength(2);
     expect(screen.getByText(/version control/i)).toBeInTheDocument();
   });
@@ -185,7 +185,27 @@ describe('RoomForm edit', () => {
     render(<RoomForm mode="edit" room={room()} agents={agents} onSubmit={vi.fn()} onDelete={onDelete} />);
     await user.click(screen.getByRole('button', { name: 'Delete room' }));
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete room' }));
-    expect(await screen.findByText(/uncommitted changes/i)).toBeInTheDocument();
+    expect(await screen.findByText(/nothing was deleted, because a team copy of the project has changes that are not committed/i)).toBeInTheDocument();
+  });
+
+  it('says a team room takes its copy of the project, ignored files included, and keeps the branch', async () => {
+    const user = userEvent.setup();
+    const team = room({
+      team: { parentRoomId: 'p1', goal: 'g', startedBy: { id: 'mock-a', name: 'Mock A' }, branch: 'team/x', turnLimit: 8, status: 'finished', summary: null },
+    });
+    render(<RoomForm mode="edit" room={team} agents={agents} onSubmit={vi.fn()} onDelete={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Delete room' }));
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveTextContent(/team.s own copy of the project is deleted too, including the files Git ignores in that copy, such as \.env or node_modules/);
+    expect(dialog).toHaveTextContent(/Your project folder is not touched/);
+    expect(dialog).toHaveTextContent(/team branch and the work committed on it are kept/);
+  });
+
+  it('says the teams started in a room are deleted with it', async () => {
+    const user = userEvent.setup();
+    render(<RoomForm mode="edit" room={room()} agents={agents} onSubmit={vi.fn()} onDelete={vi.fn()} teamCount={2} />);
+    await user.click(screen.getByRole('button', { name: 'Delete room' }));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/The 2 teams started here are deleted too, with their own copies of the project, including the files Git ignores/);
   });
 });
 

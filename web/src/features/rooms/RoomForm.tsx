@@ -13,13 +13,20 @@ export interface RoomCreateBody {
   agentIds: string[];
   access?: Room['access'];
   recall?: boolean;
+  shareToGitHub?: boolean;
+  webAccess?: boolean;
 }
 export interface RoomPatchBody {
   name?: string;
   agentIds?: string[];
   access?: Room['access'];
   recall?: boolean;
+  shareToGitHub?: boolean;
+  webAccess?: boolean;
 }
+
+/** Providers whose web search the hub cannot reliably turn off: they cannot reply while webAccess is off. */
+export const NO_REPLY_WITHOUT_WEB: Agent['provider'][] = ['gemini', 'grok', 'grokbot'];
 
 export type RoomFormProps =
   | {
@@ -36,6 +43,8 @@ export type RoomFormProps =
       onSubmit: (patch: RoomPatchBody) => Promise<unknown>;
       /** Shows a confirmed Delete room action when given. */
       onDelete?: () => Promise<unknown>;
+      /** How many team rooms were started from this room; they are deleted with it. */
+      teamCount?: number;
       onCancel?: () => void;
       onSaved?: (result: unknown) => void;
       onDeleted?: () => void;
@@ -58,6 +67,10 @@ export function RoomForm(props: RoomFormProps) {
   const [access, setAccess] = useState<Room['access']>(room?.access ?? 'read');
   // Contract: recall is on by default.
   const [recall, setRecall] = useState(room?.recall ?? true);
+  // Contract: shareToGitHub is off by default; webAccess is on by default.
+  const [share, setShare] = useState(room?.shareToGitHub ?? false);
+  const [webAccess, setWebAccess] = useState(room?.webAccess !== false);
+  const isTeamRoom = !!room?.team;
   const [errors, setErrors] = useState<Errors>({});
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -75,6 +88,7 @@ export function RoomForm(props: RoomFormProps) {
   const showRecall = hasBot;
   const byId = new Map(props.agents.map((a) => [a.id, a]));
   const first = agentIds.length ? byId.get(agentIds[0]) : undefined;
+  const silencedByNoWeb = agentIds.map((id) => byId.get(id)).filter((a): a is Agent => !!a && NO_REPLY_WITHOUT_WEB.includes(a.provider));
 
   function toggle(id: string, on: boolean) {
     setAgentIds((cur) => (on ? (cur.includes(id) ? cur : [...cur, id]) : cur.filter((x) => x !== id)));
@@ -101,6 +115,8 @@ export function RoomForm(props: RoomFormProps) {
         const body: RoomCreateBody = { name: trimmed, agentIds, access: folder ? access : 'read' };
         if (projectPath.trim()) body.projectPath = projectPath.trim();
         if (hasBot) body.recall = recall;
+        if (share) body.shareToGitHub = true;
+        if (!webAccess) body.webAccess = false;
         result = await props.onSubmit(body);
       } else {
         const patch: RoomPatchBody = {};
@@ -108,6 +124,8 @@ export function RoomForm(props: RoomFormProps) {
         if (agentsChanged) patch.agentIds = agentIds;
         if (access !== props.room.access) patch.access = access;
         if (showRecall && recall !== props.room.recall) patch.recall = recall;
+        if (share !== props.room.shareToGitHub) patch.shareToGitHub = share;
+        if (!isTeamRoom && webAccess !== (props.room.webAccess !== false)) patch.webAccess = webAccess;
         result = await props.onSubmit(patch);
       }
       props.onSaved?.(result);
@@ -247,10 +265,10 @@ export function RoomForm(props: RoomFormProps) {
             {folder ? (
               <>
                 <p className="tf-hint">
-                  <strong>Read only</strong> (<code className="tf-mono">{folder}</code>): Agents can look but are set not to change anything. They may be able to read other files on this computer.
+                  <strong>Read only</strong> (<code className="tf-mono">{folder}</code>): Agents can look but are set not to change anything. They can read other files on this computer.
                 </p>
                 <p className="tf-hint">
-                  <strong>Read and edit</strong>: Agents can change files in this folder, and are set to keep changes inside it. They may be able to read other files on this computer. They do not ask you first for each change. Changes are not undone for you, so keep the folder under version
+                  <strong>Read and edit</strong>: Agents can change files in this folder, and are set to keep changes inside it. They can read other files on this computer. They do not ask you first for each change. Changes are not undone for you, so keep the folder under version
                   control (such as Git) if you want to review or roll back their work. An agent whose tool has no safe edit
                   mode stays read-only and says so.
                 </p>
@@ -276,7 +294,7 @@ export function RoomForm(props: RoomFormProps) {
               <span className="tf-choice-text">
                 <span>Read only</span>
                 <span className="tf-hint">
-                  Recommended. Agents can look but are set not to change anything. They may be able to read other files on this computer.
+                  Recommended. Agents can look but are set not to change anything. They can read other files on this computer.
                 </span>
               </span>
             </label>
@@ -292,7 +310,7 @@ export function RoomForm(props: RoomFormProps) {
               <span className="tf-choice-text">
                 <span>Read and edit</span>
                 <span className="tf-hint">
-                  Agents can change files in this folder, and are set to keep changes inside it. They may be able to read other files on this computer.
+                  Agents can change files in this folder, and are set to keep changes inside it. They can read other files on this computer.
                 </span>
               </span>
             </label>
@@ -307,6 +325,55 @@ export function RoomForm(props: RoomFormProps) {
             <p className="tf-hint">Agents go back to read only from the next turn.</p>
           ) : null}
         </fieldset>
+
+        <fieldset className="tf-fieldset rf-share">
+          <legend className="tf-legend">Sharing to GitHub</legend>
+          <label className="tf-choice" htmlFor={`${uid}-share`}>
+            <input id={`${uid}-share`} type="checkbox" checked={share} aria-describedby={`${uid}-share-help`} onChange={(e) => setShare(e.target.checked)} />
+            <span className="tf-choice-text">
+              <span>{isTeamRoom ? 'Let this team ask to push its branch to GitHub' : 'Let teams started here ask to push their branch to GitHub'}</span>
+            </span>
+          </label>
+          <p className="tf-hint" id={`${uid}-share-help`}>
+            Off by default. When on, a team&rsquo;s agents can ask you to publish the team&rsquo;s own branch to the project&rsquo;s
+            GitHub repository. Nothing is pushed until you approve it in Approvals, where you see the branch, the files and the
+            changes. Only that branch is pushed, never your main branch. It works only for a project folder that is a Git
+            repository with a GitHub remote, with Read and edit access.
+            {!isTeamRoom && ' Teams started later take this setting with them.'}
+          </p>
+          {share && (!folder || access !== 'edit') ? (
+            <p className="tf-warn" role="note">
+              Teams can only share with a project folder and Read and edit access, so this has no effect yet.
+            </p>
+          ) : null}
+        </fieldset>
+
+        {isTeamRoom ? (
+          <p className="tf-hint" role="note">
+            Web research follows the room that started this team ({room!.webAccess === false ? 'off' : 'on'}).
+          </p>
+        ) : (
+          <fieldset className="tf-fieldset rf-web">
+            <legend className="tf-legend">Web research</legend>
+            <label className="tf-choice" htmlFor={`${uid}-web`}>
+              <input id={`${uid}-web`} type="checkbox" checked={webAccess} aria-describedby={`${uid}-web-help`} onChange={(e) => setWebAccess(e.target.checked)} />
+              <span className="tf-choice-text">
+                <span>Let agents search and read the web</span>
+              </span>
+            </label>
+            <p className="tf-hint" id={`${uid}-web-help`}>
+              On by default. Agents may use their own web search and page reading to look things up, and give links to their
+              sources. What they find on the web is untrusted. Turning this off turns off web research only: agents still use
+              what they already know. With it off, Claude and GPT run with their web tools turned off. Gemini, Grok and Grok
+              Bots cannot reply in this room at all, because the hub cannot reliably turn off their web search.
+            </p>
+            {!webAccess && silencedByNoWeb.length > 0 ? (
+              <p className="tf-warn" role="alert">
+                With web research off, {silencedByNoWeb.map((a) => a.name).join(', ')} cannot reply in this room. {silencedByNoWeb.length === 1 ? 'Its turns fail' : 'Their turns fail'} with a reason saying so.
+              </p>
+            ) : null}
+          </fieldset>
+        )}
 
         {showRecall ? (
           <fieldset className="tf-fieldset rf-recall">
@@ -353,7 +420,7 @@ export function RoomForm(props: RoomFormProps) {
         <div className="rf-danger">
           {confirming ? (
             <ConfirmDelete
-              title={`Delete ${props.room.name}?`}
+              title={isTeamRoom ? 'Delete this team room?' : `Delete ${props.room.name}?`}
               confirmLabel="Delete room"
               busy={deleteBusy}
               error={deleteError}
@@ -366,8 +433,28 @@ export function RoomForm(props: RoomFormProps) {
             >
               <p>
                 The room and its conversation are deleted, and any agent working in it stops first. This cannot be undone.
-                Files in the project folder are not deleted.
               </p>
+              {isTeamRoom ? (
+                <p>
+                  The team&rsquo;s own copy of the project is deleted too, including the files Git ignores in that copy, such as{' '}
+                  <code>.env</code> or <code>node_modules</code>. Your project folder is not touched. The team branch and the work
+                  committed on it are kept. If the team copy has changes that are not committed, nothing is deleted and you are
+                  told so.
+                </p>
+              ) : (
+                <>
+                  <p>Files in the project folder are not deleted.</p>
+                  {props.teamCount ? (
+                    <p>
+                      {props.teamCount === 1 ? 'The team started here is' : `The ${props.teamCount} teams started here are`}{' '}
+                      deleted too, with {props.teamCount === 1 ? 'its own copy' : 'their own copies'} of the project, including
+                      the files Git ignores in {props.teamCount === 1 ? 'that copy' : 'those copies'}, such as <code>.env</code>{' '}
+                      or <code>node_modules</code>. Team branches and the work committed on them are kept. If any team copy has
+                      changes that are not committed, nothing is deleted and you are told so.
+                    </p>
+                  ) : null}
+                </>
+              )}
             </ConfirmDelete>
           ) : (
             <button

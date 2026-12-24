@@ -92,11 +92,21 @@ describe('safe Markdown rendering of untrusted text', () => {
 });
 
 describe('safeUrl', () => {
-  it('allows http, https, mailto and in-page anchors only', () => {
+  it('allows http, https, mailto and the app\'s own routes only', () => {
     expect(safeUrl('https://a.b/c')).toBe('https://a.b/c');
     expect(safeUrl('http://a.b')).toBe('http://a.b/');
     expect(safeUrl('mailto:x@y.z')).toBe('mailto:x@y.z');
-    expect(safeUrl('#top')).toBe('#top');
+    expect(safeUrl('#/room/room_abc')).toBe('#/room/room_abc');
+    expect(safeUrl('#/approvals?id=apr_1')).toBe('#/approvals?id=apr_1');
+    expect(safeUrl('#top')).toBe('');
+    expect(safeUrl('#signin=abc')).toBe('');
+    expect(safeUrl('#/?signin=abc')).toBe('');
+    expect(safeUrl('#/room/x?signin=abc')).toBe('');
+    expect(safeUrl('data:text/html,<script>alert(1)</script>')).toBe('');
+    expect(safeUrl('vbscript:msgbox(1)')).toBe('');
+    expect(safeUrl('//evil.example/x')).toBe('');
+    expect(safeUrl('JaVaScRiPt:alert(1)')).toBe('');
+    expect(safeUrl('java\nscript:alert(1)')).toBe('');
     expect(safeUrl('javascript:alert(1)')).toBe('');
     expect(safeUrl(' \u0001javascript:alert(1)')).toBe('');
     expect(safeUrl('relative/path')).toBe('');
