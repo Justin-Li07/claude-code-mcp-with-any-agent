@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.21)
+# Backend/frontend contract (v1.25)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -27,7 +27,7 @@ The second test is an example of what the app is for: one agent researches a top
 
 - The main server listens on `127.0.0.1:4317` only (`PORT` overrides) and must never be exposed through a tunnel. Only the Grok Bot gateway below may be. Rejects unexpected `Host` and `Origin` headers.
 - Allowed browser origins: its own, and `http://localhost:5173` and `http://127.0.0.1:5173` for development.
-- Gateway settings are read from the environment. Webhook keys, and in phase 2 free API keys, are entered in the app and kept in the operating system's credential store (Windows Credential Manager), never in SQLite or a file. No secret is ever returned by the API or logged.
+- Gateway settings come from the environment, or from the owner's Grok Bot connection button (see "Grok Bot connection"). Webhook keys, the connection password, and in phase 2 free API keys, are entered in the app and kept in the operating system's credential store (Windows Credential Manager), never in SQLite or a file. No secret is ever returned by the API or logged.
 
 ## Types
 
@@ -137,8 +137,47 @@ If the room does not exist, the server accepts the socket and closes it with cod
 - An agent may work in several rooms at once, except a `grokbot`.
 - `webhookUrl` and `webhookKey` are for `grokbot` only, and both are required to create one. They are write-only, because the URL may itself grant access; the API returns only its host and whether a key is stored.
 - Keys are stored under the service name `agent-hub` with the agent id as the account. If the store is missing or fails, creating or changing the key returns 503 `credential_store_unavailable`, and an existing bot is `unavailable` with a plain reason.
-- Deleting an agent stops its turn, removes it from its rooms and deletes its stored key. Its messages stay, with its name, and its tasks become unassigned. A room left with no agents is kept, and a message sent there gets a system message asking for an agent.
+- Deleting an agent stops its turn, removes it from its rooms and deletes its stored key (see "One-button agents" for the full rules). Its messages stay, with its name, and its tasks become unassigned. A room left with no agents is kept, and a message sent there gets a system message asking for an agent.
 - Adding or deleting a `grokbot` only connects or disconnects it here. The bot itself is created and deleted in Grok, which has no public way for this app to do that.
+
+### One-button agents
+
+The owner adds and deletes agents with a button, with no URLs or keys to copy.
+
+```ts
+interface AgentOption {
+  provider: 'claude' | 'gpt' | 'gemini'; // always these three, in this order; the Grok CLI is left out
+  state: 'ready' | 'not_installed' | 'not_signed_in' | 'checking' | 'error';
+  reason: string | null; // plain words from the hub, never raw command output; null when ready
+  version: string | null; // the CLI's version if the hub knows it
+  defaults: { id: string; name: string; model: string | null }; // id is free right now; model null = provider default
+  agentIds: string[]; // the owner's existing agents of this provider (not team helpers)
+  setup: {
+    install: { text: string; command: string | null; url: string | null };
+    signIn: { text: string; command: string | null; url: string | null };
+  }; // the supported steps, so the interface never invents one
+}
+```
+
+- `GET /api/agent-options` returns `AgentOption[]`. `POST /api/agent-options/refresh` checks every CLI again and returns `AgentOption[]` when done; meanwhile the state is `checking`. Both need the browser session. The event `{ type: 'agent-options.updated'; options: AgentOption[] }` goes to the app-wide socket after each check (including the five-minute recheck) when anything changed.
+- `error` covers everything that is neither missing nor signed out, such as a CLI signed in with an API key, or a sign-in the hub cannot check; `reason` says which.
+- `setup`, from `server/README.md` and each vendor's documentation:
+
+| provider | install | sign in |
+| --- | --- | --- |
+| `claude` | Install Claude Code from <https://code.claude.com/docs> | Run `claude` once and sign in with your Claude plan |
+| `gpt` | `npm install -g @openai/codex` | `codex login`, with your ChatGPT plan |
+| `gemini` | `npm install -g @google/gemini-cli` | Run `gemini` once and choose *Sign in with Google* (a Google AI Pro or Ultra account; free accounts no longer work) |
+
+- `POST /api/agents` with `{ provider }` alone (`claude`, `gpt` or `gemini`) fills in `defaults` on the server. If the owner already has an agent of that provider (not a team helper), it returns that agent with 200 and creates nothing. `{ provider, another: true }` always adds one more, with the next free id. Calls with explicit fields work as before. A `grokbot` still needs its webhook (or the pairing below).
+- `DELETE /api/agents/:id` works at any moment, with one confirmation in the interface:
+  - It cancels the agent's running turn (the message becomes `stopped`), drops its queued turns in every room, takes it out of every room and team, unassigns its tasks, and expires its pending approvals. Its past messages and the files it changed stay.
+  - If it leads a team that is not finished, the team is stopped and the parent room gets a system message, because no one else can finish it.
+  - If it leads a running AFK session (phase 3), that session ends with status `stopped` as if the owner had stopped it (its turns are cancelled and the teams it started stop), and `endReason` and the report say: "The owner deleted its lead, <name>, so the session could not go on."
+  - For a `grokbot`: its stored webhook key is deleted, its turn token expires at once so a late reply is rejected, and its webhook is never called again.
+  - What a deleted Grok Bot can still read: all of the owner's bots share one connector in Grok, so the hub cannot tell bots apart outside a turn. A deleted bot keeps `recall` access (room list, latest messages, notes and search, in rooms with `recall` on and a Grok Bot in them) as long as the connector exists in Grok and the password is valid. It gets no new turns, and `read_turn` and `submit_reply` reject it. When the last Grok Bot is deleted, `recall` stops at once. To cut a deleted bot off completely while keeping others, the owner presses **New password** (all remaining bots then need the new header in the connector) or removes the connector in Grok. The interface says this in the delete confirmation for a Grok Bot.
+
+Adding a Grok Bot by one pasted message: see "Adding a Grok Bot by one message" under Grok Bot agents.
 
 ## No paid usage
 
@@ -160,6 +199,21 @@ Publishing means anything that leaves the project for others to see or use: push
   - Agents ask in their reply and end the turn. They publish only in a later turn that follows the owner's yes. The owner mentions the agent when saying yes, so that it gets that turn; this is how Grok Bots work too.
   - This is an instruction, not a lock. Until the owner key exists, an agent able to run network commands could post as the owner. `server/README.md` says so.
 - Phase 2 adds approvals, below, which the hub enforces for its own tools.
+
+## Names and invisible characters (v1.24)
+
+One check covers every name that can be set: agent names (create, rename, and the one-button defaults), helper names, team names, room names (create and rename), a Grok Bot's name from `join_hub` and the name the owner gives on Allow, and an MCP client's `clientInfo.name`.
+
+- **Not allowed in names:** control characters (including tab and line breaks); line and paragraph separators (U+2028, U+2029); text-direction marks, embeddings, overrides and isolates (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069); zero-width and other invisible format characters (Unicode category Cf, such as U+200B, U+2060 and U+FEFF); and invisible fillers (U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164, U+FFA0).
+- **Allowed, so emoji and every script keep working:**
+  - U+200D ZERO WIDTH JOINER between two emoji, as in 👩‍💻;
+  - U+200C ZERO WIDTH NON-JOINER between two letters, as in Persian;
+  - the tag characters of a flag sequence that starts with 🏴 and ends with U+E007F.
+  - Right-to-left letters such as Arabic and Hebrew, and emoji with variation selectors or skin tones, are ordinary characters.
+- **Names typed by the owner or chosen by an agent** are refused with 400 `invalid_name` and a message naming the character. This covers agent, helper, team and room names, and the name on Allow. Example: `The name contains U+202E (right-to-left override), an invisible character that can hide text or change its direction. Remove it.` MCP tools return the same code and words as the tool error.
+- **Names that come from a bot or a client** (a `join_hub` name, `clientInfo.name`) have these characters removed instead, and are then trimmed. If nothing is left, `join_hub` is refused with `invalid_name`, and an MCP client is called `MCP client`.
+- **Names stored before v1.24** are cleaned the same way whenever the API returns them: agents, rooms, a team's `startedBy`, message and note authors, and search results. Reading does not change the stored value; the cleaned name is saved the next time that agent, room or team is saved for another reason. A name that would be empty becomes the agent's id, or `Unnamed room`.
+- **Text that is not a name is never changed.** Approval titles and details, branch names, commit messages, commit authors, file paths, AFK report quotes, notes and messages are returned exactly as written, because the owner must see what is really there. Wherever the interface shows such text (approvals and their diffs, the AFK panel and report), it must show the characters above visibly, for example as `[U+202E]`, and never let them hide text or change its direction. A system message, notice or error from the hub that quotes such text writes them the same way, as `[U+XXXX]`.
 
 ## Messages and rooms
 
@@ -192,7 +246,7 @@ Publishing means anything that leaves the project for others to see or use: push
 `list_rooms`, `read_messages`, `post_message`, `list_agents`, `ask_agent`, `list_tasks`, `create_task`, `update_task`.
 
 - Inputs match the REST bodies, plus `roomId` where the REST path has one. Results are the same JSON types. During an agent's turn, `roomId` may be left out of `post_message` (and the other tools that take it) and means the room of the turn; an owner-key client must give it, or gets 400 `invalid_request`.
-- MCP messages have author kind `agent`, id `null` and the client's name with ` (MCP)` added. The name is `clientInfo.name` from MCP initialization, on one line, with control, separator, direction-override, isolate and zero-width characters removed, and cut to 60 characters, or `MCP client` if that is empty. In system messages the name is quoted and labelled, as in `An MCP client that calls itself “<name>” started a team (<id>) with …`, so it cannot read as the app's own words. They can mention agents but do not count as the user.
+- MCP messages have author kind `agent`, id `null` and the client's name with ` (MCP)` added. The name is `clientInfo.name` from MCP initialization, on one line, with the characters listed under "Names and invisible characters" removed, and cut to 60 characters, or `MCP client` if that is empty. In system messages the name is quoted and labelled, as in `An MCP client that calls itself “<name>” started a team (<id>) with …`, so it cannot read as the app's own words. They can mention agents but do not count as the user.
 - MCP clients cannot be mentioned in v1. They read replies with `read_messages`.
 - `ask_agent` takes `{ roomId, agentId, text, timeoutSeconds? }` and waits for the reply: 120 seconds by default, 600 at most. A value outside 1 to 600 returns an error. On timeout it returns the message as it stands and the turn continues. In a paused room it returns an error.
 - The stdio server is a thin client of the running hub, so both transports share one hub and database. If the hub is not running, its tools return an error that says so.
@@ -239,20 +293,152 @@ Official references: `docs.grok.com/grok-bot/routine-triggers`, `/mcp`, `/comput
 
 ### Gateway
 
-- A separate listener on `127.0.0.1:4318` (`GATEWAY_PORT` overrides). It is off unless `GATEWAY_TOKEN` (at least 32 characters) and `GATEWAY_PUBLIC_HOST` are both set; a shorter token keeps it off with a clear startup message. `GATEWAY_PUBLIC_HOST` is the `Host` value that actually arrives through the tunnel. The owner points an HTTPS tunnel at this port only.
+- A separate listener on `127.0.0.1:4318` (`GATEWAY_PORT` overrides). It is on when `GATEWAY_TOKEN` (at least 32 characters) and `GATEWAY_PUBLIC_HOST` are both set (a shorter token keeps it off with a clear startup message), or while the owner has turned on the Grok Bot connection below, which sets both by itself. `GATEWAY_PUBLIC_HOST` is the `Host` value that actually arrives through the tunnel. The owner points an HTTPS tunnel at this port only.
 - It serves only `POST /mcp`, over stateless Streamable HTTP with no MCP session ids. `GET` and `DELETE` on `/mcp` return 405, and other paths return 404. No REST, WebSocket, web pages or main MCP tools.
-- Every request needs `Authorization: Bearer <GATEWAY_TOKEN>`, compared in constant time. `Host` must equal `GATEWAY_PUBLIC_HOST`, and any request with an `Origin` header is rejected.
+- Every request needs `Authorization: Bearer <GATEWAY_TOKEN>` (or the connection password), compared in constant time. `Host` must equal `GATEWAY_PUBLIC_HOST`, and any request with an `Origin` header is rejected.
 - A missing or wrong bearer token returns 401. A wrong `Host` or any `Origin` returns 403. An unknown, expired or used `turnToken` always gives the same tool error, `invalid_turn`.
 - Limits: 256 KB per request (413), 100,000 characters per reply (tool error), 120 requests a minute in total and 30 a minute per `turnToken` (429). They are not per address, because every tunnel request comes from the same one. Failed bearer checks have their own limit of 30 a minute, so they cannot use up the allowance of valid requests.
-- Tools: `read_turn { turnToken, limit? }` returns the latest messages in that room, 1 to 50 and 50 by default; other values return an error. It includes system messages but not the bot's own empty message, and no tasks, usage or agent details. `submit_reply { turnToken, text }` accepts one reply. Neither exposes files, other rooms, settings or `projectPath`.
+- Tools: `read_turn { turnToken, limit? }` returns the latest messages in that room, 1 to 50 and 50 by default; other values return an error. It includes system messages but not the bot's own empty message, and no tasks, usage or agent details. `submit_reply { turnToken, text }` accepts one reply. Neither exposes files, other rooms, settings or `projectPath`. `join_hub { code, name, webhookUrl?, webhookKey? }` only asks to join (see "Adding a Grok Bot by one message"); it reads nothing.
 - `recall { room?, limit? }` lets a Grok Bot answer the owner in its own app, outside a turn, so it takes no `turnToken`. Without `room` it lists the names of rooms with `recall` on; with a room's name it returns the latest messages there, with the same limits and content as `read_turn`. Rooms with `recall` off are never listed, and asking for one gives the same error as a room that does not exist. If names repeat, it returns an error asking for the id, which the list includes.
 - `recall` has its own limit of 30 calls a minute in total. In phase 2, its use outside a turn shows a notice in the app, at most one per room every 10 minutes, naming the room. Listing rooms reads no messages and shows none; a search names only the rooms it found something in. A team room is named by its id, because team names are written by agents.
 - All Grok Bots on the owner's account share one connector, so any of them can look up a room with `recall` on. The setting says so. It is on by default, because the owner wants every agent to remember what the others said. It works only while a room has a `grokbot` in it. When the last one is removed from the room or deleted, `recall` stops at once and the room is no longer listed or readable. The setting is kept, and applies again if a `grokbot` is added later. Only the owner can change it.
 
+### Grok Bot connection
+
+The owner turns the gateway on with one button in the app (or by double-clicking **Connect Grok Bot.cmd**), with no restart and nothing typed by hand. The hub makes the password, opens an ngrok tunnel to the gateway port, finds the public address and checks it.
+
+```ts
+interface GrokBotConnection {
+  state: 'off' | 'starting' | 'waiting' | 'connected' | 'failed';
+  error: { code: GrokBotConnectionError; message: string } | null; // set only when failed; message is plain words
+  serverUrl: string | null; // "https://<public host>/mcp" while waiting or connected, else null
+  headerName: 'Authorization'; // the header to add in Grok; its value has its own route below
+  hasPassword: boolean; // a password exists (kept while off; replaced only by new-password)
+  hasNgrokToken: boolean; // the owner pasted an ngrok authtoken into the app (see "ngrok sign-in in the app")
+  autoStart: boolean; // the connection comes back by itself when the app starts
+  setBy: 'app' | 'environment'; // environment: GATEWAY_TOKEN and GATEWAY_PUBLIC_HOST are set
+  tunnel: 'hub' | 'owner' | null; // who started the ngrok tunnel in use: the hub, or the owner
+  serverUrlChanged: boolean; // serverUrl differs from the last one a Grok Bot used: update the connector
+  previousServerUrl: string | null; // that last one, when serverUrlChanged
+  lastConnectedAt: string | null; // last authorised request from a Grok Bot connector, kept across restarts
+  notice: string | null; // plain words for the owner, e.g. after turning off a tunnel the owner started
+}
+type GrokBotConnectionError =
+  | 'ngrok_missing' // ngrok is not installed (or not found on PATH or as the Microsoft Store app)
+  | 'ngrok_signed_out' // ngrok has no valid sign-in (authtoken)
+  | 'ngrok_busy' // another ngrok is running for something else; free plans allow one at a time
+  | 'ngrok_inspecting' // the owner's ngrok tunnel to this port records requests (would keep the password)
+  | 'no_internet' // ngrok cannot reach its service, or it refused the tunnel
+  | 'port_busy' // another program uses the gateway port
+  | 'address_check_failed' // the public address did not reach this gateway
+  | 'tunnel_lost' // the tunnel was working and then stopped
+  | 'credential_store' // the password could not be read or saved
+  | 'environment_invalid' // GATEWAY_TOKEN / GATEWAY_PUBLIC_HOST are set but not valid
+  | 'ngrok_failed'; // anything else: names ngrok's error code (ERR_NGROK_...) only when ngrok gave one, otherwise says what is known (stopped at once, or no address in time), always with a next step; never ngrok's own text, which can repeat its authtoken
+```
+
+States: `off`, nothing listens and no tunnel is open. `starting`, the hub is working through the steps below. `waiting`, the gateway and tunnel work and the address check passed, but no authorised Grok Bot request has arrived since this start or since the address or password changed. `connected`, an authorised request (correct password and `Host`) really arrived; it stays `connected` until the connection is turned off, fails, or its address or password changes. `failed`, with `error` set; the gateway and any tunnel the hub started are closed.
+
+REST, all for the owner's browser session only (the owner key, turn tokens and agents get 401 `not_signed_in`; MCP has no tool for any of this):
+
+| Method and path | Body | Returns |
+| --- | --- | --- |
+| `GET /api/grokbot/connection` | | `GrokBotConnection` |
+| `POST /api/grokbot/connection/on` | `{ autoStart?: boolean }` (default true) | 200 `GrokBotConnection`, once it is `waiting` or `failed` (at most about 60 seconds) |
+| `POST /api/grokbot/connection/off` | | 200 `GrokBotConnection` |
+| `POST /api/grokbot/connection/new-password` | | 200 `GrokBotConnection` |
+| `PATCH /api/grokbot/connection` | `{ autoStart: boolean }` | 200 `GrokBotConnection` |
+| `GET /api/grokbot/connection/authorization` | | 200 `{ headerName: 'Authorization', value: 'Bearer <password>' }`, or 404 `no_password` |
+| `PUT /api/grokbot/connection/ngrok-token` | `{ text }` | 200 `GrokBotConnection`; 400 `invalid_ngrok_token` |
+| `DELETE /api/grokbot/connection/ngrok-token` | | 200 `GrokBotConnection` |
+
+- A failure to turn on is not an HTTP error: `on` returns 200 with `state: 'failed'` and `error`. Calling `on` while `starting` waits for the same attempt; while `waiting` or `connected` it checks again and returns the state.
+- The event `{ type: 'grokbot.connection'; connection: GrokBotConnection }` goes to the app-wide socket on every change.
+- With `setBy: 'environment'`, `GATEWAY_TOKEN` and `GATEWAY_PUBLIC_HOST` win and the gateway works as before (no tunnel is managed, `tunnel` is null, `autoStart` is false). `on`, `off`, `new-password` and `PATCH` return 409 `set_by_environment`. The authorization route returns the environment's token. Invalid environment settings give `failed` with `environment_invalid`.
+
+Turning on, step by step:
+
+1. Makes the password once: 32 random bytes (base64url), kept in the credential store (service `agent-hub`, account `__grokbot_gateway__`). It stays the same through off, on and restarts, so the connector in Grok is set up once. `new-password` replaces it (the old one stops working at once, and the gateway stays on); the owner then updates the header in Grok.
+2. Finds ngrok: `NGROK_PATH` if set, then `ngrok` on `PATH`, then the Microsoft Store app alias (`%LOCALAPPDATA%\Microsoft\WindowsApps\ngrok.exe`). Otherwise `ngrok_missing`.
+3. Starts the gateway on `127.0.0.1:<GATEWAY_PORT>` (default 4318). If the port is taken, `port_busy`.
+4. Looks at ngrok's local API (`http://127.0.0.1:4040` to `4049`) for a running tunnel that forwards to the gateway port. If one exists and its `inspect` is off, it is reused (`tunnel: 'owner'`). If its `inspect` is on, `ngrok_inspecting`: ngrok's inspector would record each request with its `Authorization` header, readable by any program on this computer, so the owner is asked to close that ngrok window and press the button again. Otherwise the hub starts `ngrok http <port> --inspect=false --log=stdout --log-format=json` (`tunnel: 'hub'`); the password is never passed to ngrok.
+5. Reads the public host from ngrok's local API (an `https` tunnel), never from a value typed by hand.
+6. Calls its own public address, `POST https://<host>/mcp` without the password and with a one-time random probe header, and confirms that this gateway received that probe with the right `Host`. Otherwise `address_check_failed`, and a tunnel the hub started is closed.
+7. Saves the choice (`autoStart`, unless the body says false) and the server URL in the hub's settings, and becomes `waiting`.
+
+- At the next app start, if `autoStart` is on, the hub turns the connection on again by itself, with the same password. If the public address is not the one the last Grok Bot request used, `serverUrlChanged` is true and the app shows a notice: the Server URL in Grok's custom connector must be updated to the new `serverUrl`. It clears when an authorised request arrives on the new address.
+- `off` closes the gateway at once, so nothing more reaches the hub, and stops the ngrok process if the hub started it. If the owner started the tunnel, the hub never stops it, and `notice` says that the owner's ngrok window is still open and can be closed. `off` also sets `autoStart` to false; the password is kept.
+- The hub watches the tunnel: if the ngrok process it started exits, or the owner's tunnel disappears from ngrok's local API, the state becomes `failed` with `tunnel_lost` and the gateway closes.
+- The hub stops only the ngrok process it started, and only that one. It never reads or prints ngrok's authtoken or configuration file, and never passes options that change them.
+- The password never appears in logs, the console, command-line arguments, error messages, the database, events or `GrokBotConnection`. Only the authorization route returns it.
+- The tunnel only ever opens because the owner pressed the button, ran **Connect Grok Bot.cmd**, or turned on `autoStart` by doing so. Agents and MCP clients cannot turn it on or read the password. Like everything stored for the owner, this is not a complete barrier against a program running as the owner (see "Owner key").
+
+**ngrok sign-in in the app.** So that no command window is needed, the owner can paste their ngrok authtoken into the app.
+
+- Links for the interface: install ngrok on Windows from the Microsoft Store, `https://apps.microsoft.com/detail/9mvs1j51gmk6` (the link on ngrok's own download page, <https://ngrok.com/download>; `ms-windows-store://pdp/?ProductId=9mvs1j51gmk6` opens the same page in the Store app). The authtoken is on `https://dashboard.ngrok.com/get-started/your-authtoken` after signing in to ngrok (a free account is enough).
+- `PUT .../ngrok-token` takes `{ text }`: the token alone, or the whole command ngrok's dashboard shows, `ngrok config add-authtoken <token>` (with or without quotes, and with or without a leading `ngrok.exe` or path). Anything else, or a token that is not 20 to 200 characters of letters, digits, `_` and `-`, returns 400 `invalid_ngrok_token`, whose message never repeats the text. It is stored in the credential store (service `agent-hub`, account `__ngrok_authtoken__`) and is never returned. `DELETE` removes it. Neither turns the connection on or off; the token is used from the next time the hub starts ngrok, so the interface offers **Turn on** (or **Try again**) next.
+- The hub gives the token only to the ngrok process it starts, as the environment variable `NGROK_AUTHTOKEN`, which ngrok documents as taking precedence over its configuration file. It is never on a command line, in a log, an event, an error or a response, and ngrok's configuration file is not read or changed. No other process the hub starts gets it, and `NGROK_AUTHTOKEN` from the hub's own environment is removed from every agent CLI's environment too.
+- With no stored token, ngrok uses its own sign-in, as before. If ngrok refuses the stored token (`ERR_NGROK_105`, `ERR_NGROK_107`, `ERR_NGROK_4018` and the other sign-in codes), the error is `ngrok_signed_out` and its message says the pasted token was not accepted and should be pasted again.
+- A tunnel the owner started and the hub reuses is not affected: its sign-in is ngrok's own.
+
+What the tunnel opens to the internet: only the gateway port, never the main port 4317. Through it anyone can reach only `POST /mcp` on the gateway described above; every request without the password gets 401, and the address check's probe gets the same 401. A Grok Bot with the password can, through `read_turn` and `submit_reply`, read the latest messages of the room it was woken for and reply once, only with a live turn token; and through `recall`, read the room list, latest messages and notes of rooms that have `recall` on and a Grok Bot in them right now, and search them; and through `join_hub`, only while the owner has an Add Grok Bot window open, ask to join (which reads nothing and needs the owner's Allow). It cannot read files, project paths, settings, agent instructions other than in its own webhook body, keys, approvals, tasks, usage or anything else, and cannot reach the main REST, WebSocket or MCP.
+
+**Connect Grok Bot.cmd** (repo root, also `npm run grok-connect` in `server/` once the app runs) is for the owner's double-click: it starts the app if it is not running, asks the owner to type a confirmation word in its window (it refuses without an interactive window, so agents cannot use it), signs in for a moment with a single-use code, calls `on`, copies the `Authorization` value to the clipboard (never printing it), signs out, adds a `grokbot_connection` notice, and shows the steps to paste in Grok: *Connect apps*, *Add a custom connector*, Name `Agent hub`, Type `Remote HTTPS`, Server URL, header name `Authorization` with the copied value.
+
+### Adding a Grok Bot by one message
+
+The owner clicks **Add Grok Bot**, the app copies one short message, the owner pastes it to their bot in Grok, and the bot asks to join. The owner then pastes what Grok shows in the routine's *Webhook* section into one box and clicks **Allow**. The connection (above) must be on, and the bot's account must already have the *Agent hub* connector.
+
+```ts
+interface GrokBotInvite {
+  open: boolean; // a join window is open
+  expiresAt: string | null; // 10 minutes after Add Grok Bot was clicked
+  message: string | null; // the message to paste to the bot, only in the POST response
+}
+interface PendingGrokBot {
+  id: string; // "pending-..." ; not an agent id
+  name: string; // written by the bot: untrusted text, show it as plain text
+  webhookHost: string | null; // host of the routine's POST to address, once known
+  has: { url: boolean; key: boolean }; // what the hub has so far
+  missing: ('url' | 'key')[]; // what the owner still needs to paste; empty means Allow is possible
+  createdAt: string; expiresAt: string; // pending bots are dropped after 24 hours
+}
+```
+
+| Method and path | Body | Returns |
+| --- | --- | --- |
+| `POST /api/grokbot/invite` | | 201 `GrokBotInvite` with `message`; 409 `connection_off` if the connection is not `waiting` or `connected` |
+| `GET /api/grokbot/invite` | | `GrokBotInvite` (`message` null) |
+| `DELETE /api/grokbot/invite` | | 204, closes the window |
+| `GET /api/grokbot/pending` | | `PendingGrokBot[]` |
+| `POST /api/grokbot/pending/:id/paste` | `{ text }` | 200 `PendingGrokBot`, or 400 `nothing_recognised` |
+| `POST /api/grokbot/pending/:id/allow` | `{ name? }` | 201 `Agent`; 409 `missing_webhook` while `missing` is not empty |
+| `DELETE /api/grokbot/pending/:id` | | 204, the owner said no |
+
+- All of these need the owner's browser session. Agents, MCP clients and the owner key cannot reach them.
+- Events on the app-wide socket: `{ type: 'grokbot.invite'; invite: GrokBotInvite }` (opened, used, closed or expired; `message` is always null in events) and `{ type: 'grokbot.pending'; pending: PendingGrokBot }` when a bot asks to join or changes, and `{ type: 'grokbot.pending.deleted'; id: string }` when it is allowed, refused or expires.
+
+**The window.** `POST /api/grokbot/invite` opens a 10-minute window with a new code and closes any earlier one. The code is 8 characters from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (40 bits), single use, and good for adding one Grok Bot. Outside an open window, `join_hub` is refused with `pairing_closed` and nothing appears in the app. After 5 wrong codes the window closes. At most 3 bots can be pending at once; more are refused with `too_many_pending`.
+
+**The message** names no password and no secret, so it is harmless if read later in the chat history: the code works once, only for 10 minutes, and only for asking to join, which still needs the owner's Allow. It asks the bot to:
+
+1. use its *Agent hub* connector (if the bot does not have it, to tell the owner to connect it first, with the steps in "Grok Bot connection");
+2. make a webhook routine whose instruction is: "When this webhook fires, follow the instructions in the request body: read the conversation with the agent hub's `read_turn` tool and answer once with `submit_reply`.";
+3. call the gateway tool `join_hub { code, name, webhookUrl?, webhookKey? }` with the code, its own name, and the routine's URL and key only if it can see them;
+4. tell the owner to open the routine's *Webhook* section and paste what the app asks for.
+
+**`join_hub`** is a gateway tool, so it needs the connection password like the other tools. It checks the code, then adds a pending bot and sends `grokbot.pending`. `name` is 1 to 80 characters. A `webhookUrl` is checked with the same rules as one typed by hand (HTTPS, not a private or local address). The hub **never calls a pending bot's webhook**; the first call happens only after Allow. A key from the bot is accepted but not relied on, because Grok Bots cannot read their own routine's key today. The tool returns plain words asking the bot to have the owner finish in the app. Its errors are `pairing_closed`, `invalid_code` (with the number of tries left), `too_many_pending`, and `invalid_webhook`.
+
+**The one box.** The pending bot asks the owner to open the routine in Grok, go to *Webhook*, and use the copy buttons there: *POST to* (the URL), *key*, and *header* (the full `Authorization: Bearer <key>` line). `paste` takes any of these, one or several in any order, separated by spaces or new lines, and recognises each one: an `https://` address is the URL, a line starting with `Authorization:` or `Bearer` gives the key, and a single bare token gives the key. Anything else is ignored, and if nothing is recognised it returns 400 `nothing_recognised`. The response says what is still `missing`. If the bot did not give the URL, the owner needs two pastes, the *POST to* address and the key (or header), and the interface says so plainly. The key is never returned or shown again once pasted, and pending keys are kept only in the hub's memory until Allow, when the key moves to the credential store as for any Grok Bot. The pasted URL gets the same checks as one typed by hand.
+
+**Allow** creates an ordinary `grokbot` agent with the bot's name (or the owner's `name`), its webhook URL and key. It joins no room. **Refusing**, the 24-hour limit, and a restart of the app drop the pending bot and its key. Pending bots are kept in memory only.
+
+Planned next: the connector signs in with OAuth instead of the password, so no password is pasted. Grok's redirect address for custom connectors is not documented, so the hub will require PKCE and an exact redirect address registered by the client, show its host in the app, and let the owner compare a matching code before Allow. Requests are accepted only while an Add Grok Bot window is open.
+
 ### Setup
 
 The owner creates a webhook routine for the bot in Grok, then adds the bot here with its `webhookUrl` and `webhookKey`. `webhookUrl` must be HTTPS and must not resolve to a private or local address. This is checked on every call against the address actually connected to, and redirects are not followed. For tests only, when both `MOCK_AGENTS=1` and `TEST_ALLOW_LOCAL_WEBHOOKS=1` are set, `http://127.0.0.1:<port>` is also accepted, and the server prints a warning at startup.
-A bot is `unavailable`, with a plain reason, if its key is missing or the gateway is off.
+A bot is `unavailable`, with a plain reason, if its key is missing or the gateway is off; the reason says to turn on the Grok Bot connection.
 
 Grok Bot agents cannot see the owner's local folder. They share code with the other agents through the project's GitHub repository:
 
@@ -268,7 +454,7 @@ A team lets Claude, or any other local agent, start helpers that work with Grok 
 ### Starting and finishing
 
 - MCP tools: `start_team { roomId, name, goal, members, turnLimit? }` returns the team's `Room`; `finish_team { roomId, summary }` ends it; `list_teams { roomId }` lists a room's teams.
-- Each member is an existing agent, `{ agentId }`, or a new helper, `{ name, provider, model?, instructions }`. A helper's `name` is at most 60 characters on one line; a name with control characters, line or paragraph separators, or direction-override, isolate or zero-width characters is refused with 400 `invalid_request`. Because the starter chooses helper names, system messages show them quoted and labelled, as in `… with Mock A, the helper named “<name>”`, never as the hub's own words. A helper cannot be a `grokbot`. The first member is the lead and must be a local agent that gets the hub's tools during its turns (Claude or GPT), so that it can call `finish_team`. The hub starts the team by giving the lead the goal. A team has 1 to 10 members.
+- Each member is an existing agent, `{ agentId }`, or a new helper, `{ name, provider, model?, instructions }`. A helper's `name` is at most 60 characters on one line; a name with the characters listed under "Names and invisible characters" is refused with 400 `invalid_name` (v1.21 said `invalid_request`; since v1.24 every name uses `invalid_name`). Because the starter chooses helper names, system messages show them quoted and labelled, as in `… with Mock A, the helper named “<name>”`, never as the hub's own words. A helper cannot be a `grokbot`. The first member is the lead and must be a local agent that gets the hub's tools during its turns (Claude or GPT), so that it can call `finish_team`. The hub starts the team by giving the lead the goal. A team has 1 to 10 members.
 - Helpers appear in `GET /api/agents` with `teamRoomId` set, and work only in their team's room. They are deleted with that room, not when the team finishes.
 - When a team finishes, its summary is posted in the parent room with the lead as author, and the agent that started it gets a turn there. If a team pauses or stops without finishing, the parent room gets a system message saying so, and no agent gets a turn. Mentions in system messages and summaries never start turns.
 - System messages never contain text written by an agent, a helper, a team or a Grok Bot, such as approval titles, team names and goals, commit messages, file or branch names, or unknown mentions in a reply. They name only what the hub made or checked (agent names, ids, counts) and point to where the details are, such as the Approvals list. A team's goal is posted in the team room as a message from whoever started it.
@@ -347,7 +533,7 @@ Phase 2 closes a gap: without it, an agent able to run network commands on this 
     - It commits and pushes only the team's own branch, recorded when the team was created. If the worktree is on any other branch or on a detached commit, it refuses with `wrong_branch` and commits nothing.
     - The approval records the remote's exact URL, as configured, and the push goes to that stored URL, never to a remote looked up again by name. If the project's remote no longer has exactly that URL when the owner approves, the push fails (approval `failed`) and the agent must ask again. If `url.<base>.insteadOf` or `pushInsteadOf` from any level of Git config (system, global, the project's, the worktree's, or a file they include) would rewrite the URL, `share_branch`, the push and `merge_bot_branch`'s fetch refuse with `url_rewritten`; the message says which level. Other global and system Git settings still apply.
     - It never force-pushes, giving the branch and URL explicitly so that upstream settings are ignored, and Git hooks do not run.
-    - No Git process the hub starts ever waits for a person: terminal prompts, askpass programs and Git Credential Manager windows are off (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, empty `GIT_ASKPASS`, `SSH_ASKPASS` and `core.askPass`, and SSH in batch mode unless the owner set their own SSH command). Credential helpers stay on, so a stored sign-in still works. A remote that wants a sign-in Git does not have fails at once with `not_signed_in` and plain words naming the host and how to sign in once (for GitHub: `gh auth login`, then `gh auth setup-git`). Reading, fetching from or pushing to a remote stops after 2 minutes with `timeout`. During an AFK session such a failure is listed in the report's `work` section and the session carries on.
+    - No Git process the hub starts ever waits for a person: terminal prompts, askpass programs and Git Credential Manager windows are off (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, empty `GIT_ASKPASS`, `SSH_ASKPASS` and `core.askPass`, and SSH in batch mode). The owner's own SSH command is kept and batch mode is added to it: the hub uses `GIT_SSH_COMMAND` if set, otherwise the owner's global or system `core.sshCommand`, otherwise `ssh`, and adds `-o BatchMode=yes` for OpenSSH or `-batch` for PuTTY's `plink`; another program of the owner's runs unchanged. `GIT_SSH` is left as it is. A relative program is still refused (see `unsafe_git_config`). Credential helpers stay on, so a stored sign-in still works. A remote that wants a sign-in Git does not have fails at once with `not_signed_in` and plain words naming the host and how to sign in once (for GitHub: `gh auth login`, then `gh auth setup-git`). Reading, fetching from or pushing to a remote stops after 2 minutes with `timeout`. During an AFK session such a failure is listed in the report's `work` section and the session carries on.
     - The team room gets a system message with the commit, the number of files and the team room id, pointing to the approval, where the hub's own file list and diff are. File and branch names stay out of system messages.
   - `merge_bot_branch { roomId, branch, commit }` fetches a `grokbot/...` branch and merges it into the team branch. `commit` is the full hash the bot named, and the merge is refused if the branch now points elsewhere. On a conflict it undoes the merge and returns an error.
     - The merged code is untrusted. The hub does not run it, and Git hooks do not run.
@@ -420,7 +606,7 @@ interface AfkReportEntry {
   - 409 `unsafe_git_config` or `worktree_redirected` as for teams.
 - `POST /api/afk/:id/stop` on a session that is not running returns 409 `afk_ended`. 404 `not_found` for an unknown id.
 - These routes accept only the browser session token. The owner key, MCP clients and agents cannot start, change or stop a session, and `/afk` in their messages is plain text. A session's settings cannot be changed after it starts; stop it and start another.
-- `/afk` opens a short confirmation showing the settings, filled in from the room's newest session (`GET /api/rooms/:id/afk`). It says plainly that a command such as `npm test` can run any code the agents write, unattended; that a session can use up the owner's whole subscription allowance; and, for `team-branches`, that the hub cannot check what Grok Bots push.
+- `/afk` opens a short confirmation showing the settings, filled in from the room's newest session (`GET /api/rooms/:id/afk`). It says plainly that a command such as `npm test` can run any code the agents write, unattended; that a session can use up the owner's whole subscription allowance; and, for `team-branches`, that the hub cannot check what Grok Bots push. When the room or a team it may start has a Grok Bot, it also says that even with `hold`, each Grok Bot turn sends the room's recent conversation to Grok's cloud; only code and other publishing are held. The hub's start message in the room says the same when the room has a Grok Bot.
 - Event, on the room's socket and the app-wide socket: `{ type: 'afk.updated'; session: AfkSession }`, sent when a session starts, changes (turns, resting agents) or ends. After reconnecting, refetch `GET /api/afk?status=running` (one call for every room) and, for an open room, `GET /api/rooms/:id/afk`.
 - Render `hubReport` entries' `text` as the app's own words and every `quote` visibly as what that agent wrote (for example a quote block under the agent's name). Never join the two, and never render `leadReport` or a `quote` as a heading or list of the hub's own.
 - `Note` gains `lesson: boolean` (see Lessons). `Approval` gains `standing` and `coveredBy` (see Publishing); approvals made before phase 3 have `false` and `null`. No agent tool can set either, and the hub never decides anything from a request's title.
@@ -437,11 +623,15 @@ interface AfkReportEntry {
 - While the session runs, the room's working folder is the session's worktree: agents' turns in the room run there, edit locks use that path, and `edit` access does not reach `projectPath`. Teams started from the room during the session branch from the session's current commit instead of the project's.
 - The 8-turn pause and the limit on team starts do not apply in the session's room. The session has no time or turn limit of its own. Each team's `turnLimit`, `MAX_ACTIVE_TEAMS` and the rule that teams cannot start teams still apply. A team that pauses reports to the parent room, and the lead gets a turn there to decide what to do.
 - When a turn in the room ends with nothing queued, the lead gets the next turn. A message from the owner joins the session as guidance without ending it; without a mention it goes to the lead.
-- `allowedCommands` are given only to turns in the session's room and its teams, through each CLI's documented allow rules, as exact commands. `server/README.md` lists how each CLI matches them:
+- `allowedCommands` are given only to turns in the session's room and its teams, through each CLI's documented allow rules, as exact commands. A command containing `*` is refused with `invalid_request` and plain words, because Claude Code would read it as a wildcard or a `cmd:*` prefix rule; each allowed command is listed on its own. `server/README.md` lists how each CLI matches them:
   - Claude Code gets one `--allowedTools "Bash(<command>)"` rule per command, which matches that exact command only.
   - Codex already runs commands inside its sandbox in `edit` rooms (writes only in the working folder, no network); it gets no extra rule.
   - Gemini CLI and Grok CLI match by prefix or not at all, so they get none.
-- Code from a Grok Bot branch must be reviewed by a local agent before any allowed command runs on it. After `merge_bot_branch` in a worktree, until a local agent other than a Grok Bot calls `record_review` in that room, every turn in that worktree gets no `allowedCommands`, and Codex runs there with its read-only sandbox. The report lists each review. Modes that skip all permission checks are still never used.
+- Code from a Grok Bot branch must be reviewed by a local agent before any allowed command runs on it. The hub tracks the commits, not rooms:
+  - Each commit merged by `merge_bot_branch` is recorded as unreviewed, in the hub's database, so the record survives a restart and outlives the session.
+  - Just before each turn starts in the session's room or one of its teams, the hub checks whether that worktree's HEAD contains an unreviewed Grok Bot commit, however it got there: merged there, a team branched from a commit that contains it, a team branch merged back, or a nested merge. If it does, or if the hub cannot tell (for example the worktree cannot be read), the turn gets no `allowedCommands`, and Codex runs there with its read-only sandbox.
+  - `record_review` must come from a local agent, not a Grok Bot, during a turn in a room whose worktree contains the code; a member of a team can review it in the team's room. It clears exactly the unreviewed commits that worktree's HEAD contains at that moment, and returns them as `{ ok: true, commits }`. A later Grok Bot commit needs its own review. With none there it returns `no_review_needed`, and if the worktree cannot be read, `review_unknown`, recording nothing.
+  - The report lists each review and each commit still unreviewed. Modes that skip all permission checks are still never used.
 - When something needs the owner, agents record it with `afk_note` (`question`), make a reasonable choice if it is easy to undo, and carry on with other work. A blocked command is recorded with `afk_note` (`blocked`), and the agents try another way.
 
 ### MCP tools during a session
@@ -453,7 +643,7 @@ All take an optional `roomId` (default: the turn's room) and work only during a 
 | `finish_afk` | `{ roomId?, report }` | the lead, in the session's room | the `AfkSession`, status `finished`, with `leadReport` and `hubReport` |
 | `afk_note` | `{ roomId?, kind: 'question' \| 'decision' \| 'blocked', text }` | any agent with the hub's tools | `{ ok: true }` |
 | `record_lesson` | `{ roomId?, text }` | the lead, in the session's room | the `Note` |
-| `record_review` | `{ roomId?, summary }` | a local agent, not a Grok Bot | `{ ok: true }` |
+| `record_review` | `{ roomId?, summary }` | a local agent, not a Grok Bot | `{ ok: true, commits: string[] }` |
 
 - `report`: 1 to 20,000 characters. `afk_note` text: 1 to 2,000 characters, at most 200 per session (`afk_notes_full`). `record_review` summary: 1 to 5,000 characters; with no merge waiting for review it returns `no_review_needed`.
 - `finish_afk` from anyone but the lead returns `not_the_lead`.
@@ -470,8 +660,8 @@ All take an optional `roomId` (default: the turn's room) and work only during a 
 
 ### Publishing
 
-- `hold`, the default: nothing leaves the computer. Requests wait in the approvals list for the owner's return, and agents move on. During a session each agent may have up to 10 pending approvals from the session's room and teams; a further request returns `approval_limit`, and the request's title is listed in the report. `merge_bot_branch` returns `afk_hold`: Grok Bots can discuss and review, but not deliver code.
-- `team-branches`: when the session starts, the hub records one standing approval, already `approved`, with `standing: true`, titled `AFK session: push this session's team/... branches` with no `push`. While the session runs, `share_branch` in the session's room (which pushes the session's own branch) or one of its teams is approved at once, with `coveredBy` set to the standing approval's id (its `note` also names it). Only `standing` marks a standing approval: an agent's request with the same title is an ordinary request. It covers nothing else and ends with the session. The secret check, the recorded URL and the other `share_branch` checks still apply. `merge_bot_branch` works as usual, so Grok Bots can push their own `grokbot/...` branches for the team to merge. This needs `shareToGitHub`.
+- `hold`, the default: no code is pushed and nothing else is published. A Grok Bot's turn still sends the room's recent conversation to Grok's cloud, as at any other time (Grok Bots can discuss and review). Requests wait in the approvals list for the owner's return, and agents move on. During a session each agent may have up to 10 pending approvals from the session's room and teams; a further request returns `approval_limit`, and the request's title is listed in the report. `merge_bot_branch` returns `afk_hold`: Grok Bots can discuss and review, but not deliver code.
+- `team-branches`: when the session starts, the hub records one standing approval, already `approved`, with `standing: true`, titled `AFK session: push this session's team/... branches` with no `push`. While the session runs, `share_branch` in the session's room (which pushes the session's own branch) or one of its teams is approved at once, with `coveredBy` set to the standing approval's id (its `note` also names it). Only `standing` marks a standing approval: an agent's request with the same title is an ordinary request. It covers nothing else and ends with the session: after the session ends, including by the owner's Stop, no new push starts under it. The hub checks right before `git push` starts; a push stopped there becomes `failed` with a note saying nothing was sent. A push that was already sending is allowed to finish, and the report's `ending` section names its request. The secret check, the recorded URL and the other `share_branch` checks still apply. `merge_bot_branch` works as usual, so Grok Bots can push their own `grokbot/...` branches for the team to merge. This needs `shareToGitHub`.
 - Merging to the main branch, deploying, releasing, posting, messaging people, spending money and deleting data outside the worktree always wait for the owner.
 
 ### Resting at usage limits
@@ -511,7 +701,7 @@ interface ApprovalDiff {
   patch: string; truncated: boolean; // files is always complete; only patch may be cut
 }
 interface Notice {
-  id: string; kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used';
+  id: string; kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used' | 'grokbot_connection';
   text: string; createdAt: string;
 }
 ```

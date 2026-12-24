@@ -3,7 +3,7 @@ import type { Agent } from '../api/types';
 import { findMentionQuery, insertMention, mentionOptions, type MentionQuery } from '../lib/mentions';
 import { parseAfkCommand } from '../state/afk';
 import { Avatar, StatusDot } from './AgentAvatar';
-import { Safe } from '../lib/safeText';
+import { SafeName } from '../lib/safeText';
 
 interface Props {
   agents: Agent[];
@@ -139,7 +139,7 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
           {waitingGrokBots.map((a, i) => (
             <span key={a.id}>
               {i > 0 && ', '}
-              <Safe text={a.name} />
+              <SafeName text={a.name} />
             </span>
           ))}
           , but cannot cancel work already
@@ -187,7 +187,7 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
               >
                 {o.agent ? <Avatar name={o.agent.name} provider={o.agent.provider} size={22} /> : <span className="avatar avatar-all" aria-hidden="true">∗</span>}
                 <span className="mention-label">
-                  <Safe text={o.label} />
+                  <SafeName text={o.label} />
                 </span>
                 <code className="mention-id">@{o.id}</code>
                 {o.agent && <StatusDot agent={o.agent} />}

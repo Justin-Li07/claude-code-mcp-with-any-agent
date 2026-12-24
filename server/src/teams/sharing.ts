@@ -16,6 +16,7 @@
  * team worktree, its branch and the given remote branch. URLs in results and errors never carry
  * credentials, and secret findings never include the secret.
  */
+import { showInvisible as vis } from '../names.js';
 import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -441,10 +442,10 @@ async function requireTeamWorktree(t: TeamGitDirs, expectedBranch?: string): Pro
   const branch = lines(branchResult.stdout.toString('utf8'))[0];
   if (expectedBranch !== undefined) {
     if (branchResult.code !== 0 || !branch) {
-      throw new TeamSharingError('wrong_branch', `The worktree is on a detached commit, not on the team's branch ${expectedBranch}. Switch back to ${expectedBranch}; nothing was committed.`);
+      throw new TeamSharingError('wrong_branch', `The worktree is on a detached commit, not on the team's branch ${vis(expectedBranch)}. Switch back to ${vis(expectedBranch)}; nothing was committed.`);
     }
     if (branch !== expectedBranch) {
-      throw new TeamSharingError('wrong_branch', `The worktree is on ${branch}, not on the team's branch ${expectedBranch}. Switch back to ${expectedBranch}; nothing was committed.`);
+      throw new TeamSharingError('wrong_branch', `The worktree is on ${vis(branch)}, not on the team's branch ${vis(expectedBranch)}. Switch back to ${vis(expectedBranch)}; nothing was committed.`);
     }
   }
   if (branchResult.code !== 0 || !branch || !branch.startsWith('team/')) {
@@ -705,7 +706,7 @@ export async function commitTeamWorktree(options: { git: TeamGitDirs; message: s
     if (findings.length > 0) {
       throw new TeamSharingError(
         'secrets_found',
-        `Nothing was committed: ${findings.length} file(s) may contain secrets: ${findings.map((f) => f.file).join(', ')}.`,
+        `Nothing was committed: ${findings.length} file(s) may contain secrets: ${findings.map((f) => vis(f.file)).join(', ')}.`,
         { findings },
       );
     }
@@ -798,7 +799,7 @@ async function fetchObjects(cwd: TeamGitDirs, url: string, branch: string): Prom
     { timeoutMs: gitNetworkLimit.ms, remoteUrl: url, remoteWhat: 'nothing was fetched', noWorkTree: true },
   );
   if (result.code !== 0) {
-    throw new TeamSharingError('fetch_failed', `Could not fetch ${branch} from ${url}: ${result.stderr.trim()}`, {
+    throw new TeamSharingError('fetch_failed', `Could not fetch ${vis(branch)} from ${url}: ${result.stderr.trim()}`, {
       stderr: redactCredentials(result.stderr.trim()),
     });
   }
@@ -848,7 +849,7 @@ async function planPush(target: RemoteTarget): Promise<PushPlan> {
     if (!(await hasCommit(root, remoteTip))) {
       await fetchObjects(root, url, branch);
       if (!(await hasCommit(root, remoteTip))) {
-        throw new TeamSharingError('branch_moved', `The remote branch ${branch} moved while it was being read. Try again.`);
+        throw new TeamSharingError('branch_moved', `The remote branch ${vis(branch)} moved while it was being read. Try again.`);
       }
       state.localTips.push(remoteTip);
     }
@@ -971,7 +972,7 @@ export async function pushTeamCommit(target: RemoteTarget): Promise<PushResult> 
     throw new TeamSharingError(
       'secrets_found',
       `Nothing was pushed: ${scan.findings.length} file(s) in the commits to push may contain secrets: ${[
-        ...new Set(scan.findings.map((f) => f.file)),
+        ...new Set(scan.findings.map((f) => vis(f.file))),
       ].join(', ')}.`,
       { findings: scan.findings },
     );
@@ -1095,13 +1096,13 @@ export async function mergeBotBranch(target: MergeTarget): Promise<MergeResult> 
 
   const state = await readRemoteState(wt.t, url);
   const tip = state.heads.get(branch);
-  if (tip === undefined) throw new TeamSharingError('branch_not_found', `The remote has no branch ${branch}.`);
+  if (tip === undefined) throw new TeamSharingError('branch_not_found', `The remote has no branch ${vis(branch)}.`);
   if (tip !== commit) {
-    throw new TeamSharingError('branch_moved', `${branch} now points at ${tip}, not ${commit}; nothing was merged.`, { actual: tip });
+    throw new TeamSharingError('branch_moved', `${vis(branch)} now points at ${tip}, not ${commit}; nothing was merged.`, { actual: tip });
   }
   if (!(await hasCommit(wt.t, commit))) await fetchObjects(wt.t, url, branch);
   if (!(await hasCommit(wt.t, commit))) {
-    throw new TeamSharingError('branch_moved', `${branch} moved while fetching; ${commit} was not received. Nothing was merged.`);
+    throw new TeamSharingError('branch_moved', `${vis(branch)} moved while fetching; ${commit} was not received. Nothing was merged.`);
   }
 
   const before = wt.head;
@@ -1139,7 +1140,7 @@ export async function mergeBotBranch(target: MergeTarget): Promise<MergeResult> 
       );
     }
     if (conflicts.length > 0 || /conflict/i.test(`${result.stdout.toString('utf8')}${result.stderr}`)) {
-      throw new TeamSharingError('merge_conflict', `Merging ${branch} conflicts with the team branch; the merge was undone.`, {
+      throw new TeamSharingError('merge_conflict', `Merging ${vis(branch)} conflicts with the team branch; the merge was undone.`, {
         conflicts,
       });
     }

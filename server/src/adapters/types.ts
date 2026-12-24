@@ -5,6 +5,8 @@ export interface Detection {
   /** Plain words shown to the user when unavailable. */
   reason: string | null;
   model: string | null;
+  /** Why it is unavailable, for one-button setup. Missing means error. */
+  kind?: 'not_installed' | 'not_signed_in' | 'error';
 }
 
 export interface TurnInput {
@@ -73,6 +75,8 @@ export interface Driver {
   /** Checks whether the provider can run on this machine. */
   detect(): Promise<Detection>;
   run(input: TurnInput): Promise<TurnResult>;
+  /** Called when an agent is deleted, so anything it was given stops working at once. */
+  forgetAgent?(agentId: string): void;
 }
 
 /** Thrown for failures the user should read, such as a CLI error. */

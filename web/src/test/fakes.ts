@@ -151,6 +151,23 @@ export function fakeApi(hub: FakeHub, session: SessionStore = memorySession(TEST
     startAfk: notImpl,
     stopAfk: notImpl,
     clearLessons: notImpl,
+    agentOptions: notImpl,
+    refreshAgentOptions: notImpl,
+    grokbotSetNgrokToken: notImpl,
+    grokbotDeleteNgrokToken: notImpl,
+    grokbotInvite: notImpl,
+    grokbotOpenInvite: notImpl,
+    grokbotCloseInvite: notImpl,
+    grokbotPending: notImpl,
+    grokbotPaste: notImpl,
+    grokbotAllow: notImpl,
+    grokbotRefuse: notImpl,
+    grokbotConnection: notImpl,
+    grokbotConnectionOn: notImpl,
+    grokbotConnectionOff: notImpl,
+    grokbotNewPassword: notImpl,
+    grokbotSetAutoStart: notImpl,
+    grokbotAuthorization: notImpl,
   } as Api;
 }
 

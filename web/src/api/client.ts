@@ -1,5 +1,5 @@
 import { authHeader, isValidToken, memorySession, type SessionStore } from './session';
-import type { AfkPublish, AfkSession, Agent, Approval, ApprovalDiff, Message, Note, Notice, Provider, Room, Task, Usage } from './types';
+import type { AfkPublish, AfkSession, Agent, AgentOption, Approval, ApprovalDiff, GrokBotConnection, GrokBotInvite, Message, Note, Notice, PendingGrokBot, Provider, Room, Task, Usage } from './types';
 
 export interface AgentCreate {
   name: string;
@@ -13,6 +13,11 @@ export interface AgentCreate {
   webhookKey?: string;
 }
 export type AgentPatch = Partial<Omit<AgentCreate, 'provider'>>;
+/** Contract v1.20: one button. The hub fills in its defaults; without `another` an existing agent is returned. */
+export interface AgentQuickCreate {
+  provider: 'claude' | 'gpt' | 'gemini';
+  another?: true;
+}
 
 export interface RoomCreate {
   name: string;
@@ -131,7 +136,7 @@ export function createApi(opts: ApiOptions = {}) {
     session,
     health: () => request<{ ok: true; version: string }>('GET', '/health'),
     agents: () => request<Agent[]>('GET', '/agents'),
-    createAgent: (body: AgentCreate) => request<Agent>('POST', '/agents', body),
+    createAgent: (body: AgentCreate | AgentQuickCreate) => request<Agent>('POST', '/agents', body),
     updateAgent: (id: string, body: AgentPatch) => request<Agent>('PATCH', `/agents/${enc(id)}`, body),
     deleteAgent: (id: string) => request<void>('DELETE', `/agents/${enc(id)}`),
     rooms: () => request<Room[]>('GET', '/rooms'),
@@ -198,6 +203,43 @@ export function createApi(opts: ApiOptions = {}) {
     stopAfk: (id: string) => request<AfkSession>('POST', `/afk/${enc(id)}/stop`),
     /** Deletes every lesson in the room. */
     clearLessons: (roomId: string) => request<void>('DELETE', `/rooms/${enc(roomId)}/lessons`),
+
+    // Contract v1.20: one-button agents
+    agentOptions: () => request<AgentOption[]>('GET', '/agent-options'),
+    /** Checks every CLI again; resolves when done. */
+    refreshAgentOptions: () => request<AgentOption[]>('POST', '/agent-options/refresh', {}),
+
+    // Contract v1.19: Grok Bot connection
+    grokbotConnection: () => request<GrokBotConnection>('GET', '/grokbot/connection'),
+    /** Resolves once `waiting` or `failed`, which can take about a minute. There is no client timeout. */
+    grokbotConnectionOn: (body: { autoStart?: boolean } = {}) => request<GrokBotConnection>('POST', '/grokbot/connection/on', body),
+    grokbotConnectionOff: () => request<GrokBotConnection>('POST', '/grokbot/connection/off', {}),
+    grokbotNewPassword: () => request<GrokBotConnection>('POST', '/grokbot/connection/new-password', {}),
+    grokbotSetAutoStart: (autoStart: boolean) => request<GrokBotConnection>('PATCH', '/grokbot/connection', { autoStart }),
+    /**
+     * The Authorization value for Grok's custom connector. Call only to put it straight on the
+     * clipboard; never keep, show, log or store it. 404 no_password if there is none.
+     */
+    grokbotAuthorization: () => request<{ headerName: 'Authorization'; value: string }>('GET', '/grokbot/connection/authorization'),
+
+    // Contract v1.21: ngrok sign-in in the app
+    /**
+     * Stores the owner's ngrok authtoken (the token alone, or the dashboard's whole command).
+     * Write-only: pass it straight through; never keep, show, log or store it. 400 invalid_ngrok_token.
+     */
+    grokbotSetNgrokToken: (text: string) => request<GrokBotConnection>('PUT', '/grokbot/connection/ngrok-token', { text }),
+    grokbotDeleteNgrokToken: () => request<GrokBotConnection>('DELETE', '/grokbot/connection/ngrok-token'),
+
+    // Contract v1.22: adding a Grok Bot by one message
+    grokbotInvite: () => request<GrokBotInvite>('GET', '/grokbot/invite'),
+    /** Opens a 10-minute join window and returns the message. 409 connection_off. */
+    grokbotOpenInvite: () => request<GrokBotInvite>('POST', '/grokbot/invite', {}),
+    grokbotCloseInvite: () => request<void>('DELETE', '/grokbot/invite'),
+    grokbotPending: () => request<PendingGrokBot[]>('GET', '/grokbot/pending'),
+    /** The one box. Write-only text (it may hold the webhook key): never keep, show, log or store it. */
+    grokbotPaste: (id: string, text: string) => request<PendingGrokBot>('POST', `/grokbot/pending/${enc(id)}/paste`, { text }),
+    grokbotAllow: (id: string, name?: string) => request<Agent>('POST', `/grokbot/pending/${enc(id)}/allow`, name ? { name } : {}),
+    grokbotRefuse: (id: string) => request<void>('DELETE', `/grokbot/pending/${enc(id)}`),
   };
 }
 

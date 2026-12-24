@@ -8,7 +8,7 @@ import { NoticesButton } from '../features/notices';
 import { isTeamActive, isTeamEnded, TEAM_STATUS_LABEL, TEAM_STATUS_SHORT } from '../state/teams';
 import { go, type Route } from '../state/hooks';
 import { Wordmark } from './Logo';
-import { Safe } from '../lib/safeText';
+import { SafeName } from '../lib/safeText';
 
 interface Props {
   app: AppState;
@@ -50,7 +50,7 @@ export function Sidebar({ app, route, onNewRoom, onNavigate, onSignOut }: Props)
           </span>
           <span className="room-link-name">
             <span className="sr-only">Team named </span>
-            <Safe text={t.name} />
+            <SafeName text={t.name} />
           </span>
           <span className={`team-status team-status-${status}`} title={TEAM_STATUS_LABEL[status]}>
             {TEAM_STATUS_SHORT[status]}
@@ -84,7 +84,7 @@ export function Sidebar({ app, route, onNewRoom, onNavigate, onSignOut }: Props)
           }}
         >
           <span className="room-link-name">
-            <Safe text={n.room.name} />
+            <SafeName text={n.room.name} />
           </span>
           {app.afk[n.room.id]?.status === 'running' && (
             <span className="room-flag room-flag-afk" title="Away mode is running here">
@@ -271,7 +271,7 @@ function AfkRunningList({ app, activeId, onOpen }: { app: AppState; activeId: st
                 }}
               >
                 <span className="room-link-name">
-                  <Safe text={room.name} />
+                  <SafeName text={room.name} />
                 </span>
                 <span className="sidebar-afk-meta">
                   {formatElapsed(elapsedOf(s, now))}

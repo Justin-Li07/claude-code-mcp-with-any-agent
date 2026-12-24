@@ -30,28 +30,32 @@ describe('reveal', () => {
     expect(reveal('x\u202Ey\n', { multiline: true })).toBe('x[U+202E]y\n');
   });
 
-  it('keeps ordinary emoji sequences', () => {
-    for (const s of ['👩‍👩‍👧', '👍🏽', '❤️', '❤️‍🔥', '🏳️‍🌈', '🏴󠁧󠁢󠁥󠁮󠁧󠁿', '1️⃣', '🧑🏿‍💻']) expect(reveal(s)).toBe(s);
+  it('in text, marks zero-width joiners and non-joiners too (category Cf), but not variation selectors or skin tones', () => {
+    expect(reveal('👩\u200D💻')).toBe('👩[U+200D]💻');
+    expect(reveal('می\u200Cخواهم')).toBe('می[U+200C]خواهم');
+    expect(reveal('🏴\u{E0067}\u{E0062}\u{E007F}')).toBe('🏴[U+E0067][U+E0062][U+E007F]');
+    for (const s of ['❤️', '👍🏽', '1️⃣', '✌🏿']) expect(reveal(s)).toBe(s);
   });
 
-  it('keeps joiners inside words that need them', () => {
-    const hindi = 'क्‍ष'; // ka, virama, ZWJ, ssa
-    const persian = 'می‌خواهم'; // ZWNJ half-space
-    const malayalam = 'ന്‍'; // chillu with ZWJ
-    for (const s of [hindi, persian, malayalam]) expect(reveal(s)).toBe(s);
+  it('marks the invisible fillers in the contract list', () => {
+    for (const cp of [0x034f, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x3164, 0xffa0]) expect(reveal(`a${String.fromCodePoint(cp)}b`)).toBe(`a[U+${cp.toString(16).toUpperCase().padStart(4, '0')}]b`);
   });
 
-  it('shows joiners and selectors that join nothing', () => {
-    expect(reveal('\u200Dstart')).toBe('[U+200D]start');
-    expect(reveal('end\u200D')).toBe('end[U+200D]');
-    expect(reveal('a \u200D b')).toBe('a [U+200D] b');
-    expect(reveal('a\u200D\u200Db')).toBe('a[U+200D][U+200D]b');
-    expect(reveal('1\u200C2')).toBe('1[U+200C]2');
-    expect(reveal('\uFE0F')).toBe('[U+FE0F]');
-    expect(reveal('a \uFE0F')).toBe('a [U+FE0F]');
-    expect(reveal('\u{E0067}\u{E007F}')).toBe('[U+E0067][U+E007F]');
-    // A selector right after a token is not attached to anything visible.
-    expect(reveal('\u202E\uFE0F')).toBe('[U+202E][U+FE0F]');
+  it('in names, keeps exactly what the hub allows: ZWJ between emoji, ZWNJ between letters, flag tags', () => {
+    const name = { name: true };
+    for (const s of ['👩\u200D💻', '👩🏽\u200D💻', '❤️\u200D🔥', '🏳️\u200D🌈', 'می\u200Cخواهم', '🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}']) expect(reveal(s, name)).toBe(s);
+    expect(reveal('a\u200Db', name)).toBe('a[U+200D]b');
+    expect(reveal('\u200D👩', name)).toBe('[U+200D]👩');
+    expect(reveal('1\u200C2', name)).toBe('1[U+200C]2');
+    expect(reveal('team\u{E0041}', name)).toBe('team[U+E0041]');
+    expect(reveal('🏴\u{E0067}\u{E0062}', name)).toBe('🏴[U+E0067][U+E0062]');
+    expect(reveal('Eve\u202E', name)).toBe('Eve[U+202E]');
+  });
+
+  it('shows joiners that join nothing, in names as in text', () => {
+    expect(reveal('\u200Dstart', { name: true })).toBe('[U+200D]start');
+    expect(reveal('end\u200D', { name: true })).toBe('end[U+200D]');
+    expect(reveal('a \u200D b', { name: true })).toBe('a [U+200D] b');
   });
 
   it('a revealed token is not confused with the same text typed literally', () => {

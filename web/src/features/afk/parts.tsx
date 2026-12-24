@@ -25,7 +25,8 @@ export function AgentQuote({ quote, singleLine }: { quote: NonNullable<AfkReport
   const name = quote.agentName.trim();
   const who = name ? (
     <>
-      <Safe className="afk-quote-name" text={name} />
+      {/* A commit author (no agent id) is text, not a name: every hidden character is shown. */}
+      <Safe className="afk-quote-name" text={name} name={!!quote.agentId} />
       {quote.agentId && <code className="afk-quote-id">@{quote.agentId}</code>}
     </>
   ) : quote.agentId ? (

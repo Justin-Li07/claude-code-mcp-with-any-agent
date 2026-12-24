@@ -4,7 +4,7 @@ import { isLesson, LESSON_MAX_LENGTH, LESSONS_TOTAL_MAX, NOTE_MAX_LENGTH, NOTES_
 import { useStore } from '../../state/hooks';
 import type { RoomController } from '../../state/roomController';
 import './notes.css';
-import { Safe } from '../../lib/safeText';
+import { Safe, SafeName } from '../../lib/safeText';
 
 function when(iso: string) {
   const d = new Date(iso);
@@ -104,7 +104,7 @@ export function NoteItem({ note: n, controller, noun = 'note' }: { note: Note; c
         <span className="note-author">
           {byAgent ? (
             <>
-              Written by <Safe text={n.author.name} />
+              Written by <SafeName text={n.author.name} />
               {n.author.id && <code> @{n.author.id}</code>}
             </>
           ) : (

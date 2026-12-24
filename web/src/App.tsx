@@ -11,7 +11,7 @@ import { NoticeToasts } from './features/notices';
 import { SignedOutScreen, SigningInScreen, signInFailedText } from './features/signin';
 import { pendingApprovals } from './state/appController';
 import { go, useAppState, useRoute, useServices } from './state/hooks';
-import { isolate } from './lib/safeText';
+import { isolateName } from './lib/safeText';
 
 type Dialog = { kind: 'new-room' } | { kind: 'room-settings'; room: Room } | null;
 
@@ -28,7 +28,7 @@ export function App() {
 
   useEffect(() => {
     const room = route.name === 'room' ? app.rooms.find((r) => r.id === route.roomId) : undefined;
-    const page = room ? `${isolate(room.name)} · Tessera` : route.name === 'agents' ? 'Agents · Tessera' : route.name === 'approvals' ? 'Approvals · Tessera' : 'Tessera';
+    const page = room ? `${isolateName(room.name)} · Tessera` : route.name === 'agents' ? 'Agents · Tessera' : route.name === 'approvals' ? 'Approvals · Tessera' : 'Tessera';
     // The count in the tab title makes a waiting approval visible even from another tab.
     document.title = (pending.length ? `(${pending.length}) Approval needed · ` : '') + page;
   }, [route, app.rooms, pending.length]);

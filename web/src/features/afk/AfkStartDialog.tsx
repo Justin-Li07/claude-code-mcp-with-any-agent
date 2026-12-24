@@ -2,7 +2,7 @@ import { useId, useMemo, useState } from 'react';
 import type { AfkStart } from '../../api/client';
 import { AFK_GOAL_MAX, type AfkSession, type Agent, type Room } from '../../api/types';
 import { afkErrorText, canLead, checkCommands, draftFrom, startBlocks } from '../../state/afk';
-import { Safe, isolate } from '../../lib/safeText';
+import { SafeName, isolateName } from '../../lib/safeText';
 
 interface Props {
   room: Room;
@@ -114,13 +114,13 @@ export function AfkStartDialog({ room, agents, sessions, sessionsLoaded, running
           {leads.length === 0 && <option value="">No agent here can lead</option>}
           {leads.map((a) => (
             <option key={a.id} value={a.id}>
-              {isolate(a.name)} (@{a.id})
+              {isolateName(a.name)} (@{a.id})
             </option>
           ))}
         </select>
         <span id={`${id}-lead-hint`} className="tf-hint muted">
           The lead plans, hands out work, and decides when the goal is done.
-          {others.length > 0 && ` ${others.map((a) => isolate(a.name)).join(', ')} can help but cannot lead.`}
+          {others.length > 0 && ` ${others.map((a) => isolateName(a.name)).join(', ')} can help but cannot lead.`}
         </span>
       </div>
 
@@ -201,7 +201,7 @@ export function AfkStartDialog({ room, agents, sessions, sessionsLoaded, running
               {grokBots.map((a, i) => (
                 <span key={a.id}>
                   {i > 0 && ', '}
-                  <Safe text={a.name} />
+                  <SafeName text={a.name} />
                 </span>
               ))}{' '}
               {grokBots.length === 1 ? 'is' : 'are'} in this room. Each of {grokBots.length === 1 ? 'its' : 'their'} turns sends the room&rsquo;s
@@ -212,7 +212,7 @@ export function AfkStartDialog({ room, agents, sessions, sessionsLoaded, running
             <li className="afk-confirm-warn">
               <strong>The app cannot check what Grok Bots push.</strong>{' '}
               {grokBots.length > 0
-                ? `${grokBots.map((a) => isolate(a.name)).join(', ')} can push their own grokbot/… branches, and the hub cannot see what is in them.`
+                ? `${grokBots.map((a) => isolateName(a.name)).join(', ')} can push their own grokbot/… branches, and the hub cannot see what is in them.`
                 : 'If a Grok Bot joins, it can push its own grokbot/… branches, and the hub cannot see what is in them.'}
             </li>
           )}

@@ -3,7 +3,7 @@ import type { AfkSession, Agent, Approval } from '../../api/types';
 import { routeHash } from '../../state/hooks';
 import { afkErrorText, elapsedOf, formatElapsed, formatWhen, statusLabel, statusMeaning } from '../../state/afk';
 import { agentName, useNow } from './parts';
-import { Safe } from '../../lib/safeText';
+import { Safe, SafeName } from '../../lib/safeText';
 
 interface RunningProps {
   session: AfkSession;
@@ -122,7 +122,7 @@ export function AfkFacts({ session: s, agents }: { session: AfkSession; agents: 
     <dl className="afk-facts">
       <dt>Lead</dt>
       <dd>
-        <Safe text={agentName(agents, s.leadId)} /> <code>@{s.leadId}</code>
+        <SafeName text={agentName(agents, s.leadId)} /> <code>@{s.leadId}</code>
       </dd>
       <dt>Branch</dt>
       <dd>
@@ -142,7 +142,7 @@ export function AfkFacts({ session: s, agents }: { session: AfkSession; agents: 
           <ul className="afk-turns">
             {turns.map((t) => (
               <li key={t.agentId}>
-                <Safe text={agentName(agents, t.agentId)} />: {t.turns}
+                <SafeName text={agentName(agents, t.agentId)} />: {t.turns}
               </li>
             ))}
           </ul>
@@ -156,7 +156,7 @@ export function AfkFacts({ session: s, agents }: { session: AfkSession; agents: 
           <ul className="afk-turns">
             {s.restingAgents.map((r) => (
               <li key={r.agentId}>
-                <Safe text={agentName(agents, r.agentId)} />: {r.until ? `back about ${formatWhen(r.until)}` : 'return time unknown; the hub tries again after an hour'}
+                <SafeName text={agentName(agents, r.agentId)} />: {r.until ? `back about ${formatWhen(r.until)}` : 'return time unknown; the hub tries again after an hour'}
               </li>
             ))}
           </ul>

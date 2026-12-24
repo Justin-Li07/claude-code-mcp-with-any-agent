@@ -204,12 +204,55 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     ['GET', /^\/api\/afk$/, (_m, _b, q) => [200, hub.listAllAfk(q.get('status'))]],
     ['POST', /^\/api\/afk\/([^/]+)\/stop$/, (m) => [200, hub.stopAfk(dec(m[1]))]],
     ['DELETE', /^\/api\/rooms\/([^/]+)\/lessons$/, (m) => (hub.clearLessons(dec(m[1])), [204])],
+    // Contract v1.20: one-button agents.
+    ['GET', /^\/api\/agent-options$/, () => [200, hub.agentOptions.list()]],
+    [
+      'POST',
+      /^\/api\/agent-options\/refresh$/,
+      async () => {
+        if (hub.agentOptions.failRefreshNext) {
+          hub.agentOptions.failRefreshNext = false;
+          throw new HubError(500, 'internal', 'The check failed');
+        }
+        return [200, await hub.agentOptions.refresh()];
+      },
+    ],
+    // Contract v1.19: Grok Bot connection. Browser session only; nothing here logs the password.
+    ['GET', /^\/api\/grokbot\/connection$/, () => [200, hub.grokbot.view()]],
+    ['PATCH', /^\/api\/grokbot\/connection$/, (_m, b) => [200, hub.grokbot.patch(b)]],
+    ['POST', /^\/api\/grokbot\/connection\/on$/, async (_m, b) => [200, await hub.grokbot.on(b)]],
+    ['POST', /^\/api\/grokbot\/connection\/off$/, () => [200, hub.grokbot.off()]],
+    ['POST', /^\/api\/grokbot\/connection\/new-password$/, () => [200, hub.grokbot.newPassword()]],
+    ['GET', /^\/api\/grokbot\/connection\/authorization$/, () => [200, hub.grokbot.authorization()]],
+    ['PUT', /^\/api\/grokbot\/connection\/ngrok-token$/, (_m, b) => [200, hub.grokbot.setNgrokToken(b)]],
+    ['DELETE', /^\/api\/grokbot\/connection\/ngrok-token$/, () => [200, hub.grokbot.deleteNgrokToken()]],
+    // Contract v1.22: adding a Grok Bot by one message. Nothing here logs a pasted text or key.
+    ['GET', /^\/api\/grokbot\/invite$/, () => [200, hub.pairing.inviteView()]],
+    ['POST', /^\/api\/grokbot\/invite$/, () => [201, hub.pairing.openInvite()]],
+    ['DELETE', /^\/api\/grokbot\/invite$/, () => (hub.pairing.closeInvite(), [204])],
+    ['GET', /^\/api\/grokbot\/pending$/, () => [200, hub.pairing.listPending()]],
+    ['POST', /^\/api\/grokbot\/pending\/([^/]+)\/paste$/, (m, b) => [200, hub.pairing.paste(dec(m[1]), b.text)]],
+    ['POST', /^\/api\/grokbot\/pending\/([^/]+)\/allow$/, (m, b) => [201, hub.pairing.allow(dec(m[1]), b.name)]],
+    ['DELETE', /^\/api\/grokbot\/pending\/([^/]+)$/, (m) => (hub.pairing.refuse(dec(m[1])), [204])],
   ];
   const controlRoutes: [string, RegExp, Handler][] = [
     ['POST', /^\/__fake\/drop-sockets$/, (_m, b) => [200, { dropped: dropSockets(b.roomId as string | null | undefined) }]],
     ['POST', /^\/__fake\/fail-next$/, (_m, b) => (failNext(b as unknown as FailRule), [204])],
     ['POST', /^\/__fake\/lose-deltas$/, (_m, b) => (hub.loseNextDeltas(Number(b.count ?? 1)), [204])],
     ['POST', /^\/__fake\/grokbot-delay$/, (_m, b) => (hub.setGrokbotDelay(Number(b.ms ?? 0)), [204])],
+    ['POST', /^\/__fake\/agent-options$/, (_m, b) => [200, hub.agentOptions.control(b)]],
+    ['POST', /^\/__fake\/grokbot-connection$/, (_m, b) => [200, hub.grokbot.control(b)]],
+    // A bot calling the gateway tool join_hub; and the pairing's clock and restarts.
+    ['POST', /^\/__fake\/grokbot-join$/, (_m, b) => [200, hub.pairing.join(b)]],
+    [
+      'POST',
+      /^\/__fake\/grokbot-pairing$/,
+      (_m, b) => {
+        const r = hub.pairing.control(b);
+        if (b.restart) dropSockets();
+        return [200, r];
+      },
+    ],
     ['POST', /^\/__fake\/credential-store$/, (_m, b) => (hub.setCredentialStoreDown(b.down === true), [204])],
     // Phase 2: what agents, MCP clients and server/ commands would do.
     ['POST', /^\/__fake\/sign-in-link$/, () => [200, { url: signInLink() }]],

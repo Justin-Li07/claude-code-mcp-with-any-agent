@@ -39,7 +39,7 @@ export function attachWebSocket(server: Server, hub: Hub, port: () => number, au
   };
 
   const onEvent = (ev: HubEvent, scope: EventScope) => {
-    const appWide = ev.type.startsWith('agent.') || ev.type.startsWith('room.') || ev.type.startsWith('approval.') || ev.type.startsWith('afk.') || ev.type === 'notice';
+    const appWide = ev.type.startsWith('agent.') || ev.type.startsWith('room.') || ev.type.startsWith('approval.') || ev.type.startsWith('afk.') || ev.type === 'notice' || ev.type === 'agent-options.updated' || ev.type.startsWith('grokbot.');
     if (appWide) for (const ws of appSockets) send(ws, ev);
     if (ev.type.startsWith('agent.')) {
       // Room views show agent status too.

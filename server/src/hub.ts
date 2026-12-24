@@ -10,7 +10,7 @@ import { folderKey, TurnLocks } from './locks.js';
 import { resolveMentions } from './mentions.js';
 import { buildPrompt } from './prompt.js';
 import type { SecretStore } from './secrets.js';
-import type { Access, AfkSession, Agent, Approval, ApprovalDiff, ApprovalStatus, Author, HubEvent, MemoryHit, Message, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
+import type { Access, AfkSession, Agent, AgentOption, Approval, ApprovalDiff, ApprovalStatus, Author, HubEvent, MemoryHit, Message, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
 import {
   buildHubReport,
   commandsField,
@@ -34,6 +34,7 @@ import {
   type AfkInternal,
   type ReportContext,
 } from './afk.js';
+import { cleanName, firstUnsafeChar, unsafeNameMessage } from './names.js';
 import { noKeepAwake, type KeepAwake } from './awake.js';
 import { HubError } from './types.js';
 import { checkWebhookUrl } from './webhook-url.js';
@@ -60,6 +61,37 @@ const SEEDED = [
   { id: 'grok', name: 'Grok', provider: 'grok' },
   { id: 'gpt', name: 'GPT', provider: 'gpt' },
 ] as const;
+/** One-button options: the providers offered, in order, with their supported setup steps. */
+const OPTION_PROVIDERS: { provider: AgentOption['provider']; name: string; setup: AgentOption['setup'] }[] = [
+  {
+    provider: 'claude',
+    name: 'Claude',
+    setup: {
+      install: { text: 'Install Claude Code', command: null, url: 'https://code.claude.com/docs' },
+      signIn: { text: 'Run claude once and sign in with your Claude plan', command: 'claude', url: null },
+    },
+  },
+  {
+    provider: 'gpt',
+    name: 'GPT',
+    setup: {
+      install: { text: 'Install Codex CLI', command: 'npm install -g @openai/codex', url: null },
+      signIn: { text: 'Sign in with your ChatGPT plan', command: 'codex login', url: null },
+    },
+  },
+  {
+    provider: 'gemini',
+    name: 'Gemini',
+    setup: {
+      install: { text: 'Install Gemini CLI', command: 'npm install -g @google/gemini-cli', url: null },
+      signIn: {
+        text: 'Run gemini once and choose "Sign in with Google", with a Google AI Pro or Ultra account (free accounts no longer work)',
+        command: 'gemini',
+        url: null,
+      },
+    },
+  },
+];
 const MOCKS = [
   { id: 'mock-a', name: 'Mock A' },
   { id: 'mock-b', name: 'Mock B' },
@@ -188,15 +220,24 @@ function refuseApiKey(body: Record<string, unknown>): void {
     throw new HubError(400, 'api_key_not_supported', 'Agents cannot use API keys. Every agent uses its own CLI sign-in with your plan');
 }
 
-/** Characters never allowed in a helper's name: controls, separators, direction and zero-width marks. */
-const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/;
+/**
+ * The one check for a name the owner types or an agent chooses (PROTOCOL: Names and invisible
+ * characters): 1 to `max` characters, with no control, line-separator, direction or invisible
+ * characters, refused with plain words.
+ */
+function checkedName(v: unknown, max: number, label = 'The name'): string {
+  if (typeof v !== 'string') throw new HubError(400, 'invalid_name', `${label} must be text of 1 to ${max} characters`);
+  const bad = firstUnsafeChar(v.trim());
+  if (bad) throw new HubError(400, 'invalid_name', unsafeNameMessage(bad, label));
+  const name = v.trim();
+  const n = Array.from(name).length;
+  if (n < 1 || n > max) throw new HubError(400, 'invalid_name', `${label} must be 1 to ${max} characters`);
+  return name;
+}
 
-/** A helper's name, chosen by whoever starts the team (possibly an agent): one plain line of at most 60 characters. */
+/** A helper's name, chosen by whoever starts the team (possibly an agent): at most 60 characters. */
 function helperNameField(v: unknown): string {
-  if (typeof v === 'string' && UNSAFE_NAME_CHARS.test(v))
-    throw new HubError(400, 'invalid_request', 'A helper name cannot contain control, line-break, direction or zero-width characters');
-  if (typeof v !== 'string' || !v.trim() || v.trim().length > 60) throw new HubError(400, 'invalid_name', 'A helper name must be 1 to 60 characters');
-  return v.trim();
+  return checkedName(v, 60, 'A helper name');
 }
 
 /** A push whose result the hub could not confirm: the commit may or may not be on the remote. */
@@ -210,10 +251,14 @@ function cap(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** Agent and team names: at most 80 characters. */
 function nameField(v: unknown): string {
-  if (typeof v !== 'string' || !v.trim() || v.trim().length > 80)
-    throw new HubError(400, 'invalid_name', 'name must be 1 to 80 characters');
-  return v.trim();
+  return checkedName(v, 80);
+}
+
+/** Room names: at most 200 characters. */
+function roomNameField(v: unknown): string {
+  return checkedName(v, 200, 'The room name');
 }
 
 /**
@@ -321,8 +366,20 @@ export class Hub extends EventEmitter {
     }
   }
 
+  private detecting: Promise<void> | null = null;
+  private lastOptions = '';
+
   /** Re-runs provider detection and announces changes. */
-  async detect(): Promise<void> {
+  detect(): Promise<void> {
+    if (this.detecting) return this.detecting;
+    this.detecting = this.runDetect().finally(() => {
+      this.detecting = null;
+      this.emitOptionsIfChanged();
+    });
+    return this.detecting;
+  }
+
+  private async runDetect(): Promise<void> {
     const providers = Object.keys(this.drivers) as Provider[];
     await Promise.all(
       providers.map(async (p) => {
@@ -336,6 +393,40 @@ export class Hub extends EventEmitter {
       }),
     );
     for (const a of this.visibleAgents()) this.emitAgent(a.id);
+  }
+
+  private emitOptionsIfChanged(): void {
+    const options = this.agentOptions();
+    const key = JSON.stringify(options);
+    if (key === this.lastOptions) return;
+    this.lastOptions = key;
+    this.emitEvent({ type: 'agent-options.updated', options }, null);
+  }
+
+  /** One entry each for claude, gpt and gemini: whether it is ready, and how to set it up. */
+  agentOptions(): AgentOption[] {
+    const agents = this.store.listAgents();
+    return OPTION_PROVIDERS.map(({ provider, name, setup }) => {
+      const d = this.detecting ? undefined : this.detections.get(provider);
+      const state: AgentOption['state'] = !d ? 'checking' : d.available ? 'ready' : d.kind ?? 'error';
+      return {
+        provider,
+        state,
+        reason: d && !d.available ? d.reason ?? 'Not available' : null,
+        version: null,
+        defaults: { id: this.makeAgentId(name, provider), name, model: null },
+        agentIds: agents.filter((a) => a.provider === provider && !a.teamRoomId).map((a) => a.id),
+        setup,
+      };
+    });
+  }
+
+  /** Checks every CLI again, then returns the options. */
+  async refreshAgentOptions(): Promise<AgentOption[]> {
+    const run = this.detect();
+    this.emitOptionsIfChanged(); // checking
+    await run;
+    return this.agentOptions();
   }
 
   /** The model an agent of this provider uses when it has none set, if known. */
@@ -1745,6 +1836,11 @@ export class Hub extends EventEmitter {
     }
   }
 
+  /** Checks a Grok Bot webhook URL with the rules for one typed by hand. */
+  checkGrokBotWebhook(v: unknown): Promise<string> {
+    return this.validWebhookUrl(v);
+  }
+
   private async validWebhookUrl(v: unknown): Promise<string> {
     if (typeof v !== 'string' || !v.trim()) throw new HubError(400, 'invalid_webhook', 'webhookUrl is required for a Grok Bot');
     const problem = await checkWebhookUrl(v.trim(), this.allowUnsafeWebhooks);
@@ -1752,8 +1848,34 @@ export class Hub extends EventEmitter {
     return v.trim();
   }
 
+  /**
+   * Creates an agent. `{ provider }` alone (claude, gpt or gemini) uses the defaults and returns the
+   * owner's existing agent of that provider instead, if there is one (created: false);
+   * `another: true` always adds one.
+   */
   async createAgent(body: Record<string, unknown>): Promise<Agent> {
+    return (await this.createAgentFull(body)).agent;
+  }
+
+  async createAgentFull(body: Record<string, unknown>): Promise<{ agent: Agent; created: boolean }> {
     refuseApiKey(body);
+    if (body.another !== undefined && typeof body.another !== 'boolean') throw new HubError(400, 'invalid_request', 'another must be true or false');
+    const opt = OPTION_PROVIDERS.find((o) => o.provider === body.provider);
+    const providerOnly = !!opt && Object.keys(body).every((k) => k === 'provider' || k === 'another');
+    if (providerOnly) {
+      if (body.another !== true) {
+        const existing = this.store.listAgents().find((a) => a.provider === opt.provider && !a.teamRoomId);
+        if (existing) return { agent: this.getAgent(existing.id)!, created: false };
+      }
+      body = { provider: opt.provider, name: opt.name };
+    } else if (body.another !== undefined) {
+      const { another: _a, ...rest } = body;
+      body = rest;
+    }
+    return { agent: await this.createAgentFromFields(body), created: true };
+  }
+
+  private async createAgentFromFields(body: Record<string, unknown>): Promise<Agent> {
     const name = nameField(body.name);
     const provider = body.provider as Provider;
     if (!PROVIDERS.includes(provider) || (provider === 'mock' && !this.mockAgents))
@@ -1781,6 +1903,7 @@ export class Hub extends EventEmitter {
     }
     this.store.insertAgent({ id, name, provider, model, instructions, webhookUrl, teamRoomId: null, createdAt: nowIso() });
     this.emitAgent(id);
+    this.emitOptionsIfChanged();
     return this.getAgent(id)!;
   }
 
@@ -1820,6 +1943,27 @@ export class Hub extends EventEmitter {
     const a = this.record(id);
     if (!a) throw new HubError(404, 'not_found', 'No such agent');
     if (a.provider === 'mock' && !a.teamRoomId) throw new HubError(409, 'builtin_agent', 'Mock agents cannot be deleted');
+    // An AFK session it leads cannot finish without it: it ends as stopped, as if the owner had
+    // stopped it (its turns are cancelled and its teams stop), and the report says why.
+    for (const sess of [...this.afkRunning.values()]) {
+      if (sess.status !== 'running' || sess.leadId !== id) continue;
+      await this.endAfk(sess, 'stopped', `The owner deleted its lead, ${this.sysName(id)}, so the session could not go on.`, true);
+    }
+    // A team it leads cannot finish without it: stop the team (its work stays) and tell the parent room.
+    for (const r of this.store.listRooms()) {
+      if (!r.team || teamEnded(r) || this.store.getTeamInternal(r.id)?.leadId !== id) continue;
+      this.setTeam(r.id, { status: 'stopped' });
+      this.expireApprovals((x) => x.roomId === r.id, 'The team was stopped');
+      const rt = this.runtimes.get(r.id);
+      if (rt) {
+        this.dropQueued(rt, () => true, 'The team was stopped');
+        rt.running?.abort.abort();
+      }
+      this.postSystem(r.team.parentRoomId, `Team ${r.id} was stopped because its lead @${a.id} was deleted. Its work is kept.`);
+      this.activateTeams();
+    }
+    // Its pending approvals can no longer be acted on.
+    this.expireApprovals((x) => x.agentId === id, 'The agent was deleted');
     // Stop its turns and drop its queued turns everywhere.
     for (const [roomId, rt] of this.runtimes) {
       this.dropQueued(rt, (q) => q.agentId === id, 'The agent was deleted');
@@ -1839,6 +1983,7 @@ export class Hub extends EventEmitter {
         }
       }
     }
+    this.drivers[a.provider]?.forgetAgent?.(id);
     if (a.provider === 'grokbot') {
       try {
         await this.secrets.delete(id);
@@ -1850,6 +1995,7 @@ export class Hub extends EventEmitter {
     this.store.deleteAgent(id);
     this.busy.delete(id);
     this.emitEvent({ type: 'agent.deleted', agentId: id }, null);
+    this.emitOptionsIfChanged();
   }
 
   // Rooms --------------------------------------------------------------------------------------
@@ -1939,7 +2085,7 @@ export class Hub extends EventEmitter {
   }
 
   createRoom(body: Record<string, unknown>): Room {
-    const name = str(body.name, 'name', { max: 200 }).trim();
+    const name = roomNameField(body.name);
     const agentIds = this.agentIdsField(body.agentIds);
     const projectPath = body.projectPath == null || body.projectPath === '' ? null : validateProjectPath(body.projectPath);
     const access = body.access === undefined ? 'read' : this.accessField(body.access);
@@ -1969,7 +2115,7 @@ export class Hub extends EventEmitter {
   updateRoom(id: string, body: Record<string, unknown>): Room {
     const room = this.mustRoom(id);
     const fields: { name?: string; agentIds?: string[]; access?: Access; recall?: boolean; shareToGitHub?: boolean; webAccess?: boolean } = {};
-    if (body.name !== undefined) fields.name = str(body.name, 'name', { max: 200 }).trim();
+    if (body.name !== undefined) fields.name = roomNameField(body.name);
     if (body.agentIds !== undefined) fields.agentIds = this.agentIdsField(body.agentIds, id);
     if (body.shareToGitHub !== undefined) fields.shareToGitHub = boolField(body.shareToGitHub, 'shareToGitHub');
     if (body.webAccess !== undefined) fields.webAccess = boolField(body.webAccess, 'webAccess');
@@ -2607,7 +2753,7 @@ export class Hub extends EventEmitter {
   }
 }
 
-/** An MCP client's self-chosen name on one line: control characters removed, at most 60 characters. */
+/** An MCP client's self-chosen name: invisible and direction characters removed, at most 60 characters. */
 function cleanClientName(name: string): string {
-  return name.replace(new RegExp(UNSAFE_NAME_CHARS.source + '+', 'g'), ' ').replace(/\s+/g, ' ').trim().slice(0, 60).trim();
+  return cleanName(name, 60);
 }

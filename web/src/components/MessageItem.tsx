@@ -5,7 +5,7 @@ import { Avatar } from './AgentAvatar';
 import { GrokBotWaiting } from './GrokBotWaiting';
 import { Markdown } from './Markdown';
 import { SystemText } from './SystemText';
-import { Safe, isolate } from '../lib/safeText';
+import { SafeName, isolateName } from '../lib/safeText';
 
 export const MessageItem = memo(function MessageItem({ message, agent }: { message: Message; agent?: Agent }) {
   const m = message;
@@ -27,7 +27,7 @@ export const MessageItem = memo(function MessageItem({ message, agent }: { messa
       <div className="msg-main">
         <div className="msg-head">
           <span className="msg-author">
-            <Safe text={m.author.name} />
+            <SafeName text={m.author.name} />
           </span>
           {!isUser && m.author.id && <span className="msg-id">@{m.author.id}</span>}
           <time className="msg-time" dateTime={m.createdAt}>
@@ -40,7 +40,7 @@ export const MessageItem = memo(function MessageItem({ message, agent }: { messa
           {m.text && <Markdown text={m.text} />}
           {streaming && !m.text && isGrokBot && <GrokBotWaiting since={m.createdAt} />}
           {streaming && !m.text && !isGrokBot && (
-            <span className="typing" role="status" aria-label={`${isolate(m.author.name)} is thinking`}>
+            <span className="typing" role="status" aria-label={`${isolateName(m.author.name)} is thinking`}>
               <i />
               <i />
               <i />

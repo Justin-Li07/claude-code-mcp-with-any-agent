@@ -1,6 +1,6 @@
 import type { Approval, Agent, Room } from '../../api/types';
 import { routeHash } from '../../state/hooks';
-import { isolate } from '../../lib/safeText';
+import { isolateName } from '../../lib/safeText';
 
 /**
  * Shown at the top of every screen while anything waits for a decision, so it cannot be missed
@@ -10,9 +10,9 @@ export function ApprovalsBar({ pending, agents, rooms, roomId }: { pending: Appr
   if (pending.length === 0) return null;
   const here = roomId ? pending.filter((a) => a.roomId === roomId).length : 0;
   const first = pending[pending.length - 1]; // oldest waiting
-  const who = isolate(agents.find((a) => a.id === first.agentId)?.name ?? first.agentId);
+  const who = isolateName(agents.find((a) => a.id === first.agentId)?.name ?? first.agentId);
   const foundRoom = rooms.find((r) => r.id === first.roomId);
-  const where = foundRoom ? isolate(foundRoom.name) : 'a deleted room';
+  const where = foundRoom ? isolateName(foundRoom.name) : 'a deleted room';
   const text =
     pending.length === 1
       ? `${who} is waiting for your approval in ${where}.`

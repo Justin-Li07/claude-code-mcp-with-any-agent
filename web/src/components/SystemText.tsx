@@ -3,7 +3,7 @@ import type { AppState } from '../state/appController';
 import { routeHash, ServicesContext } from '../state/hooks';
 import { Store } from '../state/store';
 import { TEAM_STATUS_SHORT } from '../state/teams';
-import { Safe, reveal } from '../lib/safeText';
+import { SafeName, reveal } from '../lib/safeText';
 import { STATUS_LABEL } from '../features/approvals/ApprovalCard';
 
 const NO_APP = new Store<AppState | null>(null);
@@ -36,7 +36,7 @@ function plain(text: string, key: number): ReactNode {
     out.push(
       <span key={`${key}-${at}`}>
         “
-        <Safe text={m[1]} />
+        <SafeName text={m[1]} />
         ”
       </span>,
     );
@@ -87,7 +87,7 @@ export function SystemText({ text }: { text: string }) {
       <a key={at} className="sys-ref" href={routeHash({ name: 'room', roomId: room.id })} title={`Open ${room.team ? 'the team' : 'the room'}. Its name is ${room.team ? 'written by an agent' : 'the room name'}.`}>
         <span className="sys-ref-kind">{room.team ? 'Team' : 'Room'}</span>
         <q className="sys-ref-name">
-          <Safe text={shortName(room.name)} />
+          <SafeName text={shortName(room.name)} />
         </q>
         {room.team && <span className={`team-status team-status-${room.team.status}`}>{TEAM_STATUS_SHORT[room.team.status]}</span>}
       </a>,

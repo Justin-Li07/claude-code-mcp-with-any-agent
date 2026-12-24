@@ -101,7 +101,15 @@ export type HubEvent =
   | { type: 'note.deleted'; roomId: string; noteId: string } // room socket
   | { type: 'notice'; notice: Notice } // app-wide socket only
   // Phase 3
-  | { type: 'afk.updated'; session: AfkSession }; // room socket and app-wide socket
+  | { type: 'afk.updated'; session: AfkSession } // room socket and app-wide socket
+  // Contract v1.19
+  | { type: 'grokbot.connection'; connection: GrokBotConnection } // app-wide socket, on every change
+  // Contract v1.20
+  | { type: 'agent-options.updated'; options: AgentOption[] } // app-wide socket, after a check that changed anything
+  // Contract v1.22: adding a Grok Bot by one message (app-wide socket)
+  | { type: 'grokbot.invite'; invite: GrokBotInvite } // message is always null in events
+  | { type: 'grokbot.pending'; pending: PendingGrokBot }
+  | { type: 'grokbot.pending.deleted'; id: string };
 
 /** WebSocket close code: room is missing or deleted. Never reconnect after it. */
 export const CLOSE_ROOM_GONE = 4404;
@@ -234,7 +242,7 @@ export const NOTES_PER_ROOM = 100;
 export interface Notice {
   id: string;
   /** recall_used: a Grok Bot used recall outside a turn; at most one per room every 10 minutes, naming the room. */
-  kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used';
+  kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used' | 'grokbot_connection';
   text: string;
   createdAt: string;
 }
@@ -307,4 +315,107 @@ export const LESSONS_TOTAL_MAX = 10000;
 
 export function isLesson(n: Note): boolean {
   return n.lesson === true;
+}
+
+// ------------------------------------------------------------------ contract v1.19: Grok Bot connection
+
+/** Why turning on the Grok Bot connection failed. Others may appear; show plain help and `message`. */
+export type GrokBotConnectionError =
+  | 'ngrok_missing'
+  | 'ngrok_signed_out'
+  | 'ngrok_busy'
+  | 'ngrok_inspecting'
+  | 'no_internet'
+  | 'port_busy'
+  | 'address_check_failed'
+  | 'tunnel_lost'
+  | 'credential_store'
+  | 'environment_invalid'
+  | 'ngrok_failed';
+
+export const GROKBOT_CONNECTION_ERRORS: GrokBotConnectionError[] = [
+  'ngrok_missing',
+  'ngrok_signed_out',
+  'ngrok_busy',
+  'ngrok_inspecting',
+  'no_internet',
+  'port_busy',
+  'address_check_failed',
+  'tunnel_lost',
+  'credential_store',
+  'environment_invalid',
+  'ngrok_failed',
+];
+
+/** The gateway that lets Grok Bots read and answer, turned on from the app. Never holds the password. */
+export interface GrokBotConnection {
+  state: 'off' | 'starting' | 'waiting' | 'connected' | 'failed';
+  /** Set only when failed. `message` is plain words from the hub, but treat it as untrusted text. */
+  error: { code: GrokBotConnectionError | (string & {}); message: string } | null;
+  /** "https://<public host>/mcp" while waiting or connected, else null. Untrusted text from ngrok. */
+  serverUrl: string | null;
+  headerName: 'Authorization';
+  hasPassword: boolean;
+  /** Contract v1.21: the owner pasted an ngrok authtoken into the app. The token is never returned. */
+  hasNgrokToken: boolean;
+  autoStart: boolean;
+  setBy: 'app' | 'environment';
+  tunnel: 'hub' | 'owner' | null;
+  serverUrlChanged: boolean;
+  previousServerUrl: string | null;
+  lastConnectedAt: string | null;
+  notice: string | null;
+}
+
+// ------------------------------------------------------------------ contract v1.20: one-button agents
+
+export type OptionProvider = 'claude' | 'gpt' | 'gemini';
+
+export interface SetupStep {
+  /** Plain words from the hub. Show as text. */
+  text: string;
+  /** A command to copy, or null. */
+  command: string | null;
+  /** A link, or null. */
+  url: string | null;
+}
+
+/** One provider the owner can add with one button. Always claude, gpt, gemini, in that order. */
+export interface AgentOption {
+  provider: OptionProvider;
+  state: 'ready' | 'not_installed' | 'not_signed_in' | 'checking' | 'error';
+  /** Plain words from the hub; null when ready. */
+  reason: string | null;
+  version: string | null;
+  /** id is free right now; model null = provider default. */
+  defaults: { id: string; name: string; model: string | null };
+  /** The owner's existing agents of this provider (not team helpers). */
+  agentIds: string[];
+  setup: { install: SetupStep; signIn: SetupStep };
+}
+
+// ------------------------------------------------------------------ contract v1.22: adding a Grok Bot by one message
+
+export interface GrokBotInvite {
+  /** A join window is open. */
+  open: boolean;
+  /** 10 minutes after Add Grok Bot was clicked. */
+  expiresAt: string | null;
+  /** The message to paste to the bot: only in the POST response, null everywhere else. Holds no secret. */
+  message: string | null;
+}
+
+export interface PendingGrokBot {
+  /** "pending-..."; not an agent id. */
+  id: string;
+  /** Written by the bot: untrusted text, shown as plain text only. */
+  name: string;
+  /** Host of the routine's POST to address, once known. */
+  webhookHost: string | null;
+  has: { url: boolean; key: boolean };
+  /** What the owner still needs to paste; empty means Allow is possible. */
+  missing: ('url' | 'key')[];
+  createdAt: string;
+  /** Pending bots are dropped after 24 hours. */
+  expiresAt: string;
 }

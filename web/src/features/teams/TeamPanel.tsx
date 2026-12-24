@@ -3,7 +3,7 @@ import type { Room, Team } from '../../api/types';
 import { routeHash, useAppState, useServices } from '../../state/hooks';
 import { isTeamActive, TEAM_STATUS_LABEL, teamsOf } from '../../state/teams';
 import './teams.css';
-import { Safe, isolate } from '../../lib/safeText';
+import { Safe, SafeName, isolateName } from '../../lib/safeText';
 
 /** Where the team's status leaves the owner, in plain words. */
 function statusHelp(t: Team): string | null {
@@ -54,12 +54,12 @@ export function TeamPanel({ room }: { room: Room & { team: Team } }) {
           started from{' '}
           {parent ? (
             <a href={routeHash({ name: 'room', roomId: parent.id })}>
-              <Safe text={parent.name} />
+              <SafeName text={parent.name} />
             </a>
           ) : (
             'a deleted room'
           )}{' '}
-          by <Safe text={t.startedBy.name} />
+          by <SafeName text={t.startedBy.name} />
           {t.branch && (
             <>
               {' '}
@@ -99,9 +99,9 @@ export function TeamPanel({ room }: { room: Room & { team: Team } }) {
       {help && <p className={`team-help ${t.status === 'paused' ? 'team-help-alert' : ''}`}>{help}</p>}
       <details className="team-goal">
         <summary>
-          Goal, written by <Safe text={t.startedBy.name} />
+          Goal, written by <SafeName text={t.startedBy.name} />
         </summary>
-        <AgentText label={`Written by ${isolate(t.startedBy.name)}. Not checked by the app.`} text={t.goal} />
+        <AgentText label={`Written by ${isolateName(t.startedBy.name)}. Not checked by the app.`} text={t.goal} />
       </details>
       {t.summary && (
         <div className="team-summary">
@@ -140,7 +140,7 @@ export function RoomTeams({ roomId }: { roomId: string }) {
             <a href={routeHash({ name: 'room', roomId: t.id })} className="room-team-link">
               <span className="team-tag">Team</span>
               <span className="room-team-name">
-                <Safe text={t.name} />
+                <SafeName text={t.name} />
               </span>
               <span className={`team-status team-status-${t.team.status}`}>{TEAM_STATUS_LABEL[t.team.status].split(':')[0]}</span>
             </a>

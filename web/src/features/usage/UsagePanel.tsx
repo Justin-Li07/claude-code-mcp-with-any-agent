@@ -2,7 +2,7 @@ import { useId } from 'react';
 import type { Agent, Usage } from '../../api/types';
 import '../agents/forms.css';
 import './usage.css';
-import { Safe, isolate } from '../../lib/safeText';
+import { SafeName, isolateName } from '../../lib/safeText';
 
 export interface UsagePanelProps {
   /** As a list or keyed by agent id (RoomState.usage works as is). */
@@ -71,8 +71,8 @@ export function UsagePanel(props: UsagePanelProps) {
             <tbody>
               {rows.map((u) => (
                 <tr key={u.agentId}>
-                  <th scope="row" className="up-agent" title={isolate(byId.get(u.agentId)?.name ?? `@${u.agentId}`)}>
-                    <Safe text={byId.get(u.agentId)?.name ?? `@${u.agentId}`} />
+                  <th scope="row" className="up-agent" title={isolateName(byId.get(u.agentId)?.name ?? `@${u.agentId}`)}>
+                    <SafeName text={byId.get(u.agentId)?.name ?? `@${u.agentId}`} />
                   </th>
                   <td className="up-num">{fmt.format(u.turns)}</td>
                   <td className="up-num">{unknownCell(u.inputTokens)}</td>

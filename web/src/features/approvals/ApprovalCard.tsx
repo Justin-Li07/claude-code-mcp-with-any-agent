@@ -6,7 +6,7 @@ import { isCoveredPush, isStandingApproval } from '../../state/afk';
 import { Avatar, PROVIDER_LABEL } from '../../components/AgentAvatar';
 import { routeHash } from '../../state/hooks';
 import { DiffView } from './DiffView';
-import { Safe, isolate } from '../../lib/safeText';
+import { Safe, SafeName, isolateName } from '../../lib/safeText';
 
 export interface ApprovalCardProps {
   approval: Approval;
@@ -171,7 +171,7 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
       <header className="approval-head">
         <h3 id={headId} className="approval-kind">
           {standing ? 'Away mode: team branch pushes approved in advance' : enforced ? 'Push to GitHub' : 'Publish something'}
-          <span className="sr-only"> requested by {isolate(agentName)}</span>
+          <span className="sr-only"> requested by {isolateName(agentName)}</span>
         </h3>
         {standing ? (
           <span className="badge badge-warn" title="Recorded by the hub when you started away mode with team-branches.">
@@ -200,7 +200,7 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
           <dd className="approval-who">
             <Avatar name={agentName} provider={agent?.provider} size={22} />
             <span>
-              <Safe text={agentName} /> <code>@{a.agentId}</code>
+              <SafeName text={agentName} /> <code>@{a.agentId}</code>
               {agent && <span className="muted"> · {PROVIDER_LABEL[agent.provider]}</span>}
               {agent?.teamRoomId && <span className="muted"> · team helper</span>}
               {!agent && <span className="muted"> · agent no longer exists</span>}
@@ -216,11 +216,11 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
                   <>
                     <span className="sys-ref-kind">Team</span>
                     <q className="sys-ref-name">
-                      <Safe text={room.name} />
+                      <SafeName text={room.name} />
                     </q>
                   </>
                 ) : (
-                  <Safe text={room.name} />
+                  <SafeName text={room.name} />
                 )}
               </a>
             ) : (
@@ -295,9 +295,9 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
         </section>
       )}
 
-      <section className="agent-text" aria-label={`Written by ${isolate(agentName)}`}>
+      <section className="agent-text" aria-label={`Written by ${isolateName(agentName)}`}>
         <p className="agent-text-label">
-          Written by <Safe text={agentName} />. Not checked by the app.
+          Written by <SafeName text={agentName} />. Not checked by the app.
         </p>
         <p className="agent-text-title">
           <Safe text={a.title} />

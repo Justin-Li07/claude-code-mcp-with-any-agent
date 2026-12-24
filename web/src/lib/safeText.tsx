@@ -1,44 +1,57 @@
 /**
- * Display-only safety for text the hub passes through unchanged (agent, helper, team and room names,
- * request titles, branch names, commit messages, authors, file paths).
+ * Display-only safety for text the hub passes through (contract v1.25, "Names and invisible
+ * characters"). Never use these on a value that is sent back to the hub.
  *
- * The rule:
- * - Control, format and invisible characters are shown as a visible token such as [U+202E]:
- *   C0/C1 controls and DEL (Cc), format characters (Cf: direction marks, embeddings, overrides and
- *   isolates, zero-width space, word joiner, BOM, soft hyphen, tags…), line and paragraph separators
- *   (Zl, Zp) and the other default-ignorable code points (Hangul fillers, variation selectors…).
- * - In multi-line text, a line feed, a CR LF pair and a tab stay as they are. In a single-line value
- *   (a name, a branch, a path, a title) they are shown as tokens too.
- * - Three things are kept, because ordinary emoji and scripts need them and they can only join or
- *   restyle the characters next to them:
- *   - a zero-width joiner or non-joiner (U+200D, U+200C) directly between two visible characters that
- *     are letters, marks or emoji (family emoji, Indic conjuncts, Persian half-spaces), or directly
- *     after a combining mark such as a virama, even at the end of a word (Malayalam chillu);
- *   - a variation selector (U+FE00–FE0F, U+E0100–E01EF) directly after a visible character;
- *   - tag characters (U+E0020–E007F) in an emoji tag sequence: right after a black flag U+1F3F4 or
- *     another kept tag, as in the flags of England, Scotland and Wales.
- *   Anything else invisible is shown, even when the text is otherwise ordinary.
+ * The characters, exactly the contract's list: controls (Cc, including tab and line breaks), line
+ * and paragraph separators (U+2028, U+2029), format characters (Cf: direction marks, embeddings,
+ * overrides and isolates, zero-width space and joiners, word joiner, BOM, soft hyphen, tags…) and the
+ * invisible fillers U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164 and U+FFA0. Each is shown as a
+ * visible, marked token such as [U+202E]. Variation selectors and skin tones are ordinary characters.
  *
- * Isolation: <Safe> renders the result in a <bdi>, so right-to-left text cannot move the words around
- * it. Attributes (aria-label, title) and other plain strings cannot hold a <bdi>: use isolate(), which
- * wraps the revealed text in FIRST STRONG ISOLATE … POP DIRECTIONAL ISOLATE.
+ * Two rules:
+ * - Text that is not a name (approval titles and details, branch names, commit messages and authors,
+ *   file paths, diffs, notes, report quotes): every character in the list is shown, zero-width
+ *   joiners and non-joiners included, so nothing can hide there. In multi-line text a line feed, a
+ *   CR LF pair and a tab stay as they are.
+ * - Names (agents, helpers, teams, rooms): the hub refuses or cleans these characters, but allows,
+ *   and so this keeps, a zero-width joiner between two emoji (👩‍💻), a zero-width non-joiner between
+ *   letters (Persian), and the tags of a flag sequence from 🏴 to U+E007F. This is the hub's own rule
+ *   (server/src/names.ts), so a name shows here exactly as the hub accepted it.
  *
- * Never use these on a value that is sent back to the hub: they change only what is displayed.
+ * Isolation: <Safe> and <SafeName> render in a <bdi>, so right-to-left text cannot move the words
+ * around it. Attributes (aria-label, title) and other plain strings cannot hold a <bdi>: isolate()
+ * and isolateName() wrap the revealed text in FIRST STRONG ISOLATE … POP DIRECTIONAL ISOLATE.
  */
 import type { ReactNode } from 'react';
 
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
-const JOINABLE = /[\p{L}\p{M}\p{Extended_Pictographic}\p{Emoji_Modifier}]/u;
-const MARK = /\p{M}/u;
-const ZWJ = 0x200d;
-const ZWNJ = 0x200c;
-const BLACK_FLAG = 0x1f3f4;
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u034F\u115F\u1160\u17B4\u17B5\u3164\uFFA0]/u;
+const EMOJI_BEFORE_ZWJ = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u20E3]/u;
+const EMOJI = /\p{Extended_Pictographic}/u;
+const LETTER_OR_MARK = /[\p{L}\p{M}]/u;
+const LETTER = /\p{L}/u;
+const BLACK_FLAG = '\u{1F3F4}';
+const TAG_END = 0xe007f;
 
-function isVariationSelector(cp: number) {
-  return (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xe0100 && cp <= 0xe01ef);
-}
 function isTag(cp: number) {
   return cp >= 0xe0020 && cp <= 0xe007f;
+}
+
+/** The hub's exceptions for names: a character in the list that is allowed where it stands. */
+function allowedInName(chars: string[], i: number): boolean {
+  const c = chars[i];
+  const prev = chars[i - 1];
+  const next = chars[i + 1];
+  if (c === '\u200D') return !!prev && !!next && EMOJI_BEFORE_ZWJ.test(prev) && EMOJI.test(next);
+  if (c === '\u200C') return !!prev && !!next && LETTER_OR_MARK.test(prev) && LETTER.test(next);
+  const cp = c.codePointAt(0)!;
+  if (isTag(cp)) {
+    let start = i;
+    while (start > 0 && isTag(chars[start - 1].codePointAt(0)!)) start--;
+    let end = i;
+    while (end + 1 < chars.length && isTag(chars[end + 1].codePointAt(0)!)) end++;
+    return chars[start - 1] === BLACK_FLAG && chars[end].codePointAt(0) === TAG_END && end > start;
+  }
+  return false;
 }
 
 export function token(cp: number): string {
@@ -46,8 +59,10 @@ export function token(cp: number): string {
 }
 
 export interface SafeOptions {
-  /** Keep line feeds, CR LF pairs and tabs (multi-line text such as commit messages). */
+  /** Keep line feeds, CR LF pairs and tabs (multi-line text such as commit messages and details). */
   multiline?: boolean;
+  /** A name: keep what the hub allows in names (joiners in emoji and scripts, flag tags). */
+  name?: boolean;
 }
 
 /** One piece of displayed text: as written, or a token standing for one hidden character. */
@@ -58,36 +73,21 @@ export interface SafePart {
 
 /** Splits text into visible runs and tokens for hidden characters. */
 export function revealParts(text: string, opts: SafeOptions = {}): SafePart[] {
-  const cps = Array.from(text);
+  const chars = Array.from(text);
   const parts: SafePart[] = [];
   let run = '';
-  // Whether each character was kept as written (tokens are not visible characters to join to).
-  const kept: boolean[] = [];
-  const push = (t: string) => (run += t);
-  const hide = (cp: number) => {
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i];
+    let keep = !INVISIBLE.test(c);
+    if (!keep && opts.multiline) keep = c === '\n' || c === '\t' || (c === '\r' && chars[i + 1] === '\n');
+    if (!keep && opts.name) keep = allowedInName(chars, i);
+    if (keep) {
+      run += c;
+      continue;
+    }
     if (run) parts.push({ text: run, hidden: false });
     run = '';
-    parts.push({ text: token(cp), hidden: true });
-  };
-  for (let i = 0; i < cps.length; i++) {
-    const ch = cps[i];
-    const cp = ch.codePointAt(0)!;
-    const prev = i > 0 && kept[i - 1] ? cps[i - 1] : null;
-    let keep: boolean;
-    if (!HIDDEN.test(ch)) keep = true;
-    else if (ch === '\n' || ch === '\t') keep = !!opts.multiline;
-    else if (ch === '\r') keep = !!opts.multiline && cps[i + 1] === '\n';
-    else if (cp === ZWJ || cp === ZWNJ) {
-      const next = cps[i + 1];
-      keep = !!prev && ((!!next && JOINABLE.test(prev) && JOINABLE.test(next)) || MARK.test(prev));
-      // A variation selector between the emoji and the joiner, as in ❤️‍🔥.
-      if (!keep && prev && next && i >= 2 && kept[i - 2] && isVariationSelector(prev.codePointAt(0)!)) keep = JOINABLE.test(cps[i - 2]) && JOINABLE.test(next);
-    } else if (isVariationSelector(cp)) keep = !!prev && !HIDDEN.test(prev) && !/\s/u.test(prev);
-    else if (isTag(cp)) keep = !!prev && (prev.codePointAt(0) === BLACK_FLAG || (isTag(prev.codePointAt(0)!) && prev.codePointAt(0) !== 0xe007f));
-    else keep = false;
-    kept.push(keep);
-    if (keep) push(ch);
-    else hide(cp);
+    parts.push({ text: token(c.codePointAt(0)!), hidden: true });
   }
   if (run) parts.push({ text: run, hidden: false });
   return parts;
@@ -105,6 +105,11 @@ export function isolate(text: string, opts: SafeOptions = {}): string {
   return `\u2068${reveal(text, opts)}\u2069`;
 }
 
+/** isolate() for a name. */
+export function isolateName(name: string): string {
+  return isolate(name, { name: true });
+}
+
 /** True if displaying the text changes anything (there is something hidden in it). */
 export function hasHidden(text: string, opts: SafeOptions = {}): boolean {
   return revealParts(text, opts).some((p) => p.hidden);
@@ -114,8 +119,8 @@ export function hasHidden(text: string, opts: SafeOptions = {}): boolean {
  * Hub-passed text in the page: isolated in a <bdi>, with hidden characters shown as marked tokens.
  * Put it inside the caller's own element (code, q, strong) where one is wanted.
  */
-export function Safe({ text, multiline, className }: { text: string; multiline?: boolean; className?: string }): ReactNode {
-  const parts = revealParts(text, { multiline });
+export function Safe({ text, multiline, name, className }: { text: string; multiline?: boolean; name?: boolean; className?: string }): ReactNode {
+  const parts = revealParts(text, { multiline, name });
   return (
     <bdi className={className}>
       {parts.map((p, i) =>
@@ -129,4 +134,9 @@ export function Safe({ text, multiline, className }: { text: string; multiline?:
       )}
     </bdi>
   );
+}
+
+/** <Safe> for a name (agent, helper, team or room). */
+export function SafeName({ text, className }: { text: string; className?: string }): ReactNode {
+  return <Safe text={text} name className={className} />;
 }
