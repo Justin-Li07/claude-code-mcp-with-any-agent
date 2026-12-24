@@ -22,7 +22,7 @@
 import { showInvisible as vis } from '../names.js';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { promises as fs, rmdirSync } from 'node:fs';
+import { promises as fs, rmdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -230,7 +230,16 @@ let sshCache: { key: string; at: number; value: string | null } | null = null;
  * findUnsafeGitConfig before a team's Git runs.
  */
 function ownerSshCommand(env: NodeJS.ProcessEnv): string | null {
-  const key = [env.GIT_CONFIG_GLOBAL, env.GIT_CONFIG_SYSTEM, env.GIT_CONFIG_NOSYSTEM, env.HOME, env.USERPROFILE].join('\0');
+  // A change to the owner's global config file is seen at once; the system file within 2 seconds.
+  const globalFile = env.GIT_CONFIG_GLOBAL || path.join(env.HOME || env.USERPROFILE || os.homedir(), '.gitconfig');
+  let stamp = '';
+  try {
+    const st = statSync(globalFile);
+    stamp = `${st.mtimeMs}:${st.size}`;
+  } catch {
+    // No global config file.
+  }
+  const key = [globalFile, stamp, env.GIT_CONFIG_SYSTEM, env.GIT_CONFIG_NOSYSTEM].join('\0');
   if (sshCache && sshCache.key === key && Date.now() - sshCache.at < 2_000) return sshCache.value;
   let value: string | null = null;
   for (const scope of ['--global', '--system']) {
