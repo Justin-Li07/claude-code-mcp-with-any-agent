@@ -1,6 +1,9 @@
+import { existsSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
 import type { Hub } from './hub.js';
 import { checkMainRequest } from './security.js';
+import { serveMissingApp, serveStatic } from './static.js';
 import { HubError } from './types.js';
 
 const MAX_BODY = 1024 * 1024;
@@ -65,6 +68,8 @@ export interface MainHandlerOptions {
   port: () => number;
   /** Handles /mcp after the security checks. */
   mcp: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  /** Folder of the built web app, or null. */
+  webDist?: string | null;
 }
 
 /** Builds the request handler for REST under /api and MCP at /mcp. */
@@ -115,6 +120,8 @@ export function createMainHandler(opts: MainHandlerOptions) {
       // Host and proxy checks apply to every request; this server serves nothing else.
       const bad = checkMainRequest(req, opts.port());
       if (bad) return sendError(res, bad.status, bad.code, bad.message);
+      if (serveStatic(opts.webDist ?? null, req, res, opts.port())) return;
+      if (url.pathname !== '/ws' && !existsSync(path.join(opts.webDist ?? '', 'index.html')) && serveMissingApp(req, res, opts.port())) return;
       return sendError(res, 404, 'not_found', 'Not found');
     }
     const bad = checkMainRequest(req, opts.port());

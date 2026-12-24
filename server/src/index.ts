@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createApp, SERVER_ROOT } from './app.js';
 
@@ -11,6 +12,7 @@ const dataDir = process.env.HUB_DATA_DIR ? path.resolve(process.env.HUB_DATA_DIR
 
 const app = await createApp({ port, dataDir, mockAgents: process.env.MOCK_AGENTS === '1' });
 console.log(`Agent hub listening on http://127.0.0.1:${app.port}`);
+if (existsSync(path.join(SERVER_ROOT, '..', 'web', 'dist', 'index.html')) || process.env.WEB_DIST) console.log(`Web app: http://127.0.0.1:${app.port}/`);
 console.log(`MCP (Streamable HTTP): http://127.0.0.1:${app.port}/mcp`);
 if (app.gateway) console.log(`Grok Bot gateway listening on http://127.0.0.1:${app.gateway.port}/mcp`);
 for (const a of app.hub.listAgents()) {

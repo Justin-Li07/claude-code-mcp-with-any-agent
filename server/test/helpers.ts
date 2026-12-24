@@ -28,6 +28,7 @@ export async function startTestApp(opts: Partial<AppOptions> = {}): Promise<Test
     realAgents: false,
     gateway: 'The Grok Bot gateway is off for this test',
     log: () => {},
+    webDist: null,
     ...opts,
     dataDir,
     secrets,

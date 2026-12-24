@@ -17,7 +17,9 @@
     "dev": "tsx src/index.ts",
     "mcp:stdio": "node dist/mcp-stdio.js",
     "detect": "node dist/detect.js",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prestart": "npm run build",
+    "start:built": "node dist/index.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
