@@ -72,9 +72,9 @@ export function createApi(opts: ApiOptions = {}) {
     updateAgent: (id: string, body: AgentPatch) => request<Agent>('PATCH', `/agents/${enc(id)}`, body),
     deleteAgent: (id: string) => request<void>('DELETE', `/agents/${enc(id)}`),
     rooms: () => request<Room[]>('GET', '/rooms'),
-    createRoom: (body: { name: string; projectPath?: string; agentIds: string[]; access?: Room['access'] }) =>
+    createRoom: (body: { name: string; projectPath?: string; agentIds: string[]; access?: Room['access']; recall?: boolean }) =>
       request<Room>('POST', '/rooms', body),
-    updateRoom: (id: string, body: { name?: string; agentIds?: string[]; access?: Room['access'] }) =>
+    updateRoom: (id: string, body: { name?: string; agentIds?: string[]; access?: Room['access']; recall?: boolean }) =>
       request<Room>('PATCH', `/rooms/${enc(id)}`, body),
     deleteRoom: (id: string) => request<void>('DELETE', `/rooms/${enc(id)}`),
     messages: (roomId: string, q: { before?: string; limit?: number } = {}) => {

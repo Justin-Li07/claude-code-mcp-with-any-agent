@@ -31,6 +31,8 @@ export interface Room {
   createdAt: string;
   /** What agents may do in projectPath. */
   access: 'read' | 'edit';
+  /** Grok Bots on the owner's account may look this room up later (gateway `recall`). Default true. */
+  recall: boolean;
   /** Phase 2; default false. Not used in phase 1. */
   shareToGitHub: boolean;
   /** null for an ordinary room. Teams are phase 2; the shape is kept so nesting stays possible. */
