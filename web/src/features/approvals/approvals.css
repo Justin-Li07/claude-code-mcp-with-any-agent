@@ -216,7 +216,7 @@
 }
 
 /* Diff */
-.banner-danger {
+.banner.banner-danger {
   background: var(--t-danger-soft);
   border: 1px solid var(--t-danger);
   color: var(--t-text);
@@ -283,4 +283,8 @@
 .diff-cut {
   color: var(--t-danger);
   font-weight: 600;
+}
+.banner.diff-truncated {
+  display: block;
+  font-size: var(--t-text-base);
 }
