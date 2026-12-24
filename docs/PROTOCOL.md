@@ -1,6 +1,8 @@
-# Backend/frontend contract (v1.3)
+# Backend/frontend contract (v1.4)
 
-A local app where Claude, Gemini, Grok and GPT agents work together on one project in a shared chat.
+A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
+
+Build order: phase 1 is everything except the Teams section; phase 2 is Teams.
 This file is the source of truth. The backend owns it; propose changes to the backend before relying on them.
 
 ## Layout
@@ -19,7 +21,7 @@ This file is the source of truth. The backend owns it; propose changes to the ba
 
 - The main server listens on `127.0.0.1:4317` only (`PORT` overrides) and must never be exposed through a tunnel. Only the Grok Bot gateway below may be. Rejects unexpected `Host` and `Origin` headers.
 - Allowed browser origins: its own, and `http://localhost:5173` and `http://127.0.0.1:5173` for development.
-- API keys are read from the environment. They are never returned by the API, logged, or stored.
+- Provider API keys and gateway settings are read from the environment. Webhook keys entered in the app are kept in the operating system's credential store (Windows Credential Manager), never in SQLite or a file. No secret is ever returned by the API or logged.
 
 ## Types
 
@@ -32,11 +34,20 @@ interface Agent {
   id: string; name: string; provider: Provider; model: string | null;
   status: 'ready' | 'busy' | 'unavailable';
   statusReason: string | null; // plain words, e.g. "Gemini CLI is not installed"
+  instructions: string; // the agent's role, sent with every turn; may be empty
+  teamRoomId: string | null; // set for a helper that belongs to one team
 }
 interface Room {
   id: string; name: string;
   projectPath: string | null; // absolute folder the agents work in
   agentIds: string[]; paused: boolean; createdAt: string;
+  access: 'read' | 'edit'; // what agents may do in projectPath; default 'read'
+  team: Team | null; // null for an ordinary room
+}
+interface Team {
+  parentRoomId: string; goal: string; startedBy: string; // author name
+  branch: string | null; turnLimit: number;
+  status: 'working' | 'finished' | 'stopped'; summary: string | null;
 }
 interface Message {
   id: string; roomId: string;
@@ -63,9 +74,12 @@ JSON under `/api`. Errors: `{ "error": { "code": string, "message": string } }` 
 | --- | --- | --- |
 | `GET /api/health` | | `{ ok: true, version: string }` |
 | `GET /api/agents` | | `Agent[]` |
+| `POST /api/agents` | `{ name, provider, model?, instructions?, webhookUrl?, webhookKey? }` | `Agent` |
+| `PATCH /api/agents/:id` | `{ name?, model?, instructions?, webhookUrl?, webhookKey? }` | `Agent` |
+| `DELETE /api/agents/:id` | | 204 |
 | `GET /api/rooms` | | `Room[]` |
-| `POST /api/rooms` | `{ name, projectPath?, agentIds }` | `Room` |
-| `PATCH /api/rooms/:id` | `{ name?, agentIds? }` | `Room` |
+| `POST /api/rooms` | `{ name, projectPath?, agentIds, access? }` | `Room` |
+| `PATCH /api/rooms/:id` | `{ name?, agentIds?, access? }` | `Room` |
 | `DELETE /api/rooms/:id` | | 204 |
 | `GET /api/rooms/:id/messages?before=<id>&limit=50` | | `Message[]`, oldest first |
 | `POST /api/rooms/:id/messages` | `{ text, replyTo? }` | `Message` |
@@ -77,15 +91,16 @@ JSON under `/api`. Errors: `{ "error": { "code": string, "message": string } }` 
 
 ## Live events
 
-WebSocket at `/ws?roomId=<id>`, server to client only. `message.created` is also sent for the user's own messages, so match by `id`.
+WebSocket at `/ws?roomId=<id>`, server to client only. `/ws` without `roomId` sends agent and room events for the whole app, for the sidebar. `message.created` is also sent for the user's own messages, so match by `id`.
 
 ```ts
 type Event =
   | { type: 'message.created'; message: Message }
   | { type: 'message.delta'; messageId: string; offset: number; text: string } // see Reconnecting
   | { type: 'message.updated'; message: Message } // final state, replaces the message
-  | { type: 'agent.updated'; agent: Agent }
-  | { type: 'room.updated'; room: Room }
+  | { type: 'agent.updated'; agent: Agent } // created or changed
+  | { type: 'agent.deleted'; agentId: string }
+  | { type: 'room.updated'; room: Room } // created or changed
   | { type: 'room.deleted'; roomId: string }
   | { type: 'usage.updated'; usage: Usage }
   | { type: 'task.updated'; task: Task }; // created or changed
@@ -98,13 +113,21 @@ Open the socket first, then refetch agents, the room, messages, tasks and usage.
 
 If the room does not exist, the server accepts the socket and closes it with code 4404. When a room is deleted, it sends `room.deleted` and then closes with 4404. Do not reconnect after 4404.
 
+## Agents
+
+- On first run the hub adds one agent for each of claude, gemini, grok and gpt. The owner can add more, including several with the same provider and different instructions, and can delete any of them.
+- The hub makes the `id` from the name, adding a number if it is taken. An id never changes and is never reused. `all` is reserved.
+- `webhookUrl` and `webhookKey` are for `grokbot` only, and both are required to create one. They are write-only.
+- Deleting an agent stops its turn, removes it from its rooms and deletes its stored key. Its messages stay, with its name. A room left with no agents is kept, and a message sent there gets a system message asking for an agent.
+- Adding or deleting a `grokbot` only connects or disconnects it here. The bot itself is created and deleted in Grok, which has no public way for this app to do that.
+
 ## Messages and rooms
 
 - On startup, messages left `streaming` by a previous run become `failed` with the error `The server restarted`. Queued turns are not kept.
 - Without `before`, `GET` messages returns the latest page; with it, the page just before that message. `limit` is 1 to 200. An unknown `before` returns 400 `invalid_cursor`.
-- A room needs at least one agent, and unavailable agents are allowed. Unknown agents return 400 `invalid_agent`.
+- Creating a room needs at least one agent, and unavailable agents are allowed. Unknown agents return 400 `invalid_agent`.
 - `projectPath` must be an existing absolute folder, not a drive root or a system folder; otherwise 400 `invalid_project_path`. Without one, agents run in an empty folder the hub creates for that room.
-- Vendor CLIs keep their default permission checks. The hub never passes a flag that bypasses them.
+- `access: 'read'` lets agents read `projectPath`. `'edit'` also lets them change files inside it, using each vendor's documented edit or workspace-write mode. The hub never uses a mode that skips permission checks or sandboxing altogether. If a CLI has no suitable mode, it stays read-only and says so in its reply. Only the owner can change `access`, through REST; agents and MCP clients cannot.
 - Removing a busy agent, or deleting a room, stops the affected agents first.
 - Usage counts cover the room's lifetime. Tasks cannot be deleted in v1.
 
@@ -114,7 +137,7 @@ If the room does not exist, the server accepts the socket and closes it with cod
 - A mention must start the text or follow whitespace or `(`. Mentions inside code spans and code blocks do not count.
 - A mention of an agent that is not in the room gets a system message and no reply.
 - An agent hands off by mentioning another agent. Mentioning itself does nothing.
-- Turns run one at a time per room, first in, first out. Several mentions queue in the order written, and `@all` in `agentIds` order. A repeated mention in one message counts once.
+- Turns run one at a time per room, first in, first out. Different rooms run at the same time, except that turns sharing a `projectPath` with `edit` access run one at a time, and each `grokbot` runs one turn at a time across all rooms. Several mentions queue in the order written, and `@all` in `agentIds` order. A repeated mention in one message counts once.
 - A user message sent while turns are queued joins the end of the queue. Use stop first to replace the queue.
 - If an addressed agent is unavailable, its message is `failed` with the reason in `error`, and the queue continues. The hub never substitutes another agent.
 - After 8 agent turns in a row without the user, the hub drops the queue, sets `paused: true`, sends `room.updated` and posts a system message. Each agent reply counts as one turn, including each reply to `@all` and failed or stopped turns.
@@ -162,10 +185,22 @@ Official references: `docs.grok.com/grok-bot/routine-triggers`, `/mcp`, `/comput
 
 ### Setup
 
-`server/grok-bots.json` is ignored by Git and lists `{ id, name, webhookUrl, webhookKeyEnv }` for each bot. `webhookUrl` must be HTTPS. The key itself comes from the environment variable named in `webhookKeyEnv`.
+The owner creates a webhook routine for the bot in Grok, then adds the bot here with its `webhookUrl` and `webhookKey`. `webhookUrl` must be HTTPS and must not resolve to a private or local address.
 A bot is `unavailable`, with a plain reason, if its key is missing or the gateway is off.
 
 Grok Bot agents cannot see the owner's local folder. They share code with the other agents through the project's GitHub repository.
+
+## Teams (phase 2)
+
+A team lets Claude, or any other local agent, start helpers that work with Grok Bots and other agents on part of a project. Each team is its own room, so teams work side by side and the owner can open one, read it, join in or stop it.
+
+- MCP tools: `start_team { roomId, name, goal, members, turnLimit? }` returns the team's `Room`; `finish_team { roomId, summary }` ends it; `list_teams { roomId }` lists them.
+- Each member is an existing agent, `{ agentId }`, or a new helper, `{ name, provider, model?, instructions }`. A helper cannot be a `grokbot`. The first member is the lead and must be a local agent. The hub starts the team by giving the lead the goal.
+- The hub gives each local agent its MCP tools with a token for that turn, so it knows which agent and room is calling. An agent can start teams only from its own room, and only a team's lead can finish it. MCP clients such as Claude Code can also start teams and finish the ones they started.
+- When a team finishes, its summary is posted in the parent room as a system message, and the agent that started it gets a turn there. If a team pauses or stops without finishing, the parent room gets a system message saying so.
+- A team inherits `access` and cannot raise it. If `projectPath` is a Git repository and access is `edit`, the team works in its own worktree on branch `team/<name>-<short id>`. The hub never merges, pushes or force-deletes that branch; the starting agent or the owner decides.
+- Limits that protect the owner's usage: a team cannot start teams; `turnLimit` is 8 by default and 50 at most, and replaces the 8-turn pause for that room; at most 4 teams run at once, and the rest wait. `MAX_ACTIVE_TEAMS` changes the last one.
+- Stopping a room also stops the teams it started. Deleting a team room deletes its helpers, and removes its worktree only if it has no uncommitted changes; otherwise it returns 409 `uncommitted_changes`.
 
 ## Mock agents
 
