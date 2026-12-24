@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.4)
+# Backend/frontend contract (v1.5)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -158,6 +158,7 @@ If the room does not exist, the server accepts the socket and closes it with cod
 
 - They cover `/api`, `/mcp` and the `/ws` upgrade. Failures return 403 `forbidden_host` or `forbidden_origin`.
 - `Host` must be `127.0.0.1:<port>` or `localhost:<port>`.
+- The main server also rejects any request carrying `Forwarded`, `X-Forwarded-*`, `X-Real-IP` or `CF-Connecting-IP` with 403 `forbidden_proxy`, because that means it is behind a tunnel or proxy.
 - Requests with no `Origin` header are allowed, because command-line and MCP clients send none. `Origin: null` is rejected.
 
 ## Grok Bot agents
@@ -167,28 +168,37 @@ Official references: `docs.grok.com/grok-bot/routine-triggers`, `/mcp`, `/comput
 
 ### How a turn works
 
-1. The hub creates the `streaming` message and POSTs to that bot's routine webhook, with `Authorization: Bearer <key>`. The body holds `turnToken`, the room name, the message to answer, and short instructions to reply with `submit_reply`.
+1. The hub creates the `streaming` message and POSTs to that bot's routine webhook, with `Authorization: Bearer <key>`. The body holds `turnToken`, the room name, the agent's instructions, the message to answer, the `repo` details below, and short instructions to reply with `submit_reply`. It never holds `projectPath` or any other secret. The hub waits 15 seconds for the webhook to accept, then fails the turn.
 2. The bot calls the gateway with the `turnToken`. It may read the conversation, then submits one reply.
 3. The hub puts the text in the message as one delta and completes it. There is no partial streaming.
 
 - A `turnToken` is random (at least 128 bits), works for one turn of one bot in one room, and expires when the turn ends. It is how the hub tells bots apart, because all bots on an account share one connector.
 - A turn with no reply after 10 minutes becomes `failed`. Stop expires the token, so a late reply is rejected; it cannot cancel work already running in Grok's cloud, and the interface should say so.
+- Tokens are kept in memory only, and never appear in messages, events, the interface or logs. A restart, stop, room deletion, or removing the bot expires them.
+- `read_turn` may be called repeatedly until a reply is accepted. If several `submit_reply` calls arrive together, exactly one is accepted. After that, both tools reject the token.
+- Replies are untrusted Markdown and follow the normal rules for mentions and the turn count.
 - A webhook response other than 2xx fails the turn with a plain reason. The hub does not retry automatically, because each call uses the owner's allowance.
 
 ### Gateway
 
-- A separate listener on `127.0.0.1:4318` (`GATEWAY_PORT` overrides). It is off unless `GATEWAY_TOKEN` and `GATEWAY_PUBLIC_HOST` are both set. The owner points an HTTPS tunnel at this port only.
-- It serves only `POST /mcp`, over Streamable HTTP. No REST, WebSocket, web pages or main MCP tools.
+- A separate listener on `127.0.0.1:4318` (`GATEWAY_PORT` overrides). It is off unless `GATEWAY_TOKEN` (at least 32 characters) and `GATEWAY_PUBLIC_HOST` are both set; a shorter token keeps it off with a clear startup message. `GATEWAY_PUBLIC_HOST` is the `Host` value that actually arrives through the tunnel. The owner points an HTTPS tunnel at this port only.
+- It serves only `POST /mcp`, over stateless Streamable HTTP with no MCP session ids. `GET` and `DELETE` on `/mcp` return 405, and other paths return 404. No REST, WebSocket, web pages or main MCP tools.
 - Every request needs `Authorization: Bearer <GATEWAY_TOKEN>`, compared in constant time. `Host` must equal `GATEWAY_PUBLIC_HOST`, and any request with an `Origin` header is rejected.
-- Requests are limited in size and rate. Tokens and keys are never logged.
-- Tools: `read_turn { turnToken, limit? }` returns the latest messages in that room, 50 by default and at most. `submit_reply { turnToken, text }` accepts one reply. Neither exposes files, other rooms, settings or `projectPath`.
+- A missing or wrong bearer token returns 401. A wrong `Host` or any `Origin` returns 403. An unknown, expired or used `turnToken` always gives the same tool error, `invalid_turn`.
+- Limits: 256 KB per request (413), 100,000 characters per reply (tool error), 120 requests a minute in total and 30 a minute per `turnToken` (429). They are not per address, because every tunnel request comes from the same one. Failed bearer checks have their own limit of 30 a minute, so they cannot use up the allowance of valid requests.
+- Tools: `read_turn { turnToken, limit? }` returns the latest messages in that room, 1 to 50 and 50 by default; other values return an error. It includes system messages but not the bot's own empty message, and no tasks, usage or agent details. `submit_reply { turnToken, text }` accepts one reply. Neither exposes files, other rooms, settings or `projectPath`.
 
 ### Setup
 
 The owner creates a webhook routine for the bot in Grok, then adds the bot here with its `webhookUrl` and `webhookKey`. `webhookUrl` must be HTTPS and must not resolve to a private or local address.
 A bot is `unavailable`, with a plain reason, if its key is missing or the gateway is off.
 
-Grok Bot agents cannot see the owner's local folder. They share code with the other agents through the project's GitHub repository.
+Grok Bot agents cannot see the owner's local folder. They share code with the other agents through the project's GitHub repository:
+
+- `repo` is `null` if `projectPath` has no GitHub remote. Otherwise it holds the remote URL with any credentials removed, the branch, the current commit, and `upToDate`, which is false if there are uncommitted changes or the commit is not on the remote.
+- If `upToDate` is false, the hub posts a system message saying the Grok Bot will not see the latest local work. The turn still runs.
+- The hub never commits, pushes, pulls or merges. A local agent with edit access, or the owner, pushes before asking a Grok Bot for code work.
+- The bot is told to work on its own branch, `grokbot/<agent id>/<topic>`, push it, and name it in its reply. A local agent or the owner then fetches, reviews and merges it.
 
 ## Teams (phase 2)
 
