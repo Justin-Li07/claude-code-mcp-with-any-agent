@@ -9,6 +9,15 @@
  * Git always runs through `execFile` with an argument array (no shell), every
  * user-derived value is validated or placed after `--`, and repository hooks
  * are disabled for every command this module runs.
+ *
+ * Files inside a worktree never decide which repository the hub uses. When a
+ * team is made, the project's common Git folder and the worktree's own Git
+ * folder are recorded (`TeamGitDirs`), and every later command for that team
+ * names them explicitly with `--git-dir`, `--work-tree` and `GIT_COMMON_DIR`.
+ * Before each use the worktree's `.git` file must still point at the recorded
+ * folder (`worktree_redirected` otherwise), and settings in the repository's
+ * own config that would make Git run a program or send data elsewhere are
+ * refused (`unsafe_git_config`), since agents can write that config.
  */
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -30,6 +39,8 @@ export type TeamWorktreeErrorCode =
   | 'worktree_locked'
   | 'files_locked'
   | 'remove_failed'
+  | 'worktree_redirected'
+  | 'unsafe_git_config'
   | 'git_unavailable'
   | 'git_failed';
 
@@ -67,6 +78,19 @@ export type ProjectInspection =
       uncommittedChanges: boolean;
     };
 
+/**
+ * The Git folders a team's commands use, recorded when the team is made. All three are real
+ * (symlink-free) absolute paths.
+ */
+export interface TeamGitDirs {
+  /** Root of the team worktree. */
+  root: string;
+  /** The worktree's own Git folder, `<commonDir>/worktrees/<name>`. */
+  gitDir: string;
+  /** The project's common Git folder, normally `<project>/.git`. */
+  commonDir: string;
+}
+
 export interface CreateTeamWorktreeOptions {
   projectPath: string;
   teamName: string;
@@ -84,6 +108,8 @@ export interface TeamWorktree {
   baseCommit: string;
   /** True if the parent checkout had uncommitted or untracked changes, which are not in the worktree. */
   uncommittedInParent: boolean;
+  /** The folders to record and to run every later Git command for this team against. */
+  git: TeamGitDirs;
 }
 
 export interface TeamWorktreeCommit {
@@ -116,9 +142,8 @@ export interface TeamWorktreeStatusOptions {
 }
 
 export interface RemoveTeamWorktreeOptions {
-  projectPath: string;
-  /** Worktree root or any folder inside it, such as the `path` from `createTeamWorktree`. */
-  path: string;
+  /** The folders recorded when the team was made. */
+  git: TeamGitDirs;
   worktreesDir: string;
 }
 
@@ -154,6 +179,14 @@ const STRIPPED_GIT_ENV = [
   'GIT_INTERNAL_SUPER_PREFIX',
 ];
 
+/** Which repository a command runs against: a team's recorded folders, or a main repository's Git folder. */
+export interface GitTarget {
+  gitDir: string;
+  commonDir: string;
+  /** The work tree, or undefined for commands that need none (such as `worktree list`). */
+  root?: string;
+}
+
 let noHooksDir: Promise<string> | undefined;
 
 /** An empty folder used as `core.hooksPath` so no repository hook can run. */
@@ -185,6 +218,7 @@ interface GitResult {
 export async function gitInvocation(
   args: string[],
   extraEnv: Record<string, string> = {},
+  target?: GitTarget,
 ): Promise<{ args: string[]; env: NodeJS.ProcessEnv }> {
   const hooks = await getNoHooksDir();
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -197,6 +231,8 @@ export async function gitInvocation(
   // English messages, so failures can be recognised.
   env.LC_ALL = 'C';
   env.LANGUAGE = 'C';
+  // The recorded common folder, so the `commondir` file is not consulted either.
+  if (target) env.GIT_COMMON_DIR = target.commonDir;
   Object.assign(env, extraEnv);
 
   return {
@@ -205,14 +241,18 @@ export async function gitInvocation(
       '-c', 'core.fsmonitor=false',
       '-c', 'core.longpaths=true',
       '-c', 'core.quotepath=false',
+      // Never descend into submodules, whose config the worktree controls, and never run `ext::` URLs.
+      '-c', 'submodule.recurse=false',
+      '-c', 'protocol.ext.allow=never',
+      ...(target ? ['--git-dir', target.gitDir, ...(target.root ? ['--work-tree', target.root] : [])] : []),
       ...args,
     ],
     env,
   };
 }
 
-async function runGit(cwd: string, args: string[]): Promise<GitResult> {
-  const { args: fullArgs, env } = await gitInvocation(args);
+async function runGit(cwd: string, args: string[], target?: GitTarget): Promise<GitResult> {
+  const { args: fullArgs, env } = await gitInvocation(args, {}, target);
 
   return new Promise((resolve, reject) => {
     execFile(
@@ -242,8 +282,8 @@ async function runGit(cwd: string, args: string[]): Promise<GitResult> {
 }
 
 /** Runs Git and throws `git_failed` on a non-zero exit. */
-async function git(cwd: string, args: string[]): Promise<string> {
-  const result = await runGit(cwd, args);
+async function git(cwd: string, args: string[], target?: GitTarget): Promise<string> {
+  const result = await runGit(cwd, args, target);
   if (result.code !== 0) {
     throw new TeamWorktreeError('git_failed', `git ${args[0] ?? ''} failed: ${result.stderr.trim()}`, {
       args,
@@ -365,10 +405,10 @@ function isLockContention(stderr: string): boolean {
 }
 
 /** Retries a Git command that lost a race for a lock file held by another process. */
-async function runGitRetryingLocks(cwd: string, args: string[]): Promise<GitResult> {
+async function runGitRetryingLocks(cwd: string, args: string[], target?: GitTarget): Promise<GitResult> {
   let delay = 50;
   for (let attempt = 0; ; attempt++) {
-    const result = await runGit(cwd, args);
+    const result = await runGit(cwd, args, target);
     if (result.code === 0 || attempt >= 6 || !isLockContention(result.stderr)) return result;
     await new Promise((r) => setTimeout(r, delay + Math.floor(Math.random() * delay)));
     delay *= 2;
@@ -396,15 +436,15 @@ async function getRepoInfo(dir: string): Promise<RepoInfo | null> {
   return { root: toNative(root), commonDir: toNative(commonDir), subdir: prefix };
 }
 
-async function headCommit(dir: string): Promise<string | null> {
-  const result = await runGit(dir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+async function headCommit(dir: string, target?: GitTarget): Promise<string | null> {
+  const result = await runGit(dir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], target);
   if (result.code !== 0) return null;
   const sha = firstLine(result.stdout).trim();
   return SHA_PATTERN.test(sha) ? sha : null;
 }
 
-async function currentBranch(dir: string): Promise<string | null> {
-  const result = await runGit(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+async function currentBranch(dir: string, target?: GitTarget): Promise<string | null> {
+  const result = await runGit(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD'], target);
   return result.code === 0 ? firstLine(result.stdout).trim() || null : null;
 }
 
@@ -414,10 +454,12 @@ interface StatusEntries {
   ignored: string[];
 }
 
-async function readStatus(dir: string, includeIgnored: boolean): Promise<StatusEntries> {
+async function readStatus(dir: string, includeIgnored: boolean, target?: GitTarget): Promise<StatusEntries> {
   const args = ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--no-renames'];
   args.push(includeIgnored ? '--ignored=traditional' : '--ignored=no');
-  const out = await git(dir, args);
+  // A team's submodules are never entered: their config is inside the worktree.
+  if (target) args.push('--ignore-submodules=all');
+  const out = await git(dir, args, target);
   const entries: StatusEntries = { uncommitted: [], untracked: [], ignored: [] };
   for (const record of out.split('\0')) {
     if (record.length < 4) continue;
@@ -439,8 +481,8 @@ interface WorktreeEntry {
   bare: boolean;
 }
 
-async function listWorktrees(dir: string): Promise<WorktreeEntry[]> {
-  const out = await git(dir, ['worktree', 'list', '--porcelain', '-z']);
+async function listWorktrees(dir: string, target?: GitTarget): Promise<WorktreeEntry[]> {
+  const out = await git(dir, ['worktree', 'list', '--porcelain', '-z'], target);
   const entries: WorktreeEntry[] = [];
   let current: WorktreeEntry | null = null;
   for (const field of out.split('\0')) {
@@ -465,6 +507,143 @@ async function listWorktrees(dir: string): Promise<WorktreeEntry[]> {
   }
   if (current) entries.push(current);
   return entries;
+}
+
+// ---------------------------------------------------------------------------
+// Recorded folders and unsafe settings
+
+/**
+ * Settings that make Git run a program, ask a program for credentials, or send data somewhere
+ * other than the remote. Matched against keys as `git config --get-regexp` prints them (section
+ * and name in lowercase). They are refused when they come from the repository's own config
+ * (`local` or `worktree` scope, including files those include), which agents can write; the
+ * owner's global and system settings, such as a credential helper for GitHub, still apply.
+ * `core.hooksPath` and `core.fsmonitor` are not listed because every command overrides them.
+ */
+const UNSAFE_CONFIG_KEYS =
+  '^(' +
+  [
+    'credential\\..*helper',
+    'core\\.(sshcommand|gitproxy|askpass|alternaterefscommand|editor|pager)',
+    'sequence\\.editor',
+    'filter\\..*\\.(clean|smudge|process)',
+    'diff\\.external',
+    'diff\\..*\\.(command|textconv)',
+    'merge\\..*\\.driver',
+    'gpg\\..*program',
+    'protocol\\..*allow',
+    'remote\\..*\\.(proxy|uploadpack|receivepack|vcs)',
+    'http\\..*(proxy|sslverify|sslcainfo|sslcapath|sslcert|sslkey|curloptresolve|extraheader|cookiefile|proxysslcert|proxysslkey|proxysslcainfo)',
+    'submodule\\..*\\.update',
+  ].join('|') +
+  ')$';
+
+export interface UnsafeSetting {
+  scope: string;
+  key: string;
+}
+
+/**
+ * Settings from the repository's own config (including the worktree's config and included
+ * files) that would let a hub Git command run a program or send data elsewhere.
+ */
+export async function findUnsafeGitConfig(cwd: string, target?: GitTarget): Promise<UnsafeSetting[]> {
+  const result = await runGit(cwd, ['config', '--show-scope', '--get-regexp', UNSAFE_CONFIG_KEYS], target);
+  if (result.code !== 0 && result.code !== 1) {
+    throw new TeamWorktreeError('git_failed', `git config failed: ${result.stderr.trim()}`);
+  }
+  const found: UnsafeSetting[] = [];
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const m = /^(\S+)\s+(\S+)/.exec(line);
+    if (!m) continue;
+    const [, scope, key] = m;
+    if (scope === 'local' || scope === 'worktree') found.push({ scope: scope!, key: key! });
+  }
+  return found;
+}
+
+export function unsafeConfigMessage(found: UnsafeSetting[]): string {
+  const keys = [...new Set(found.map((f) => f.key))].join(', ');
+  return `The project's own Git config sets ${keys}, which could make the hub's Git commands run a program or send data elsewhere, so the hub will not run Git for this team. Remove ${found.length === 1 ? 'it' : 'them'} from the project's .git/config (or the worktree's config); global settings are fine.`;
+}
+
+/**
+ * Why the worktree's `.git` file no longer points at the recorded Git folder, or null if it
+ * does. Nothing inside the worktree is trusted beyond this one check.
+ */
+export async function teamGitDirsProblem(dirs: TeamGitDirs): Promise<string | null> {
+  const dotGit = path.join(dirs.root, '.git');
+  let stat;
+  try {
+    stat = await fs.lstat(dotGit);
+  } catch {
+    return `The team worktree ${dirs.root} has no .git file.`;
+  }
+  if (!stat.isFile()) return `The .git in the team worktree ${dirs.root} is not the file Git made.`;
+  let text: string;
+  try {
+    text = await fs.readFile(dotGit, 'utf8');
+  } catch {
+    return `The .git file in the team worktree ${dirs.root} cannot be read.`;
+  }
+  const m = /^gitdir: ?(.+?)\s*$/.exec(text.split(/\r?\n/)[0] ?? '');
+  const points = m ? await realpathOrNull(path.resolve(dirs.root, m[1]!)) : null;
+  const gitDir = await realpathOrNull(dirs.gitDir);
+  const commonDir = await realpathOrNull(dirs.commonDir);
+  if (gitDir === null || commonDir === null) {
+    return `The team's Git folder ${dirs.gitDir} no longer exists in the project's repository.`;
+  }
+  if (!isStrictlyInside(gitDir, path.join(commonDir, 'worktrees'))) {
+    return `The team's Git folder ${dirs.gitDir} is not inside the project's repository.`;
+  }
+  if (points === null || !samePath(points, gitDir)) {
+    return `The .git file in the team worktree ${dirs.root} no longer points at the team's Git folder ${dirs.gitDir} in the project's repository.`;
+  }
+  return null;
+}
+
+/** Checks the recorded folders and the repository's own config before a team Git command. */
+async function requireSafeTeamGit(dirs: TeamGitDirs): Promise<void> {
+  const problem = await teamGitDirsProblem(dirs);
+  if (problem) {
+    throw new TeamWorktreeError('worktree_redirected', `${problem} The hub will not run Git there; restore the file or delete the team.`, { path: dirs.root });
+  }
+  const unsafe = await findUnsafeGitConfig(dirs.root, dirs);
+  if (unsafe.length > 0) throw new TeamWorktreeError('unsafe_git_config', unsafeConfigMessage(unsafe), { settings: unsafe });
+}
+
+/**
+ * The Git folders of a team made before they were recorded: the project's common folder as the
+ * project checkout reports it, and the registered worktree folder there whose `gitdir` file
+ * names `<worktreeRoot>/.git`. Nothing inside the worktree is read. Null if not found.
+ */
+export async function findTeamGitDirs(projectPath: string, worktreeRoot: string): Promise<TeamGitDirs | null> {
+  const dir = await realpathOrNull(path.resolve(projectPath));
+  const root = await realpathOrNull(path.resolve(worktreeRoot));
+  if (dir === null || root === null) return null;
+  const out = await runGit(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const commonDir = out.code === 0 ? await realpathOrNull(firstLine(out.stdout).trim()) : null;
+  if (commonDir === null) return null;
+  let names: string[];
+  try {
+    names = await fs.readdir(path.join(commonDir, 'worktrees'));
+  } catch {
+    return null;
+  }
+  for (const name of names) {
+    const gitDir = path.join(commonDir, 'worktrees', name);
+    let pointer: string;
+    try {
+      pointer = (await fs.readFile(path.join(gitDir, 'gitdir'), 'utf8')).trim();
+    } catch {
+      continue;
+    }
+    const target = path.resolve(gitDir, pointer);
+    if (samePath(path.dirname(target), root) || samePath(path.dirname((await realpathOrNull(target)) ?? target), root)) {
+      return { root, gitDir: (await realpathOrNull(gitDir)) ?? gitDir, commonDir };
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -521,7 +700,14 @@ export async function createTeamWorktree(options: CreateTeamWorktreeOptions): Pr
   const root = path.join(worktreesDir, dirName);
 
   const info = await getRepoInfo(project.root);
-  const lockKey = pathKey((info && (await realpathOrNull(info.commonDir))) ?? project.root);
+  const commonDir = info ? await realpathOrNull(info.commonDir) : null;
+  if (commonDir === null) {
+    throw new TeamWorktreeError('not_a_repository', 'The project\'s Git folder could not be found.', { projectPath: project.root });
+  }
+  const lockKey = pathKey(commonDir);
+  // Checking out the worktree would run any filter the project's own config defines.
+  const unsafe = await findUnsafeGitConfig(project.root);
+  if (unsafe.length > 0) throw new TeamWorktreeError('unsafe_git_config', unsafeConfigMessage(unsafe), { settings: unsafe });
 
   return withRepoLock(lockKey, async () => {
     if (await realpathOrNull(root)) {
@@ -544,6 +730,12 @@ export async function createTeamWorktree(options: CreateTeamWorktreeOptions): Pr
       throw new TeamWorktreeError('git_failed', `Could not create the worktree: ${stderr}`, { branch, path: root, stderr });
     }
 
+    // The worktree's own Git folder, as the project's repository records it (not from the new
+    // worktree's .git file).
+    const dirs = await findTeamGitDirs(project.root, root);
+    if (dirs === null || !samePath(dirs.commonDir, commonDir)) {
+      throw new TeamWorktreeError('git_failed', `The new worktree at ${root} is not registered in the project's repository.`, { path: root });
+    }
     const subdirParts = project.subdir === '' ? [] : project.subdir.split('/');
     return {
       path: path.join(root, ...subdirParts),
@@ -551,6 +743,7 @@ export async function createTeamWorktree(options: CreateTeamWorktreeOptions): Pr
       branch,
       baseCommit,
       uncommittedInParent: project.uncommittedChanges,
+      git: dirs,
     };
   });
 }
@@ -558,8 +751,8 @@ export async function createTeamWorktree(options: CreateTeamWorktreeOptions): Pr
 // ---------------------------------------------------------------------------
 // getTeamWorktreeStatus
 
-async function findBaseFromReflog(dir: string, branch: string): Promise<string | null> {
-  const result = await runGit(dir, ['log', '--walk-reflogs', '--format=%H', `refs/heads/${branch}`, '--']);
+async function findBaseFromReflog(dir: string, branch: string, target?: GitTarget): Promise<string | null> {
+  const result = await runGit(dir, ['log', '--walk-reflogs', '--format=%H', `refs/heads/${branch}`, '--'], target);
   if (result.code !== 0) return null;
   const hashes = result.stdout.split(/\r?\n/).filter((line) => SHA_PATTERN.test(line.trim()));
   const oldest = hashes[hashes.length - 1];
@@ -568,20 +761,18 @@ async function findBaseFromReflog(dir: string, branch: string): Promise<string |
 
 /** Uncommitted, untracked and ignored files in a team worktree, and its commits since the base. */
 export async function getTeamWorktreeStatus(
-  worktreePath: string,
+  dirs: TeamGitDirs,
   options: TeamWorktreeStatusOptions = {},
 ): Promise<TeamWorktreeStatus> {
-  const dir = await requireDirectory(worktreePath, 'Worktree folder');
-  const info = await getRepoInfo(dir);
-  if (!info) {
-    throw new TeamWorktreeError('not_a_repository', 'The folder is not inside a Git worktree.', { path: dir });
-  }
-  const head = await headCommit(info.root);
+  const root = await requireDirectory(dirs.root, 'Worktree folder');
+  await requireSafeTeamGit(dirs);
+  const info = { root };
+  const head = await headCommit(root, dirs);
   if (head === null) {
-    throw new TeamWorktreeError('no_commits', 'The worktree has no commits.', { path: info.root });
+    throw new TeamWorktreeError('no_commits', 'The worktree has no commits.', { path: root });
   }
-  const branch = await currentBranch(info.root);
-  const status = await readStatus(info.root, true);
+  const branch = await currentBranch(root, dirs);
+  const status = await readStatus(root, true, dirs);
 
   let baseCommit: string | null = null;
   if (options.baseCommit !== undefined) {
@@ -590,17 +781,17 @@ export async function getTeamWorktreeStatus(
     }
     baseCommit = options.baseCommit;
   } else if (branch !== null) {
-    baseCommit = await findBaseFromReflog(info.root, branch);
+    baseCommit = await findBaseFromReflog(info.root, branch, dirs);
   }
 
   let commitsSinceBase: number | null = null;
   let commits: TeamWorktreeCommit[] = [];
   if (baseCommit !== null) {
     const range = `${baseCommit}..HEAD`;
-    const count = await runGit(info.root, ['rev-list', '--count', range, '--']);
+    const count = await runGit(info.root, ['rev-list', '--count', range, '--'], dirs);
     if (count.code === 0) {
       commitsSinceBase = Number.parseInt(firstLine(count.stdout).trim(), 10);
-      const log = await git(info.root, ['log', `--max-count=${MAX_LISTED_COMMITS}`, '--format=%H%x00%s%x00', range, '--']);
+      const log = await git(info.root, ['log', `--max-count=${MAX_LISTED_COMMITS}`, '--format=%H%x00%s%x00', range, '--'], dirs);
       const fields = log.split('\0');
       commits = [];
       for (let i = 0; i + 1 < fields.length; i += 2) {
@@ -676,22 +867,21 @@ async function assertNoLockedFiles(root: string): Promise<void> {
  * Ignored files are deleted with it. Never forces, and never deletes the branch.
  */
 export async function removeTeamWorktree(options: RemoveTeamWorktreeOptions): Promise<RemovedTeamWorktree> {
-  const projectDir = await requireDirectory(options.projectPath, 'Project folder');
-  const project = await getRepoInfo(projectDir);
-  if (!project) {
-    throw new TeamWorktreeError('not_a_repository', 'The project folder is not inside a Git repository.', { projectPath: projectDir });
-  }
+  const dirs = options.git;
   const worktreesDir = await realpathOrNull(path.resolve(options.worktreesDir));
-  const target = await realpathOrNull(path.resolve(options.path));
-  if (worktreesDir === null || target === null) {
-    throw new TeamWorktreeError('not_a_team_worktree', 'The worktree or worktrees folder does not exist.', {
-      path: path.resolve(options.path),
+  const target = await realpathOrNull(path.resolve(dirs.root));
+  const commonDir = await realpathOrNull(path.resolve(dirs.commonDir));
+  if (worktreesDir === null || target === null || commonDir === null) {
+    throw new TeamWorktreeError('not_a_team_worktree', 'The worktree, the worktrees folder or the project\'s Git folder does not exist.', {
+      path: path.resolve(dirs.root),
     });
   }
+  // The project's own repository, named explicitly; nothing is discovered from a working folder.
+  const main: GitTarget = { gitDir: commonDir, commonDir };
 
-  const lockKey = pathKey((await realpathOrNull(project.commonDir)) ?? project.root);
+  const lockKey = pathKey(commonDir);
   return withRepoLock(lockKey, async () => {
-    const worktrees = await listWorktrees(project.root);
+    const worktrees = await listWorktrees(commonDir, main);
     // The first entry is the main working tree, which is never removed.
     let match: { entry: WorktreeEntry; real: string } | null = null;
     for (const entry of worktrees.slice(1)) {
@@ -712,11 +902,14 @@ export async function removeTeamWorktree(options: RemoveTeamWorktreeOptions): Pr
       );
     }
     const { entry, real } = match;
+    if (!samePath(real, target)) {
+      throw new TeamWorktreeError('not_a_team_worktree', 'The recorded folder is inside a worktree, not its root.', { path: target });
+    }
     if (entry.locked) {
       throw new TeamWorktreeError('worktree_locked', `The worktree at ${real} is locked with "git worktree lock".`, { path: real });
     }
 
-    const status = await getTeamWorktreeStatus(real);
+    const status = await getTeamWorktreeStatus(dirs);
     if (!status.clean) {
       throw new TeamWorktreeError('uncommitted_changes', 'The worktree has uncommitted or untracked changes.', {
         path: real,
@@ -729,7 +922,7 @@ export async function removeTeamWorktree(options: RemoveTeamWorktreeOptions): Pr
     await assertNoLockedFiles(real);
 
     // No --force: Git itself refuses if changes appeared since the check above.
-    const result = await runGitRetryingLocks(project.root, ['worktree', 'remove', '--', entry.path]);
+    const result = await runGitRetryingLocks(commonDir, ['worktree', 'remove', '--', entry.path], main);
     if (result.code !== 0) {
       const stderr = result.stderr.trim();
       if (/modified or untracked files/i.test(stderr)) {

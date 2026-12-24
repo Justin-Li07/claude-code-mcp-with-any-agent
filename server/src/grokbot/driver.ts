@@ -111,7 +111,7 @@ export class GrokBotDriver implements Driver {
     if (input.signal.aborted) throw abortError();
     const { token, reply } = this.opts.tokens.issue({ roomId: input.roomId, agentId: input.agentId, messageId: input.messageId });
     try {
-      const found = await inspectRepo(input.projectPath).catch(() => null);
+      const found = await inspectRepo(input.projectPath, input.teamGit).catch(() => null);
       if (input.signal.aborted) throw abortError();
       const repo: RepoInfo | null = found && { remoteUrl: found.remoteUrl, branch: found.branch, commit: found.commit, upToDate: found.upToDate };
       if (found && !found.upToDate) input.postSystem(staleRepoNotice(found, found.dirty, found.onRemote));

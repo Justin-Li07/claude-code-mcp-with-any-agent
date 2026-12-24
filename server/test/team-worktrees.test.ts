@@ -14,6 +14,7 @@ import {
   removeTeamWorktree,
   slugifyTeamName,
   teamBranchName,
+  type TeamGitDirs,
 } from '../src/teams/worktrees.js';
 
 const isWindows = process.platform === 'win32';
@@ -81,6 +82,12 @@ function branchExists(repo: string, branch: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Folders as if recorded for a worktree at `p` of the repository at `repo`, for refusal tests. */
+function at(repo: string, p: string): TeamGitDirs {
+  const commonDir = path.resolve(repo, git(repo, 'rev-parse', '--git-common-dir').trim());
+  return { root: p, gitDir: path.join(commonDir, 'worktrees', path.basename(p)), commonDir };
 }
 
 function worktreeCount(repo: string): number {
@@ -284,9 +291,27 @@ describe('createTeamWorktree', () => {
     expect(deepCopy.length).toBeGreaterThan(260);
     expect(await fs.readFile(deepCopy, 'utf8')).toBe('deep\n');
 
-    const removed = await removeTeamWorktree({ projectPath: repo, path: team.path, worktreesDir });
+    const removed = await removeTeamWorktree({ git: team.git, worktreesDir });
     expect(removed.branch).toBe(team.branch);
     expect(existsSync(team.root)).toBe(false);
+  });
+});
+
+describe('recorded Git folders', () => {
+  it('records the project common folder and the worktree Git folder, and refuses a planted filter before checkout', async () => {
+    const { repo, worktreesDir } = await makeRepo();
+    const team = await createTeamWorktree({ projectPath: repo, teamName: 'rec', shortId: 'rc', worktreesDir });
+    const real = (p: string) => path.resolve(p).toLowerCase();
+    expect(real(team.git.commonDir)).toBe(real(path.resolve(repo, git(repo, 'rev-parse', '--git-common-dir').trim())));
+    expect(real(team.git.gitDir)).toBe(real(git(team.root, 'rev-parse', '--absolute-git-dir').trim()));
+    expect(real(team.git.root)).toBe(real(team.root));
+
+    git(repo, 'config', 'filter.x.smudge', 'evil');
+    const error = await expectCode(createTeamWorktree({ projectPath: repo, teamName: 'rec2', shortId: 'r2', worktreesDir }), 'unsafe_git_config');
+    expect(error.message).toContain('filter.x.smudge');
+    await expectCode(getTeamWorktreeStatus(team.git), 'unsafe_git_config');
+    git(repo, 'config', '--unset', 'filter.x.smudge');
+    expect((await getTeamWorktreeStatus(team.git)).clean).toBe(true);
   });
 });
 
@@ -295,7 +320,7 @@ describe('getTeamWorktreeStatus', () => {
     const { repo, worktreesDir } = await makeRepo();
     const team = await createTeamWorktree({ projectPath: repo, teamName: 'status', shortId: 'st', worktreesDir });
 
-    let status = await getTeamWorktreeStatus(team.path);
+    let status = await getTeamWorktreeStatus(team.git);
     expect(status).toMatchObject({
       branch: team.branch,
       head: team.baseCommit,
@@ -313,7 +338,7 @@ describe('getTeamWorktreeStatus', () => {
     await fs.mkdir(path.join(team.root, 'node_modules', 'pkg'), { recursive: true });
     await fs.writeFile(path.join(team.root, 'node_modules', 'pkg', 'index.js'), '');
     await fs.writeFile(path.join(team.root, '.env'), 'SECRET=1\n');
-    status = await getTeamWorktreeStatus(team.path);
+    status = await getTeamWorktreeStatus(team.git);
     expect(status.uncommitted).toEqual(['README.md']);
     expect(status.untracked).toEqual(['nëw file.txt']);
     expect(status.ignored.sort()).toEqual(['.env', 'node_modules/']);
@@ -325,21 +350,21 @@ describe('getTeamWorktreeStatus', () => {
     git(team.root, 'add', 'second.txt');
     git(team.root, 'commit', '--quiet', '-m', 'second change');
 
-    // Works from a subfolder, and with the base given explicitly.
-    status = await getTeamWorktreeStatus(path.join(team.root, 'packages'), { baseCommit: team.baseCommit });
+    // With the base given explicitly.
+    status = await getTeamWorktreeStatus(team.git, { baseCommit: team.baseCommit });
     expect(status.commitsSinceBase).toBe(2);
     expect(status.commits.map((c) => c.subject)).toEqual(['second change', 'first change']);
     expect(status.clean).toBe(true);
     expect(status.ignored.sort()).toEqual(['.env', 'node_modules/']);
 
     // The base is found from the branch's history when not given.
-    expect((await getTeamWorktreeStatus(team.path)).baseCommit).toBe(team.baseCommit);
+    expect((await getTeamWorktreeStatus(team.git)).baseCommit).toBe(team.baseCommit);
   });
 
   it('rejects a bad base commit', async () => {
     const { repo, worktreesDir } = await makeRepo();
     const team = await createTeamWorktree({ projectPath: repo, teamName: 'b', shortId: 'b1', worktreesDir });
-    await expectCode(getTeamWorktreeStatus(team.path, { baseCommit: '--all' }), 'invalid_name');
+    await expectCode(getTeamWorktreeStatus(team.git, { baseCommit: '--all' }), 'invalid_name');
   });
 });
 
@@ -355,7 +380,7 @@ describe('removeTeamWorktree', () => {
     git(team.root, 'commit', '--quiet', '-m', 'work');
     const tip = git(team.root, 'rev-parse', 'HEAD').trim();
 
-    const removed = await removeTeamWorktree({ projectPath: repo, path: team.path, worktreesDir });
+    const removed = await removeTeamWorktree({ git: team.git, worktreesDir });
     expect(removed.branch).toBe(team.branch);
     expect(removed.deletedIgnored.sort()).toEqual(['.env', 'node_modules/']);
     expect(existsSync(team.root)).toBe(false);
@@ -369,18 +394,18 @@ describe('removeTeamWorktree', () => {
     const team = await createTeamWorktree({ projectPath: repo, teamName: 'dirty', shortId: 'd1', worktreesDir });
 
     await fs.writeFile(path.join(team.root, 'README.md'), 'edited\n');
-    const error = await expectCode(removeTeamWorktree({ projectPath: repo, path: team.path, worktreesDir }), 'uncommitted_changes');
+    const error = await expectCode(removeTeamWorktree({ git: team.git, worktreesDir }), 'uncommitted_changes');
     expect(error.details.uncommitted).toEqual(['README.md']);
     expect(existsSync(path.join(team.root, 'README.md'))).toBe(true);
 
     git(team.root, 'checkout', '--quiet', '--', 'README.md');
     await fs.writeFile(path.join(team.root, 'untracked.txt'), 'u');
-    const error2 = await expectCode(removeTeamWorktree({ projectPath: repo, path: team.path, worktreesDir }), 'uncommitted_changes');
+    const error2 = await expectCode(removeTeamWorktree({ git: team.git, worktreesDir }), 'uncommitted_changes');
     expect(error2.details.untracked).toEqual(['untracked.txt']);
 
     // Staged only.
     git(team.root, 'add', 'untracked.txt');
-    await expectCode(removeTeamWorktree({ projectPath: repo, path: team.path, worktreesDir }), 'uncommitted_changes');
+    await expectCode(removeTeamWorktree({ git: team.git, worktreesDir }), 'uncommitted_changes');
 
     expect(existsSync(path.join(team.root, 'untracked.txt'))).toBe(true);
     expect(worktreeCount(repo)).toBe(2);
@@ -392,26 +417,26 @@ describe('removeTeamWorktree', () => {
     const team = await createTeamWorktree({ projectPath: repo, teamName: 'keep', shortId: 'k1', worktreesDir });
 
     // The main checkout, even with worktreesDir set to contain it.
-    await expectCode(removeTeamWorktree({ projectPath: repo, path: repo, worktreesDir }), 'not_a_team_worktree');
-    await expectCode(removeTeamWorktree({ projectPath: repo, path: repo, worktreesDir: path.dirname(repo) }), 'not_a_team_worktree');
+    await expectCode(removeTeamWorktree({ git: at(repo, repo), worktreesDir }), 'not_a_team_worktree');
+    await expectCode(removeTeamWorktree({ git: at(repo, repo), worktreesDir: path.dirname(repo) }), 'not_a_team_worktree');
 
     // An unregistered folder inside worktreesDir, and worktreesDir itself.
     const stray = path.join(worktreesDir, 'stray');
     await fs.mkdir(stray);
-    await expectCode(removeTeamWorktree({ projectPath: repo, path: stray, worktreesDir }), 'not_a_team_worktree');
-    await expectCode(removeTeamWorktree({ projectPath: repo, path: worktreesDir, worktreesDir }), 'not_a_team_worktree');
+    await expectCode(removeTeamWorktree({ git: at(repo, stray), worktreesDir }), 'not_a_team_worktree');
+    await expectCode(removeTeamWorktree({ git: at(repo, worktreesDir), worktreesDir }), 'not_a_team_worktree');
 
     // A registered worktree outside worktreesDir.
     const outside = path.join(path.dirname(repo), 'outside wt');
     git(repo, 'worktree', 'add', '--quiet', '-b', 'outside', outside);
-    await expectCode(removeTeamWorktree({ projectPath: repo, path: outside, worktreesDir }), 'not_a_team_worktree');
+    await expectCode(removeTeamWorktree({ git: at(repo, outside), worktreesDir }), 'not_a_team_worktree');
 
     // A worktree of a different repository.
     const other = await makeRepo();
-    await expectCode(removeTeamWorktree({ projectPath: other.repo, path: team.path, worktreesDir }), 'not_a_team_worktree');
+    await expectCode(removeTeamWorktree({ git: at(other.repo, team.path), worktreesDir }), 'not_a_team_worktree');
 
     // A missing folder.
-    await expectCode(removeTeamWorktree({ projectPath: repo, path: path.join(worktreesDir, 'gone'), worktreesDir }), 'not_a_team_worktree');
+    await expectCode(removeTeamWorktree({ git: at(repo, path.join(worktreesDir, 'gone')), worktreesDir }), 'not_a_team_worktree');
 
     expect(existsSync(stray)).toBe(true);
     expect(existsSync(outside)).toBe(true);
@@ -427,7 +452,7 @@ describe('removeTeamWorktree', () => {
     // A link inside worktreesDir that points at the main checkout is refused.
     const toRepo = path.join(worktreesDir, 'looks like a team');
     await fs.symlink(repo, toRepo, type);
-    await expectCode(removeTeamWorktree({ projectPath: repo, path: toRepo, worktreesDir }), 'not_a_team_worktree');
+    await expectCode(removeTeamWorktree({ git: at(repo, toRepo), worktreesDir }), 'not_a_team_worktree');
     expect(existsSync(path.join(repo, 'README.md'))).toBe(true);
 
     // A link outside that points at the outside worktree's folder is refused too.
@@ -435,7 +460,7 @@ describe('removeTeamWorktree', () => {
     git(repo, 'worktree', 'add', '--quiet', '-b', 'outside2', outside);
     const toOutside = path.join(worktreesDir, 'outside link');
     await fs.symlink(outside, toOutside, type);
-    await expectCode(removeTeamWorktree({ projectPath: repo, path: toOutside, worktreesDir }), 'not_a_team_worktree');
+    await expectCode(removeTeamWorktree({ git: at(repo, toOutside), worktreesDir }), 'not_a_team_worktree');
     expect(existsSync(outside)).toBe(true);
 
     // worktreesDir given through a link still matches the real worktree.
@@ -444,7 +469,7 @@ describe('removeTeamWorktree', () => {
     await fs.rm(toRepo);
     await fs.rm(toOutside);
     const viaLink = path.join(linkedDir, path.basename(team.root));
-    await removeTeamWorktree({ projectPath: repo, path: viaLink, worktreesDir: linkedDir });
+    await removeTeamWorktree({ git: { ...team.git, root: viaLink }, worktreesDir: linkedDir });
     expect(existsSync(team.root)).toBe(false);
   });
 
@@ -452,7 +477,7 @@ describe('removeTeamWorktree', () => {
     const { repo, worktreesDir } = await makeRepo();
     const team = await createTeamWorktree({ projectPath: repo, teamName: 'case', shortId: 'dc', worktreesDir });
     const flip = (p: string) => (p[0] === p[0]!.toUpperCase() ? p[0]!.toLowerCase() : p[0]!.toUpperCase()) + p.slice(1);
-    await removeTeamWorktree({ projectPath: flip(repo), path: flip(team.path), worktreesDir: flip(worktreesDir) });
+    await removeTeamWorktree({ git: { root: flip(team.git.root), gitDir: flip(team.git.gitDir), commonDir: flip(team.git.commonDir) }, worktreesDir: flip(worktreesDir) });
     expect(existsSync(team.root)).toBe(false);
   });
 
@@ -477,18 +502,18 @@ describe('removeTeamWorktree', () => {
         child.stdout!.on('data', (d: Buffer) => d.toString().includes('ready') && resolve());
         child.on('exit', () => reject(new Error('holder exited')));
       });
-      await expectCode(removeTeamWorktree({ projectPath: repo, path: team.path, worktreesDir }), 'files_locked');
+      await expectCode(removeTeamWorktree({ git: team.git, worktreesDir }), 'files_locked');
       // Nothing was deleted, not even ignored files.
       expect(existsSync(path.join(team.root, 'README.md'))).toBe(true);
       expect(existsSync(path.join(team.root, 'node_modules', 'held.bin'))).toBe(true);
       expect(worktreeCount(repo)).toBe(2);
-      expect((await getTeamWorktreeStatus(team.path)).clean).toBe(true);
+      expect((await getTeamWorktreeStatus(team.git)).clean).toBe(true);
     } finally {
       child.stdin!.end('\n');
       await new Promise((r) => child.once('exit', r));
     }
 
-    await removeTeamWorktree({ projectPath: repo, path: team.path, worktreesDir });
+    await removeTeamWorktree({ git: team.git, worktreesDir });
     expect(existsSync(team.root)).toBe(false);
   });
 
@@ -497,7 +522,7 @@ describe('removeTeamWorktree', () => {
     const teams = await Promise.all(
       Array.from({ length: 5 }, (_, i) => createTeamWorktree({ projectPath: repo, teamName: 'p', shortId: `p${i}`, worktreesDir })),
     );
-    await Promise.all(teams.map((t) => removeTeamWorktree({ projectPath: repo, path: t.path, worktreesDir })));
+    await Promise.all(teams.map((t) => removeTeamWorktree({ git: t.git, worktreesDir })));
     expect(worktreeCount(repo)).toBe(1);
     for (const t of teams) expect(branchExists(repo, t.branch)).toBe(true);
   });

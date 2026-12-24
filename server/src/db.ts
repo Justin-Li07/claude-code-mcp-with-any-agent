@@ -77,6 +77,13 @@ export interface TeamInternal {
   baseCommit: string | null;
   /** Name of the Git remote for share_branch and merge_bot_branch, such as origin. */
   remoteName: string | null;
+  /**
+   * The worktree's own Git folder and the project's common Git folder, recorded when the team was
+   * made. Every hub Git command for the team names them explicitly. Absent for teams made before
+   * they were recorded; the hub then finds them from the project's repository and stores them.
+   */
+  gitDir?: string | null;
+  commonDir?: string | null;
   /** The owner's message that continued a paused team while the running teams were full. */
   resumeMessageId?: string | null;
 }

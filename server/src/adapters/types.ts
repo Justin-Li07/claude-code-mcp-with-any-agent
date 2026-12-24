@@ -18,6 +18,11 @@ export interface TurnInput {
   access: 'read' | 'edit';
   /** Absolute project folder, or null. Never sent off this machine. */
   projectPath: string | null;
+  /**
+   * For a team with a worktree: its recorded Git folders, which any Git command the driver runs
+   * must name instead of discovering a repository from `projectPath`.
+   */
+  teamGit?: { root: string; gitDir: string; commonDir: string };
   roomId: string;
   roomName: string;
   /** Id of the streaming message this turn fills. */
