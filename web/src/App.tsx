@@ -96,6 +96,7 @@ export function App() {
             agents={app.agents.filter((a) => !a.teamRoomId)}
             onSubmit={(patch) => ctl.updateRoom(dialog.room.id, patch)}
             onDelete={() => ctl.deleteRoom(dialog.room.id)}
+            teamCount={app.rooms.filter((r) => r.team?.parentRoomId === dialog.room.id).length}
             onCancel={() => setDialog(null)}
             onSaved={() => setDialog(null)}
             onDeleted={() => {

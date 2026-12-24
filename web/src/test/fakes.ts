@@ -49,7 +49,6 @@ export function agent(p: Partial<Agent> & { id: string }): Agent {
     webhookHost: null,
     hasWebhookKey: false,
     teamRoomId: null,
-    hasFreeApiKey: false,
     ...p,
   };
 }

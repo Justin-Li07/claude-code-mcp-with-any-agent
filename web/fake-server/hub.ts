@@ -1,5 +1,5 @@
 // In-memory model of the hub for docs/PROTOCOL.md: phase 1 (v1.6 plus fixes) and phase 2 (v1.18:
-// teams, approvals with diffs, sign-in, free keys, notes, notices, webAccess). No AFK mode.
+// teams, approvals with diffs, sign-in, notes, notices, webAccess). No AFK mode.
 // It keeps the contract's rules for rooms, messages, turn-taking, stop, pause and Grok Bots,
 // with timings that tests can shorten. Nothing is stored on disk.
 
@@ -102,8 +102,6 @@ export class FakeHub {
   /** Testing switch: the credential store is down. */
   credentialStoreDown = false;
   // Phase 2
-  /** Agents with a free API key. Only the fact is kept: the fake throws the key away. */
-  private freeKeys = new Set<string>();
   private approvals = new Map<string, Approval>();
   private diffs = new Map<string, ApprovalDiff>();
   private failOnApprove = new Set<string>();
@@ -191,7 +189,6 @@ export class FakeHub {
     }
     this.notices = p2.notices.slice();
     for (const id of p2.uncommitted) this.uncommitted.add(id);
-    for (const id of p2.freeKeyAgents) if (this.agents.has(id)) this.freeKeys.add(id);
     for (const [id, n] of Object.entries(p2.teamTurns)) {
       const rt = this.runtime.get(id);
       if (rt) rt.turnCount = n;
@@ -230,7 +227,6 @@ export class FakeHub {
       statusReason: unavailable ? statusReason : null,
       busyRoomIds,
       hasWebhookKey: a.provider === 'grokbot' && this.webhooks.has(id),
-      hasFreeApiKey: this.freeKeys.has(id),
     };
   }
 
@@ -261,7 +257,6 @@ export class FakeHub {
     } else if (hasHook) {
       throw new HubError(400, 'invalid_webhook', 'Webhook settings are for Grok Bot agents only');
     }
-    const freeKey = this.checkFreeKey(provider, body);
     const id = slugifyAgentId(name, provider, (x) => this.usedAgentIds.has(x));
     this.usedAgentIds.add(id);
     this.agents.set(id, {
@@ -276,11 +271,9 @@ export class FakeHub {
         webhookHost: host,
         hasWebhookKey: false,
         teamRoomId: null,
-        hasFreeApiKey: false,
       },
     });
     if (provider === 'grokbot') this.webhooks.set(id, { url: body.webhookUrl as string, key: body.webhookKey as string });
-    if (freeKey) this.freeKeys.add(id);
     this.opts.log(`agent created: ${id} (${provider})`);
     this.emitAgent(id);
     return this.getAgent(id);
@@ -298,7 +291,6 @@ export class FakeHub {
     }
     if (body.model !== undefined) next.model = modelOf(body.model);
     if (body.instructions !== undefined) next.instructions = typeof body.instructions === 'string' ? body.instructions : '';
-    const freeKey = this.checkFreeKey(next.provider, body);
     let hook: { url: string; key: string } | null = null;
     if (body.webhookUrl !== undefined || body.webhookKey !== undefined) {
       if (next.provider !== 'grokbot') throw new HubError(400, 'invalid_webhook', 'Webhook settings are for Grok Bot agents only');
@@ -323,7 +315,6 @@ export class FakeHub {
     }
     s.agent = next;
     if (hook) this.webhooks.set(id, hook);
-    if (freeKey) this.freeKeys.add(id);
     this.opts.log(`agent updated: ${id}`);
     this.emitAgent(id);
     return this.getAgent(id);
@@ -351,7 +342,6 @@ export class FakeHub {
     }
     this.agents.delete(id);
     this.webhooks.delete(id);
-    this.freeKeys.delete(id);
     this.opts.log(`agent deleted: ${id}`);
     this.emit({ type: 'agent.deleted', agentId: id }, { kind: 'app' });
   }
@@ -479,7 +469,6 @@ export class FakeHub {
     for (const [aid, a] of [...this.agents]) {
       if (a.agent.teamRoomId === id) {
         this.agents.delete(aid);
-        this.freeKeys.delete(aid);
         this.emit({ type: 'agent.deleted', agentId: aid }, { kind: 'app' });
       }
     }
@@ -964,18 +953,6 @@ export class FakeHub {
     return v;
   }
 
-  /** Returns true if the body carries a valid free key. The key itself is not kept anywhere. */
-  private checkFreeKey(provider: Provider, body: Record<string, unknown>): boolean {
-    if (body.apiKey === undefined) return false;
-    if (body.apiKeyIsFree !== true)
-      throw new HubError(400, 'key_not_marked_free', 'A key must be marked free (apiKeyIsFree: true). The hub treats every other key as paid.');
-    if (typeof body.apiKey !== 'string' || !body.apiKey.trim()) throw new HubError(400, 'invalid_api_key', 'The key cannot be empty');
-    if (provider === 'grokbot' || provider === 'mock')
-      throw new HubError(400, 'invalid_api_key', 'Free keys are for local command-line agents only');
-    if (this.credentialStoreDown) throw new HubError(503, 'credential_store_unavailable', 'The credential store is not available');
-    return true;
-  }
-
   private systemIfRoom(roomId: string, text: string) {
     if (this.rooms.has(roomId)) this.system(roomId, text);
   }
@@ -1320,8 +1297,7 @@ export class FakeHub {
           webhookHost: null,
           hasWebhookKey: false,
           teamRoomId: id,
-          hasFreeApiKey: false,
-        },
+          },
       });
       agentIds.push(hid);
     }

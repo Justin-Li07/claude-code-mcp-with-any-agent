@@ -10,13 +10,6 @@ export interface AgentCreate {
   webhookUrl?: string;
   /** grokbot only. Write-only: never shown, logged or stored by the browser. */
   webhookKey?: string;
-  /**
-   * Phase 2: a free API key. Write-only: never shown, logged or stored by the browser.
-   * Must be sent with `apiKeyIsFree: true`, or the hub returns 400 key_not_marked_free.
-   */
-  apiKey?: string;
-  /** The owner's statement that the key has no billing attached. The hub cannot check it. */
-  apiKeyIsFree?: true;
 }
 export type AgentPatch = Partial<Omit<AgentCreate, 'provider'>>;
 

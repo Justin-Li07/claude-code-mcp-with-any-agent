@@ -1,5 +1,5 @@
 // Mirrors docs/PROTOCOL.md v1.18: phase 1 (frozen at v1.6 plus fixes) and phase 2 (Teams, approvals,
-// sign-in, free keys, notes). Keep in sync with the contract.
+// sign-in, notes). Keep in sync with the contract.
 
 export type Provider = 'claude' | 'gemini' | 'grok' | 'grokbot' | 'gpt' | 'mock';
 
@@ -21,11 +21,6 @@ export interface Agent {
   hasWebhookKey: boolean;
   /** Set for a helper that belongs to one team (phase 2). */
   teamRoomId: string | null;
-  /**
-   * Phase 2: a key the owner marked free is stored. The key itself is never returned.
-   * Always sent by a phase 2 hub; optional here only so phase 1 fixtures stay valid. Test with `=== true`.
-   */
-  hasFreeApiKey?: boolean;
 }
 
 export interface Room {
@@ -128,7 +123,6 @@ export type ApiErrorCode =
   // Phase 2
   | 'not_signed_in'
   | 'invalid_code'
-  | 'key_not_marked_free'
   | 'invalid_text'
   | 'no_diff';
 

@@ -8,7 +8,7 @@ describe('SignedOutScreen', () => {
     render(<SignedOutScreen failed={null} onCheckAgain={vi.fn().mockResolvedValue(undefined)} />);
     expect(screen.getByRole('heading', { name: 'You are signed out' })).toBeInTheDocument();
     expect(screen.getByText('Start app.cmd')).toBeInTheDocument();
-    expect(screen.getByText(/already running, it keeps running/)).toBeInTheDocument();
+    expect(screen.getByText(/already running, it keeps running, and the window that opens asks you to type a word/)).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 

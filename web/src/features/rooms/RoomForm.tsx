@@ -43,6 +43,8 @@ export type RoomFormProps =
       onSubmit: (patch: RoomPatchBody) => Promise<unknown>;
       /** Shows a confirmed Delete room action when given. */
       onDelete?: () => Promise<unknown>;
+      /** How many team rooms were started from this room; they are deleted with it. */
+      teamCount?: number;
       onCancel?: () => void;
       onSaved?: (result: unknown) => void;
       onDeleted?: () => void;
@@ -418,7 +420,7 @@ export function RoomForm(props: RoomFormProps) {
         <div className="rf-danger">
           {confirming ? (
             <ConfirmDelete
-              title={`Delete ${props.room.name}?`}
+              title={isTeamRoom ? 'Delete this team room?' : `Delete ${props.room.name}?`}
               confirmLabel="Delete room"
               busy={deleteBusy}
               error={deleteError}
@@ -431,8 +433,28 @@ export function RoomForm(props: RoomFormProps) {
             >
               <p>
                 The room and its conversation are deleted, and any agent working in it stops first. This cannot be undone.
-                Files in the project folder are not deleted.
               </p>
+              {isTeamRoom ? (
+                <p>
+                  The team&rsquo;s own copy of the project is deleted too, including the files Git ignores in that copy, such as{' '}
+                  <code>.env</code> or <code>node_modules</code>. Your project folder is not touched. The team branch and the work
+                  committed on it are kept. If the team copy has changes that are not committed, nothing is deleted and you are
+                  told so.
+                </p>
+              ) : (
+                <>
+                  <p>Files in the project folder are not deleted.</p>
+                  {props.teamCount ? (
+                    <p>
+                      {props.teamCount === 1 ? 'The team started here is' : `The ${props.teamCount} teams started here are`}{' '}
+                      deleted too, with {props.teamCount === 1 ? 'its own copy' : 'their own copies'} of the project, including
+                      the files Git ignores in {props.teamCount === 1 ? 'that copy' : 'those copies'}, such as <code>.env</code>{' '}
+                      or <code>node_modules</code>. Team branches and the work committed on them are kept. If any team copy has
+                      changes that are not committed, nothing is deleted and you are told so.
+                    </p>
+                  ) : null}
+                </>
+              )}
             </ConfirmDelete>
           ) : (
             <button

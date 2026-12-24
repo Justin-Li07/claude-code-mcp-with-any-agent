@@ -89,33 +89,6 @@ describe('room notes', () => {
   });
 });
 
-describe('free API keys', () => {
-  const KEY = 'sk-free-test-0123456789abcdef';
-
-  it('needs apiKeyIsFree, shows only hasFreeApiKey, and never returns, sends or logs the key', async () => {
-    const appWs = rawSocket(h.server.wsUrl());
-    await appWs.opened;
-    expect(await code(h.api.createAgent({ name: 'Paid?', provider: 'gpt', apiKey: KEY }))).toBe('400 key_not_marked_free');
-    const a = await h.api.createAgent({ name: 'Free GPT', provider: 'gpt', apiKey: KEY, apiKeyIsFree: true });
-    expect(a.hasFreeApiKey).toBe(true);
-    expect(JSON.stringify(a)).not.toContain(KEY);
-    const b = await h.api.updateAgent('claude', { apiKey: KEY, apiKeyIsFree: true });
-    expect(b.hasFreeApiKey).toBe(true);
-    expect(await code(h.api.updateAgent('gpt', { apiKey: KEY }))).toBe('400 key_not_marked_free');
-    expect(await code(h.api.updateAgent('grok-bot', { apiKey: KEY, apiKeyIsFree: true }))).toBe('400 invalid_api_key');
-    expect(await code(h.api.updateAgent('gpt', { apiKey: '', apiKeyIsFree: true }))).toBe('400 invalid_api_key');
-    h.server.hub.setCredentialStoreDown(true);
-    expect(await code(h.api.updateAgent('gpt', { apiKey: KEY, apiKeyIsFree: true }))).toBe('503 credential_store_unavailable');
-    h.server.hub.setCredentialStoreDown(false);
-    expect((await h.api.agents()).find((x) => x.id === 'grok')!.hasFreeApiKey).toBe(true);
-    await waitFor(() => appWs.raw.length > 0, 2000, 'events');
-    expect(JSON.stringify(await h.api.agents())).not.toContain(KEY);
-    expect(appWs.raw.join('\n')).not.toContain(KEY);
-    expect(h.logs.join('\n')).not.toContain(KEY);
-    appWs.close();
-  });
-});
-
 describe('notices', () => {
   it('lists newest first; recall_used at most once per room in the window, app-wide socket only', async () => {
     const list = await h.api.notices();

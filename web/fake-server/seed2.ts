@@ -18,7 +18,6 @@ export interface Phase2Seed {
   /** Team rooms whose worktree has uncommitted changes, so deleting them returns 409. */
   uncommitted: string[];
   /** Agents with a free API key stored. The fake keeps only the fact, never a key. */
-  freeKeyAgents: string[];
   /** Turn counts toward each team's turnLimit. */
   teamTurns: Record<string, number>;
 }
@@ -391,7 +390,6 @@ export function buildPhase2Seed(h: Phase2SeedHelpers): Phase2Seed {
     notes,
     notices,
     uncommitted: [tWorking.id],
-    freeKeyAgents: ['grok'],
     teamTurns,
   };
 }

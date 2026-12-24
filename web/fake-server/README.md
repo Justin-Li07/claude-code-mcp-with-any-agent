@@ -36,7 +36,6 @@ npm run dev:fake      # fake hub + Vite on http://127.0.0.1:5173
 - **Approvals**: pending ones of both kinds (two pushes with diffs, one `request_approval`, one Grok Bot request) and a history in every status. Approving `appr-theme-push` fails (the remote moved). Its diff has a cut `patch` (`truncated: true`) with the full file list. Deciding posts the result in the room and gives the agent a turn. Stopping or deleting a room expires its pending approvals.
 - **Notes**: seeded in `tessera-chat-ui` (including hostile text) and 100 in `notes-full`, where `remember` gets `notes_full`.
 - **Notices**: one of each kind; new ones on each sign-in, link creation, owner key use and `recall` (at most one per room every 10 minutes). Sent only to app-wide sockets.
-- **Free keys**: `grok` has one. `apiKey` needs `apiKeyIsFree: true` (else 400 `key_not_marked_free`); the fake keeps only the fact, never the key.
 - **Directives** (any local agent): `[mock:remember TEXT]` saves a note, `[mock:approval TITLE]` asks for approval, `[mock:share MESSAGE]` runs `share_branch` (team room with edit access and `shareToGitHub`).
 
 ## Test controls

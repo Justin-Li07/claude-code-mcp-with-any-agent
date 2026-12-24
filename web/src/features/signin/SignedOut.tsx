@@ -65,10 +65,14 @@ export function SignedOutScreen({ failed, onCheckAgain }: { failed: AppState['si
             In the app&rsquo;s folder, double-click <strong>Start app.cmd</strong>.
           </li>
           <li>
-            Your browser opens a new sign-in link. If the app is already running, it keeps running and only the link is new;
-            otherwise it starts first. A link works once, for 5 minutes.
+            If the app is not running, it starts and your browser opens a new sign-in link.
+          </li>
+          <li>
+            If the app is already running, it keeps running, and the window that opens asks you to type a word. Type the word it
+            shows and press Enter. Your browser then opens a new sign-in link.
           </li>
         </ol>
+        <p className="muted">A link works once, for 5 minutes.</p>
         <p className="muted">If you already signed in in another tab, this page notices when you come back to it.</p>
         <button type="button" className="btn" onClick={() => void check()} disabled={checking}>
           {checking ? 'Checking…' : 'Check again'}

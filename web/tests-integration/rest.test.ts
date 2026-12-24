@@ -50,7 +50,6 @@ describe('seed data', () => {
       expect(a).toHaveProperty('busyRoomIds');
       expect(a).toHaveProperty('webhookHost');
       expect(a).toHaveProperty('hasWebhookKey');
-      expect(typeof a.hasFreeApiKey).toBe('boolean');
       if (a.teamRoomId !== null) expect(rooms.find((r) => r.id === a.teamRoomId)?.team).toBeTruthy();
     }
     expect((await h.api.tasks('tessera-chat-ui')).length).toBeGreaterThan(0);
