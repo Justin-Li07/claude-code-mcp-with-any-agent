@@ -1,7 +1,7 @@
-import { ApiError, type Api } from '../api/client';
+import { ApiError, isSignedOutError, type Api } from '../api/client';
 import type { HubEvent, Task } from '../api/types';
 import { LiveSocket, type WebSocketCtor } from './liveSocket';
-import { applyEvent, applySnapshot, initialRoomState, prependOlder, upsertMessage, type RoomState } from './roomState';
+import { applyEvent, applySnapshot, upsertNote, initialRoomState, prependOlder, upsertMessage, type RoomState } from './roomState';
 import { Store } from './store';
 
 export interface RoomControllerDeps {
@@ -63,19 +63,21 @@ export class RoomController {
   private async sync() {
     const { api } = this.deps;
     const id = this.roomId;
-    const [rooms, agents, messages, tasks, usage] = await Promise.all([
+    const [rooms, agents, messages, tasks, usage, notes] = await Promise.all([
       api.rooms(),
       api.agents(),
       api.messages(id, { limit: this.pageSize }),
       api.tasks(id),
       api.usage(id),
+      // Phase 2: notes must not hold up the chat if they fail; a 401 still ends the sync.
+      optionalNotes(api, id),
     ]);
     const room = rooms.find((r) => r.id === id);
     if (!room) {
       this.store.update((s) => ({ ...s, deleted: true, conn: 'gone' }));
       return;
     }
-    this.store.update((s) => applySnapshot(s, { room, agents, messages, tasks, usage, pageSize: this.pageSize }));
+    this.store.update((s) => applySnapshot(s, { room, agents, messages, tasks, usage, notes, pageSize: this.pageSize }));
   }
 
   async loadOlder() {
@@ -147,5 +149,30 @@ export class RoomController {
     const t = await this.deps.api.updateTask(id, patch);
     this.onEvent({ type: 'task.updated', task: t });
     return t;
+  }
+
+  // ---------------------------------------------------------------- phase 2: notes
+
+  /** Owner edit. Empty or over 500 characters: 400 invalid_text. */
+  async updateNote(id: string, text: string) {
+    const note = await this.deps.api.updateNote(id, text);
+    this.store.update((s) => ({ ...s, notes: upsertNote(s.notes, note) }));
+    return note;
+  }
+
+  async deleteNote(id: string) {
+    await this.deps.api.deleteNote(id);
+    this.store.update((s) => ({ ...s, notes: s.notes.filter((n) => n.id !== id) }));
+  }
+}
+
+function optionalNotes(api: Api, roomId: string) {
+  try {
+    return api.notes(roomId).catch((err: unknown) => {
+      if (isSignedOutError(err)) throw err;
+      return null;
+    });
+  } catch {
+    return null;
   }
 }

@@ -4,6 +4,7 @@ import { createApi } from './api/client';
 import { App } from './App';
 import { AppController } from './state/appController';
 import { ServicesContext, type Services } from './state/hooks';
+import { takeSignInCode } from './state/signIn';
 import './styles/theme.css';
 import './styles/app.css';
 
@@ -13,9 +14,13 @@ function wsUrl(roomId?: string) {
   return `${proto}//${window.location.host}/ws${q}`;
 }
 
-const api = createApi();
-const app = new AppController(api, wsUrl());
-app.start();
+// Take the sign-in code out of the address bar before the hash router reads it. It is never stored.
+const signInCode = takeSignInCode();
+// eslint-disable-next-line prefer-const
+let app: AppController;
+const api = createApi({ onSignedOut: () => app.signedOut() });
+app = new AppController(api, wsUrl());
+app.start({ signInCode });
 const services: Services = { api, app, roomDeps: { api, wsUrl } };
 
 createRoot(document.getElementById('root')!).render(

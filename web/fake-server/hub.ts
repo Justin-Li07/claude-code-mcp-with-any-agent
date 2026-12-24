@@ -224,6 +224,7 @@ export class FakeHub {
         webhookHost: host,
         hasWebhookKey: false,
         teamRoomId: null,
+        hasFreeApiKey: false,
       },
     });
     if (provider === 'grokbot') this.webhooks.set(id, { url: body.webhookUrl as string, key: body.webhookKey as string });

@@ -1,4 +1,5 @@
-// Mirrors docs/PROTOCOL.md v1.11, phase 1 (frozen at v1.6 plus fixes). Keep in sync with the contract.
+// Mirrors docs/PROTOCOL.md v1.16: phase 1 (frozen at v1.6 plus fixes) and phase 2 (Teams, approvals,
+// sign-in, free keys, notes). Keep in sync with the contract.
 
 export type Provider = 'claude' | 'gemini' | 'grok' | 'grokbot' | 'gpt' | 'mock';
 
@@ -20,6 +21,11 @@ export interface Agent {
   hasWebhookKey: boolean;
   /** Set for a helper that belongs to one team (phase 2). */
   teamRoomId: string | null;
+  /**
+   * Phase 2: a key the owner marked free is stored. The key itself is never returned.
+   * Always sent by a phase 2 hub; optional here only so phase 1 fixtures stay valid. Test with `=== true`.
+   */
+  hasFreeApiKey?: boolean;
 }
 
 export interface Room {
@@ -31,9 +37,9 @@ export interface Room {
   createdAt: string;
   /** What agents may do in projectPath. */
   access: 'read' | 'edit';
-  /** Phase 2; default false. Not used in phase 1. */
+  /** Phase 2: a team's local agents may ask to push its branch. Default false. Owner only. */
   shareToGitHub: boolean;
-  /** null for an ordinary room. Teams are phase 2; the shape is kept so nesting stays possible. */
+  /** null for an ordinary room; set for a team's room (phase 2). */
   team: Team | null;
 }
 
@@ -85,7 +91,12 @@ export type HubEvent =
   | { type: 'room.updated'; room: Room }
   | { type: 'room.deleted'; roomId: string }
   | { type: 'usage.updated'; usage: Usage }
-  | { type: 'task.updated'; task: Task };
+  | { type: 'task.updated'; task: Task }
+  // Phase 2
+  | { type: 'approval.updated'; approval: Approval } // room socket and app-wide socket
+  | { type: 'note.updated'; note: Note } // room socket; created or changed
+  | { type: 'note.deleted'; roomId: string; noteId: string } // room socket
+  | { type: 'notice'; notice: Notice }; // app-wide socket only
 
 /** WebSocket close code: room is missing or deleted. Never reconnect after it. */
 export const CLOSE_ROOM_GONE = 4404;
@@ -103,9 +114,102 @@ export type ApiErrorCode =
   | 'forbidden_host'
   | 'forbidden_origin'
   | 'forbidden_proxy'
-  | 'uncommitted_changes';
+  | 'uncommitted_changes'
+  // Phase 2
+  | 'not_signed_in'
+  | 'invalid_code'
+  | 'key_not_marked_free'
+  | 'invalid_text'
+  | 'no_diff';
 
 /** Agents that belong to a team (phase 2) are not offered in ordinary rooms. */
 export function isTeamHelper(a: Agent): boolean {
   return a.teamRoomId !== null;
+}
+
+// ------------------------------------------------------------------ phase 2
+
+export type TeamStatus = Team['status'];
+
+export interface ApprovalPush {
+  remote: string;
+  branch: string;
+  /** Full commit hash the hub will push, and nothing after it. */
+  commit: string;
+  files: string[];
+}
+
+export interface Approval {
+  id: string;
+  roomId: string;
+  agentId: string;
+  /** Agent-written, untrusted Markdown. */
+  title: string;
+  /** Agent-written, untrusted Markdown. */
+  details: string;
+  /** Filled in by the hub for share_branch. null means a request_approval the hub cannot enforce. */
+  push: ApprovalPush | null;
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'failed';
+  /** The owner's note. */
+  note: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+export type ApprovalStatus = Approval['status'];
+
+/** The hub's own diff for a push approval: facts from the hub, not from the agent. */
+export interface ApprovalDiff {
+  approvalId: string;
+  remote: string;
+  branch: string;
+  /** null if the branch is not on the remote yet. */
+  base: string | null;
+  commit: string;
+  /** Always complete. */
+  files: ApprovalDiffFile[];
+  /** Unified diff text; untrusted file contents. May be cut: see `truncated`. */
+  patch: string;
+  truncated: boolean;
+}
+
+export interface ApprovalDiffFile {
+  path: string;
+  oldPath: string | null;
+  status: 'added' | 'modified' | 'deleted' | 'renamed';
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+/** A short note saved with `remember`, shared by everyone in a room. Up to 500 characters. */
+export interface Note {
+  id: string;
+  roomId: string;
+  author: { kind: 'user' | 'agent'; id: string | null; name: string };
+  /** Untrusted text. */
+  text: string;
+  createdAt: string;
+  updatedAt: string | null;
+}
+
+export const NOTE_MAX_LENGTH = 500;
+export const NOTES_PER_ROOM = 100;
+
+/** Shown in the app for each new sign-in and each use of the owner key or link commands. */
+export interface Notice {
+  id: string;
+  kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created';
+  text: string;
+  createdAt: string;
+}
+
+/** A team is a room whose `team` is set. */
+export function isTeamRoom(r: Room): r is Room & { team: Team } {
+  return r.team !== null;
+}
+
+/** Push approvals are enforced by the hub; others are labelled "Not enforced". */
+export function isEnforced(a: Approval): a is Approval & { push: ApprovalPush } {
+  return a.push !== null;
 }

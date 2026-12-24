@@ -49,6 +49,7 @@ export function agent(p: Partial<Agent> & { id: string }): Agent {
     webhookHost: null,
     hasWebhookKey: false,
     teamRoomId: null,
+    hasFreeApiKey: false,
     ...p,
   };
 }
@@ -124,6 +125,14 @@ export function fakeApi(hub: FakeHub): Api {
     createTask: notImpl,
     updateTask: notImpl,
     usage: () => call('usage', () => hub.usage),
+    signIn: notImpl,
+    approvals: () => Promise.resolve([]),
+    decideApproval: notImpl,
+    approvalDiff: notImpl,
+    notes: () => Promise.resolve([]),
+    updateNote: notImpl,
+    deleteNote: notImpl,
+    notices: () => Promise.resolve([]),
   } as Api;
 }
 

@@ -34,6 +34,7 @@ function agent(id: string, name: string, provider: Provider, model: string | nul
     webhookHost: null,
     hasWebhookKey: false,
     teamRoomId: null,
+    hasFreeApiKey: false,
     ...extra,
   };
 }

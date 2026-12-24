@@ -1,4 +1,4 @@
-import type { Agent, HubEvent, Message, Room, Task, Usage } from '../api/types';
+import type { Agent, HubEvent, Message, Note, Room, Task, Usage } from '../api/types';
 
 /** A message the user typed that the hub has not confirmed yet. */
 export interface PendingSend {
@@ -29,6 +29,10 @@ export interface RoomState {
   syncError: string | null;
   /** Set when the hub reported the room deleted (room.deleted or close 4404). */
   deleted: boolean;
+  /** Phase 2: the room's notes (remember), oldest first. */
+  notes: Note[];
+  /** False until notes have loaded once; they load with the room but cannot hold it up. */
+  notesLoaded: boolean;
 }
 
 export function initialRoomState(roomId: string): RoomState {
@@ -46,6 +50,8 @@ export function initialRoomState(roomId: string): RoomState {
     loaded: false,
     syncError: null,
     deleted: false,
+    notes: [],
+    notesLoaded: false,
   };
 }
 
@@ -56,6 +62,8 @@ export interface Snapshot {
   tasks: Task[];
   usage: Usage[];
   pageSize: number;
+  /** null: could not load this time; keep what we hold. */
+  notes?: Note[] | null;
 }
 
 /**
@@ -102,6 +110,7 @@ export function applySnapshot(s: RoomState, snap: Snapshot): RoomState {
     pending: s.pending.filter((p) => !ids.has(p.tempId)),
     loaded: true,
     syncError: null,
+    ...(snap.notes ? { notes: snap.notes, notesLoaded: true } : {}),
   };
 }
 
@@ -174,6 +183,13 @@ export function applyEvent(s: RoomState, e: HubEvent): EventResult {
       const tasks = i === -1 ? [...s.tasks, e.task] : s.tasks.map((t, j) => (j === i ? e.task : t));
       return { state: { ...s, tasks }, refetch: false };
     }
+    case 'note.updated': {
+      if (e.note.roomId !== s.roomId) return { state: s, refetch: false };
+      return { state: { ...s, notes: upsertNote(s.notes, e.note) }, refetch: false };
+    }
+    case 'note.deleted':
+      if (e.roomId !== s.roomId) return { state: s, refetch: false };
+      return { state: { ...s, notes: s.notes.filter((n) => n.id !== e.noteId) }, refetch: false };
     default:
       return { state: s, refetch: false };
   }
@@ -211,4 +227,13 @@ export function settlePending(pending: PendingSend[], m: Message): PendingSend[]
 /** Agents in the room, in agentIds order. Ids we do not know (just deleted) are skipped. */
 export function roomAgents(s: RoomState) {
   return (s.room?.agentIds ?? []).map((id) => s.agents[id]).filter((a): a is NonNullable<typeof a> => !!a);
+}
+
+/** Insert or replace a note by id, keeping the list oldest first. */
+export function upsertNote(list: Note[], note: Note): Note[] {
+  const i = list.findIndex((n) => n.id === note.id);
+  if (i !== -1) return list.map((n, j) => (j === i ? note : n));
+  const next = [...list, note];
+  next.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
+  return next;
 }

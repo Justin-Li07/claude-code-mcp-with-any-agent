@@ -1,5 +1,5 @@
-import type { AgentCreate, AgentPatch, Api } from '../api/client';
-import type { Agent, HubEvent, Room } from '../api/types';
+import { ApiError, isSignedOutError, type AgentCreate, type AgentPatch, type Api, type ApprovalDecision } from '../api/client';
+import type { Agent, Approval, ApprovalDiff, HubEvent, Notice, Room } from '../api/types';
 import { LiveSocket, type WebSocketCtor } from './liveSocket';
 import { Store } from './store';
 
@@ -9,6 +9,23 @@ export interface AppState {
   loaded: boolean;
   conn: 'connecting' | 'syncing' | 'live' | 'reconnecting' | 'gone';
   error: string | null;
+  // Phase 2
+  /**
+   * unknown: checking; signingIn: exchanging the link's code; signedIn; signedOut: the hub said
+   * 401 not_signed_in, so show the signed-out screen (the owner opens a new link from server/).
+   */
+  auth: 'unknown' | 'signingIn' | 'signedIn' | 'signedOut';
+  /**
+   * Why the sign-in link did not work: invalid_code (unknown, used or expired: the hub does not
+   * say which), network, or error. null if there was no link or it worked. The code itself is never kept.
+   */
+  signInFailed: 'invalid_code' | 'network' | 'error' | null;
+  /** Pending approvals from the last sync plus any seen since (any status), newest first. */
+  approvals: Approval[];
+  /** True once the full history (GET /api/approvals) has been loaded with loadApprovalHistory. */
+  approvalHistoryLoaded: boolean;
+  /** Newest first, at most 50. */
+  notices: Notice[];
 }
 
 export function applyAppEvent(s: AppState, e: HubEvent): AppState {
@@ -26,10 +43,40 @@ export function applyAppEvent(s: AppState, e: HubEvent): AppState {
     case 'room.updated':
       return { ...s, rooms: upsertById(s.rooms, e.room) };
     case 'room.deleted':
+      // A deleted parent takes its team rooms with it; the hub sends room.deleted for each.
       return { ...s, rooms: s.rooms.filter((r) => r.id !== e.roomId) };
+    case 'approval.updated':
+      return { ...s, approvals: newestFirst(upsertById(s.approvals, e.approval)) };
+    case 'notice':
+      return {
+        ...s,
+        notices: newestFirst(upsertById(s.notices, e.notice)).slice(0, MAX_NOTICES),
+      };
     default:
       return s;
   }
+}
+
+const MAX_NOTICES = 50;
+
+function newestFirst<T extends { createdAt: string; id: string }>(list: T[]): T[] {
+  return list.slice().sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+}
+
+/** After a sync: the fresh pending list, plus decided approvals we already hold. Held pending ones that are gone were decided while away. */
+export function mergeApprovals(held: Approval[], pending: Approval[]): Approval[] {
+  const ids = new Set(pending.map((a) => a.id));
+  return newestFirst([...pending, ...held.filter((a) => !ids.has(a.id) && a.status !== 'pending')]);
+}
+
+// ---------------------------------------------------------------- selectors for screens
+
+export function pendingApprovals(s: AppState, roomId?: string): Approval[] {
+  return s.approvals.filter((a) => a.status === 'pending' && (roomId === undefined || a.roomId === roomId));
+}
+
+export function approvalsForRoom(s: AppState, roomId: string): Approval[] {
+  return s.approvals.filter((a) => a.roomId === roomId);
 }
 
 function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
@@ -42,8 +89,21 @@ function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
 
 /** App-wide state for the sidebar and agents screen, fed by `/ws` without a room id. */
 export class AppController {
-  readonly store = new Store<AppState>({ agents: [], rooms: [], loaded: false, conn: 'connecting', error: null });
+  readonly store = new Store<AppState>({
+    agents: [],
+    rooms: [],
+    loaded: false,
+    conn: 'connecting',
+    error: null,
+    auth: 'unknown',
+    signInFailed: null,
+    approvals: [],
+    approvalHistoryLoaded: false,
+    notices: [],
+  });
   private socket: LiveSocket;
+  private probing = false;
+  private started = false;
 
   constructor(
     private readonly api: Api,
@@ -56,21 +116,116 @@ export class AppController {
       WebSocketImpl,
       delays,
       onOpen: async () => {
-        const [agents, rooms] = await Promise.all([this.api.agents(), this.api.rooms()]);
-        this.store.update((s) => ({ ...s, agents, rooms, loaded: true, error: null }));
+        try {
+          const [agents, rooms, pending, notices] = await Promise.all([
+            this.api.agents(),
+            this.api.rooms(),
+            optional(() => this.api.approvals({ status: 'pending' })),
+            optional(() => this.api.notices()),
+          ]);
+          this.store.update((s) => ({
+            ...s,
+            agents,
+            rooms,
+            loaded: true,
+            error: null,
+            auth: 'signedIn',
+            approvals: pending ? mergeApprovals(s.approvals, pending) : s.approvals,
+            notices: notices ? notices.slice(0, MAX_NOTICES) : s.notices,
+          }));
+        } catch (err) {
+          if (isSignedOutError(err)) this.signedOut();
+          throw err;
+        }
       },
       onEvent: (e) => {
         this.store.update((s) => applyAppEvent(s, e));
         return false;
       },
-      onStatus: (conn, detail) =>
-        this.store.update((s) => ({ ...s, conn, error: detail ?? (conn === 'live' ? null : s.error) })),
+      onStatus: (conn, detail) => {
+        this.store.update((s) => ({ ...s, conn, error: detail ?? (conn === 'live' ? null : s.error) }));
+        // A /ws upgrade without a session is refused before it opens, so the socket alone
+        // cannot tell "signed out" from "hub down". Ask REST.
+        if (conn === 'reconnecting' && !detail) void this.probe();
+      },
     });
   }
 
-  start() {
-    this.socket.start();
+  /**
+   * Start the app. With `signInCode` (from takeSignInCode, before the router reads the hash),
+   * exchange it for the session cookie first. The code is used once and not kept.
+   */
+  start(opts: { signInCode?: string | null } = {}) {
+    if (this.started) {
+      // React StrictMode or a second call: just make sure the socket runs if signed in.
+      if (this.store.get().auth === 'signedIn') this.socket.start();
+      return;
+    }
+    this.started = true;
+    if (opts.signInCode === undefined || opts.signInCode === null) this.startWithoutCode();
+    else void this.begin(opts.signInCode);
   }
+
+  private async begin(code: string) {
+    this.store.update((s) => ({ ...s, auth: 'signingIn' }));
+    let failed: AppState['signInFailed'] = null;
+    try {
+      if (!code) throw new ApiError(401, 'invalid_code', 'The sign-in link has no code');
+      await this.api.signIn(code);
+    } catch (err) {
+      // Only the error code is kept: never the request, the body or the code.
+      failed = err instanceof ApiError ? (err.code === 'invalid_code' ? 'invalid_code' : err.status === 0 ? 'network' : 'error') : 'error';
+    }
+    this.store.update((s) => ({ ...s, signInFailed: failed }));
+    // A failed link may still leave an earlier session in place, so check either way.
+    await this.recheck();
+  }
+
+  private startWithoutCode() {
+    // Open the feed at once; a probe in parallel tells "signed out" apart from "hub down".
+    this.socket.start();
+    void this.probe();
+  }
+
+  /**
+   * Check whether the browser is signed in, and start the live feed if so.
+   * Screens call this from the signed-out screen after the owner opened a new link in another tab.
+   */
+  async recheck() {
+    if (await this.probe()) this.socket.start();
+  }
+
+  /** Returns true unless the hub says not_signed_in. A hub that cannot be reached counts as true: the socket shows that. */
+  private async probe(): Promise<boolean> {
+    if (this.probing) return this.store.get().auth !== 'signedOut';
+    this.probing = true;
+    try {
+      const notices = await this.api.notices();
+      this.store.update((s) => ({
+        ...s,
+        auth: 'signedIn',
+        notices: notices.slice(0, MAX_NOTICES),
+      }));
+      return true;
+    } catch (err) {
+      if (isSignedOutError(err)) {
+        this.signedOut();
+        return false;
+      }
+      if (this.store.get().auth === 'unknown' || this.store.get().auth === 'signingIn')
+        this.store.update((s) => ({ ...s, auth: 'unknown' }));
+      return true;
+    } finally {
+      this.probing = false;
+    }
+  }
+
+  /** The hub said 401 not_signed_in. Stops the live feed; main.tsx also calls this from the API's onSignedOut. */
+  signedOut() {
+    this.socket.dispose();
+    this.store.update((s) => (s.auth === 'signedOut' ? s : { ...s, auth: 'signedOut' }));
+  }
+
   dispose() {
     this.socket.dispose();
   }
@@ -106,5 +261,38 @@ export class AppController {
   async deleteAgent(id: string) {
     await this.api.deleteAgent(id);
     this.apply({ type: 'agent.deleted', agentId: id });
+  }
+
+  // ---------------------------------------------------------------- phase 2
+
+  /** Approve or reject. 409 if already decided; the store then holds the hub's latest. */
+  async decideApproval(id: string, body: ApprovalDecision) {
+    const approval = await this.api.decideApproval(id, body);
+    this.apply({ type: 'approval.updated', approval });
+    return approval;
+  }
+
+  /** The hub's diff for a push approval. Not cached: it is the hub's view at the time asked. */
+  approvalDiff(id: string): Promise<ApprovalDiff> {
+    return this.api.approvalDiff(id);
+  }
+
+  /** Load every approval (history), newest first. */
+  async loadApprovalHistory() {
+    const all = await this.api.approvals();
+    this.store.update((s) => ({ ...s, approvals: newestFirst(all), approvalHistoryLoaded: true }));
+    return all;
+  }
+}
+
+/** For phase 2 lists that must not break the phase 1 sync if missing; 401 still propagates. */
+function optional<T>(fn: () => Promise<T>): Promise<T | null> | null {
+  try {
+    return fn().catch((err: unknown) => {
+      if (isSignedOutError(err)) throw err;
+      return null;
+    });
+  } catch {
+    return null;
   }
 }
