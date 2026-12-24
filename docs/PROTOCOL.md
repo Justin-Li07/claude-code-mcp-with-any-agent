@@ -1,8 +1,8 @@
-# Backend/frontend contract (v1.5)
+# Backend/frontend contract (v1.6)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
-Build order: phase 1 is everything except the Teams section; phase 2 is Teams.
+Build order: phase 1 is everything except the Teams section; phase 2 is Teams. Phase 1 is frozen at v1.6: only fixes for contradictions or security from here.
 This file is the source of truth. The backend owns it; propose changes to the backend before relying on them.
 
 ## Layout
@@ -32,9 +32,11 @@ type Provider = 'claude' | 'gemini' | 'grok' | 'grokbot' | 'gpt' | 'mock';
 
 interface Agent {
   id: string; name: string; provider: Provider; model: string | null;
-  status: 'ready' | 'busy' | 'unavailable';
+  status: 'ready' | 'busy' | 'unavailable'; // busy: at least one turn is running
+  busyRoomIds: string[]; // rooms where a turn is running now
   statusReason: string | null; // plain words, e.g. "Gemini CLI is not installed"
   instructions: string; // the agent's role, sent with every turn; may be empty
+  webhookHost: string | null; hasWebhookKey: boolean; // grokbot only
   teamRoomId: string | null; // set for a helper that belongs to one team
 }
 interface Room {
@@ -42,12 +44,13 @@ interface Room {
   projectPath: string | null; // absolute folder the agents work in
   agentIds: string[]; paused: boolean; createdAt: string;
   access: 'read' | 'edit'; // what agents may do in projectPath; default 'read'
+  shareToGitHub: boolean; // phase 2; default false
   team: Team | null; // null for an ordinary room
 }
 interface Team {
-  parentRoomId: string; goal: string; startedBy: string; // author name
+  parentRoomId: string; goal: string; startedBy: { id: string; name: string };
   branch: string | null; turnLimit: number;
-  status: 'working' | 'finished' | 'stopped'; summary: string | null;
+  status: 'waiting' | 'working' | 'paused' | 'finished' | 'stopped'; summary: string | null;
 }
 interface Message {
   id: string; roomId: string;
@@ -91,7 +94,7 @@ JSON under `/api`. Errors: `{ "error": { "code": string, "message": string } }` 
 
 ## Live events
 
-WebSocket at `/ws?roomId=<id>`, server to client only. `/ws` without `roomId` sends agent and room events for the whole app, for the sidebar. `message.created` is also sent for the user's own messages, so match by `id`.
+WebSocket at `/ws?roomId=<id>`, server to client only. `/ws` without `roomId` sends only `agent.*` and `room.*` events, for the whole app; after reconnecting, refetch agents and rooms. `message.created` is also sent for the user's own messages, so match by `id`.
 
 ```ts
 type Event =
@@ -116,18 +119,23 @@ If the room does not exist, the server accepts the socket and closes it with cod
 ## Agents
 
 - On first run the hub adds one agent for each of claude, gemini, grok and gpt. The owner can add more, including several with the same provider and different instructions, and can delete any of them.
-- The hub makes the `id` from the name, adding a number if it is taken. An id never changes and is never reused. `all` is reserved.
-- `webhookUrl` and `webhookKey` are for `grokbot` only, and both are required to create one. They are write-only.
-- Deleting an agent stops its turn, removes it from its rooms and deletes its stored key. Its messages stay, with its name. A room left with no agents is kept, and a message sent there gets a system message asking for an agent.
+- Those four are added once, when the database is created, so deleted ones do not come back. Mock agents cannot be edited or deleted (409 `builtin_agent`).
+- The hub makes the `id` from the name: remove accents, lowercase, turn each run of other characters into `-`, trim `-`, and cut to 40 characters. If nothing is left, use the provider name. Add `-2`, `-3` and so on if it is taken. `all` is reserved.
+- An id never changes, even when the agent is renamed, so the interface shows the id people type after `@`. Deleted ids are remembered and never reused. Names may repeat.
+- 400 errors: `invalid_name` (empty or over 80 characters), `invalid_provider`, `invalid_webhook` (missing, not HTTPS, a private address, or used with another provider).
+- An agent may work in several rooms at once, except a `grokbot`.
+- `webhookUrl` and `webhookKey` are for `grokbot` only, and both are required to create one. They are write-only, because the URL may itself grant access; the API returns only its host and whether a key is stored.
+- Keys are stored under the service name `agent-hub` with the agent id as the account. If the store is missing or fails, creating or changing the key returns 503 `credential_store_unavailable`, and an existing bot is `unavailable` with a plain reason.
+- Deleting an agent stops its turn, removes it from its rooms and deletes its stored key. Its messages stay, with its name, and its tasks become unassigned. A room left with no agents is kept, and a message sent there gets a system message asking for an agent.
 - Adding or deleting a `grokbot` only connects or disconnects it here. The bot itself is created and deleted in Grok, which has no public way for this app to do that.
 
 ## Messages and rooms
 
 - On startup, messages left `streaming` by a previous run become `failed` with the error `The server restarted`. Queued turns are not kept.
 - Without `before`, `GET` messages returns the latest page; with it, the page just before that message. `limit` is 1 to 200. An unknown `before` returns 400 `invalid_cursor`.
-- Creating a room needs at least one agent, and unavailable agents are allowed. Unknown agents return 400 `invalid_agent`.
+- Creating a room, or changing its `agentIds`, needs at least one agent; only deleting an agent can leave a room empty. Unavailable agents are allowed. Unknown agents return 400 `invalid_agent`.
 - `projectPath` must be an existing absolute folder, not a drive root or a system folder; otherwise 400 `invalid_project_path`. Without one, agents run in an empty folder the hub creates for that room.
-- `access: 'read'` lets agents read `projectPath`. `'edit'` also lets them change files inside it, using each vendor's documented edit or workspace-write mode. The hub never uses a mode that skips permission checks or sandboxing altogether. If a CLI has no suitable mode, it stays read-only and says so in its reply. Only the owner can change `access`, through REST; agents and MCP clients cannot.
+- `access: 'read'` lets agents read `projectPath`. `'edit'` also lets them change files inside it, using each vendor's documented edit or workspace-write mode. The hub never uses a mode that skips permission checks or sandboxing altogether. If a CLI has no suitable edit mode, it stays read-only and says so in its reply. If it has no real read-only mode, its turns in `'read'` rooms fail with a plain reason. `server/README.md` lists the modes used for each CLI. A change of `access` applies from the next turn. Agents can always edit the folder the hub made for a room without a `projectPath`. Only the owner can change `access`, through REST; agents and MCP clients cannot.
 - Removing a busy agent, or deleting a room, stops the affected agents first.
 - Usage counts cover the room's lifetime. Tasks cannot be deleted in v1.
 
@@ -137,7 +145,7 @@ If the room does not exist, the server accepts the socket and closes it with cod
 - A mention must start the text or follow whitespace or `(`. Mentions inside code spans and code blocks do not count.
 - A mention of an agent that is not in the room gets a system message and no reply.
 - An agent hands off by mentioning another agent. Mentioning itself does nothing.
-- Turns run one at a time per room, first in, first out. Different rooms run at the same time, except that turns sharing a `projectPath` with `edit` access run one at a time, and each `grokbot` runs one turn at a time across all rooms. Several mentions queue in the order written, and `@all` in `agentIds` order. A repeated mention in one message counts once.
+- Turns run one at a time per room, first in, first out. Different rooms run at the same time, except that turns with `edit` access in the same folder, or in one folder inside another, run one at a time (compared by real path, ignoring case on Windows; a team uses its worktree path), and each `grokbot` runs one turn at a time across all rooms. Time spent waiting does not count toward a turn's own limit, but does count toward the `ask_agent` timeout. Several mentions queue in the order written, and `@all` in `agentIds` order. A repeated mention in one message counts once.
 - A user message sent while turns are queued joins the end of the queue. Use stop first to replace the queue.
 - If an addressed agent is unavailable, its message is `failed` with the reason in `error`, and the queue continues. The hub never substitutes another agent.
 - After 8 agent turns in a row without the user, the hub drops the queue, sets `paused: true`, sends `room.updated` and posts a system message. Each agent reply counts as one turn, including each reply to `@all` and failed or stopped turns.
@@ -190,27 +198,50 @@ Official references: `docs.grok.com/grok-bot/routine-triggers`, `/mcp`, `/comput
 
 ### Setup
 
-The owner creates a webhook routine for the bot in Grok, then adds the bot here with its `webhookUrl` and `webhookKey`. `webhookUrl` must be HTTPS and must not resolve to a private or local address.
+The owner creates a webhook routine for the bot in Grok, then adds the bot here with its `webhookUrl` and `webhookKey`. `webhookUrl` must be HTTPS and must not resolve to a private or local address. This is checked on every call against the address actually connected to, and redirects are not followed.
 A bot is `unavailable`, with a plain reason, if its key is missing or the gateway is off.
 
 Grok Bot agents cannot see the owner's local folder. They share code with the other agents through the project's GitHub repository:
 
 - `repo` is `null` if `projectPath` has no GitHub remote. Otherwise it holds the remote URL with any credentials removed, the branch, the current commit, and `upToDate`, which is false if there are uncommitted changes or the commit is not on the remote.
 - If `upToDate` is false, the hub posts a system message saying the Grok Bot will not see the latest local work. The turn still runs.
-- The hub never commits, pushes, pulls or merges. A local agent with edit access, or the owner, pushes before asking a Grok Bot for code work.
+- The hub never commits, pushes, pulls or merges, except through the two team tools in phase 2. A local agent with edit access, or the owner, pushes before asking a Grok Bot for code work.
 - The bot is told to work on its own branch, `grokbot/<agent id>/<topic>`, push it, and name it in its reply. A local agent or the owner then fetches, reviews and merges it.
 
 ## Teams (phase 2)
 
 A team lets Claude, or any other local agent, start helpers that work with Grok Bots and other agents on part of a project. Each team is its own room, so teams work side by side and the owner can open one, read it, join in or stop it.
 
-- MCP tools: `start_team { roomId, name, goal, members, turnLimit? }` returns the team's `Room`; `finish_team { roomId, summary }` ends it; `list_teams { roomId }` lists them.
-- Each member is an existing agent, `{ agentId }`, or a new helper, `{ name, provider, model?, instructions }`. A helper cannot be a `grokbot`. The first member is the lead and must be a local agent. The hub starts the team by giving the lead the goal.
-- The hub gives each local agent its MCP tools with a token for that turn, so it knows which agent and room is calling. An agent can start teams only from its own room, and only a team's lead can finish it. MCP clients such as Claude Code can also start teams and finish the ones they started.
-- When a team finishes, its summary is posted in the parent room as a system message, and the agent that started it gets a turn there. If a team pauses or stops without finishing, the parent room gets a system message saying so.
-- A team inherits `access` and cannot raise it. If `projectPath` is a Git repository and access is `edit`, the team works in its own worktree on branch `team/<name>-<short id>`. The hub never merges, pushes or force-deletes that branch; the starting agent or the owner decides.
-- Limits that protect the owner's usage: a team cannot start teams; `turnLimit` is 8 by default and 50 at most, and replaces the 8-turn pause for that room; at most 4 teams run at once, and the rest wait. `MAX_ACTIVE_TEAMS` changes the last one.
-- Stopping a room also stops the teams it started. Deleting a team room deletes its helpers, and removes its worktree only if it has no uncommitted changes; otherwise it returns 409 `uncommitted_changes`.
+### Starting and finishing
+
+- MCP tools: `start_team { roomId, name, goal, members, turnLimit? }` returns the team's `Room`; `finish_team { roomId, summary }` ends it; `list_teams { roomId }` lists a room's teams.
+- Each member is an existing agent, `{ agentId }`, or a new helper, `{ name, provider, model?, instructions }`. A helper cannot be a `grokbot`. The first member is the lead and must be a local agent. The hub starts the team by giving the lead the goal. A team has 1 to 10 members.
+- Helpers appear in `GET /api/agents` with `teamRoomId` set, and work only in their team's room. They are deleted with that room, not when the team finishes.
+- When a team finishes, its summary is posted in the parent room with the lead as author, and the agent that started it gets a turn there. If a team pauses or stops without finishing, the parent room gets a system message saying so, and no agent gets a turn. Mentions in system messages and summaries never start turns.
+
+### Who is calling
+
+- For each turn, the hub gives a local agent its MCP tools through that CLI's own per-run MCP configuration, with a random token that expires when the turn ends. The token is kept out of command-line arguments where the CLI allows it, and never written into the project folder.
+- With a token, a caller is that agent: its messages carry its id and name, it can use only its own room and the teams that room started, and only a team's lead can finish it.
+- MCP clients without a token, such as Claude Code, can start teams in any room. `start_team` also returns a random `finishKey` to them once, and `finish_team` needs it.
+
+### Limits
+
+- A team cannot start teams. At most 4 run at once, or `MAX_ACTIVE_TEAMS`; the rest have status `waiting`.
+- `turnLimit` is the total number of agent turns in the team since the owner last posted there, 8 by default and 50 at most. It replaces the 8-turn pause. On reaching it the team becomes `paused`, and a message from the owner in the team's room continues it.
+- Turns caused by a finished team count toward the parent room's 8-turn pause. A room can start at most 8 teams between messages from the owner. So nothing runs on indefinitely without them.
+- Stopping a room also stops the teams it started. Stopped and finished teams cannot be restarted.
+
+### Files and GitHub
+
+- A team starts with its parent's `access` and `shareToGitHub`. Only the owner can change either, through REST.
+- If `projectPath` is a Git repository and access is `edit`, the team works in its own worktree on branch `team/<name>-<short id>`, with the name cleaned like an agent id. Worktrees live in the hub's data folder, never inside the project. Uncommitted work in the project is not included, and the hub says so in the team's room.
+- Local agents cannot normally commit or push, because the CLIs' permission checks stay on. When `shareToGitHub` is on, the hub offers a team's local agents two tools instead:
+  - `share_branch { roomId, message }` commits the worktree's changes, leaving out ignored files, and pushes the team branch. It never force-pushes and never pushes another branch.
+  - `merge_bot_branch { roomId, branch }` fetches a `grokbot/...` branch and merges it into the team branch. On a conflict it undoes the merge and returns an error.
+- The lead is told to use `share_branch` before asking a Grok Bot for code work. Without `shareToGitHub`, Grok Bots can still discuss and review text, and see the usual warning about code that is not up to date.
+- Bringing a team branch into the project's main branch is always the owner's decision.
+- Deleting a team room removes its worktree only if it has no uncommitted changes; otherwise nothing is deleted and it returns 409 `uncommitted_changes`. The branch is kept. Deleting a parent room deletes its team rooms too, and is refused the same way if any of them has uncommitted changes.
 
 ## Mock agents
 
