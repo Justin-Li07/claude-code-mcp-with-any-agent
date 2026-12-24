@@ -20,6 +20,8 @@ function approval(over: Partial<Approval> = {}): Approval {
     note: null,
     createdAt: new Date().toISOString(),
     decidedAt: null,
+    standing: false,
+    coveredBy: null,
     ...over,
   };
 }
@@ -49,6 +51,23 @@ function renderCard(a: Approval, onDecide = vi.fn().mockResolvedValue(undefined)
 }
 
 describe('ApprovalCard', () => {
+  it('never shows an ordinary request as standing, even with the standing title (phase 3)', () => {
+    const title = "AFK session: push this session's team/... branches";
+    const now = new Date().toISOString();
+    renderCard(approval({ title, status: 'approved', createdAt: now, decidedAt: now, note: 'Approved at once under the standing approval apr0.' }));
+    expect(screen.queryByText('Standing approval')).toBeNull();
+    expect(screen.queryByText('Approved in advance')).toBeNull();
+    expect(screen.getByRole('heading', { name: /Publish something/ })).toBeInTheDocument();
+    expect(screen.getByText('Not enforced', { selector: '.badge' })).toBeInTheDocument();
+    expect(screen.getByText(/Your note:/)).toBeInTheDocument();
+  });
+
+  it('labels the hub’s standing approval and a push it covered', () => {
+    renderCard(approval({ title: 'anything', status: 'approved', standing: true, decidedAt: new Date().toISOString() }));
+    expect(screen.getByText('Standing approval')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /team branch pushes approved in advance/ })).toBeInTheDocument();
+  });
+
   it('labels request_approval as Not enforced and explains why', () => {
     renderCard(approval());
     expect(screen.getByText('Not enforced', { selector: '.badge' })).toBeInTheDocument();

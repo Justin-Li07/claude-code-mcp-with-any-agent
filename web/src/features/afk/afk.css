@@ -494,3 +494,15 @@
     margin-left: 0;
   }
 }
+
+.afk-stop-what-on {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-danger-soft);
+  font-size: var(--t-text-sm);
+}
+/* An entry that only names the agent (such as a cancelled turn) sits on its own line under the hub's words. */
+.afk-entry > .afk-agent-chip {
+  margin: 4px 0 0 12px;
+}

@@ -212,7 +212,7 @@ export class FakeHub {
     for (const list of this.notes.values()) list.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
     for (const x of p3.sessions) {
       if (!this.rooms.has(x.roomId)) continue;
-      const standing = x.status === 'running' && x.publish === 'team-branches' ? [...this.approvals.values()].find((a) => a.roomId === x.roomId && a.push === null && a.title.startsWith('AFK session:')) : undefined;
+      const standing = x.status === 'running' && x.publish === 'team-branches' ? [...this.approvals.values()].find((a) => a.roomId === x.roomId && a.standing) : undefined;
       this.afk.set(x.id, { ...x, internal: newInternal(standing?.id ?? null, x.allowedCommands.length) });
     }
     for (const id of p3.notRepositories) this.notRepositories.add(id);
@@ -475,7 +475,7 @@ export class FakeHub {
 
   private deleteOneRoom(id: string) {
     const running = this.runningAfkIn(id);
-    if (running) this.endAfk(running, 'stopped', 'The owner deleted the room.', { quiet: true });
+    if (running) this.endAfk(running, 'stopped', 'The owner deleted the room.', { quiet: true, ownerStop: true });
     for (const [sid, x] of this.afk) if (x.roomId === id) this.afk.delete(sid);
     const rt = this.runtime.get(id)!;
     rt.queue = [];
@@ -909,6 +909,9 @@ export class FakeHub {
 
   stopRoom(roomId: string) {
     const room = this.room(roomId);
+    // The owner's stop of a session's room stops the session first, so its report lists the cancelled turns.
+    const session = this.runningAfkIn(roomId);
+    if (session) this.endAfk(session, 'stopped', 'The owner stopped the room.', { ownerStop: true });
     const rt = this.runtime.get(roomId)!;
     rt.queue = [];
     if (rt.running) this.cancelRunning(roomId, 'stopped');
@@ -921,8 +924,6 @@ export class FakeHub {
       this.promoteWaitingTeams();
     }
     for (const t of this.teamRoomsOf(roomId)) this.stopRoom(t.id);
-    const s = this.runningAfkIn(roomId);
-    if (s) this.endAfk(s, 'stopped', 'The owner stopped the room.');
   }
 
   private cancelRunning(roomId: string, status: 'stopped') {
@@ -1195,6 +1196,8 @@ export class FakeHub {
       note: null,
       createdAt: new Date().toISOString(),
       decidedAt: null,
+      standing: false,
+      coveredBy: null,
     };
     this.approvals.set(a.id, a);
     if (input.diff && a.push) this.diffs.set(a.id, { approvalId: a.id, ...input.diff });
@@ -1239,6 +1242,7 @@ export class FakeHub {
       stored.status = 'approved';
       stored.decidedAt = new Date().toISOString();
       stored.note = `Approved at once under the standing approval ${sess.internal.standingId} for this AFK session.`;
+      stored.coveredBy = sess.internal.standingId;
       this.emitApproval(stored);
       this.system(roomId, `Committed ${commit.slice(0, 12)} and pushed it under the standing approval ${sess.internal.standingId} (request ${a.id}).`);
       return structuredClone(stored);
@@ -1517,6 +1521,16 @@ export class FakeHub {
       .map(publicAfk);
   }
 
+  /** GET /api/afk?status=: sessions in every room, newest first; status is optional. */
+  listAllAfk(status: string | null): AfkSession[] {
+    const ok = ['running', 'finished', 'stopped', 'limit', 'stuck'];
+    if (status !== null && !ok.includes(status)) throw new HubError(400, 'invalid_request', 'Unknown session status');
+    return [...this.afk.values()]
+      .filter((s) => (status === null || s.status === status) && this.rooms.has(s.roomId))
+      .sort((a, b) => (a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : 0))
+      .map(publicAfk);
+  }
+
   /** POST /api/rooms/:id/afk */
   startAfk(roomId: string, body: Record<string, unknown>): AfkSession {
     const room = this.room(roomId);
@@ -1575,6 +1589,8 @@ export class FakeHub {
         note: null,
         createdAt: now,
         decidedAt: now,
+        standing: true,
+        coveredBy: null,
       };
       this.approvals.set(a.id, a);
       this.emitApproval(a);
@@ -1620,7 +1636,7 @@ export class FakeHub {
     const s = this.afk.get(id);
     if (!s) throw new HubError(404, 'not_found', `No AFK session with id ${id}`);
     if (s.status !== 'running') throw new HubError(409, 'afk_ended', 'This session has already ended');
-    this.endAfk(s, 'stopped', 'The owner stopped the session.');
+    this.endAfk(s, 'stopped', 'The owner stopped the session.', { ownerStop: true });
     return publicAfk(s);
   }
 
@@ -1642,13 +1658,37 @@ export class FakeHub {
   }
 
   /** End a session: drop the room's queue, build the report, post it, and tell every socket. */
-  private endAfk(s: AfkInternal, status: Exclude<AfkSession['status'], 'running'>, reason: string, opts: { leadReport?: string; quiet?: boolean } = {}) {
+  private endAfk(s: AfkInternal, status: Exclude<AfkSession['status'], 'running'>, reason: string, opts: { leadReport?: string; quiet?: boolean; ownerStop?: boolean } = {}) {
     if (s.status !== 'running') return;
     s.status = status;
     s.endReason = reason;
     s.endedAt = new Date().toISOString();
     s.leadReport = opts.leadReport ?? null;
     const rt = this.runtime.get(s.roomId);
+    if (opts.ownerStop) {
+      // The owner's stop really stops: the room's running turn, and every turn in the teams the
+      // session started. Files stay; pending approvals stay waiting (stopping the room expires them later).
+      const teams = this.teamRoomsOf(s.roomId).filter((r) => r.createdAt >= s.startedAt);
+      for (const id of [s.roomId, ...teams.map((t) => t.id)]) {
+        const r = this.runtime.get(id);
+        if (!r) continue;
+        if (r.running) {
+          const bot = this.agents.get(r.running.agentId)?.agent.provider === 'grokbot';
+          s.internal.cancelled.push({ roomId: id, agentId: r.running.agentId, how: bot ? 'bot' : 'cancelled' });
+          this.cancelRunning(id, 'stopped');
+        }
+        for (const q of r.queue) s.internal.cancelled.push({ roomId: id, agentId: q.agentId, how: 'dropped' });
+        r.queue = [];
+      }
+      for (const t of teams) {
+        if (t.team && (t.team.status === 'working' || t.team.status === 'waiting' || t.team.status === 'paused')) {
+          t.team.status = 'stopped';
+          this.emitRoomUpdated(t);
+          this.system(t.id, 'Stopped by the owner, with the away mode session that started this team.');
+        }
+      }
+      if (teams.length) this.promoteWaitingTeams();
+    }
     if (rt) rt.queue = [];
     s.hubReport = this.buildAfkReport(s);
     this.opts.log(`afk ended: ${s.id} ${status}`);
@@ -1685,6 +1725,15 @@ export class FakeHub {
     add('ending', s.publish === 'hold' ? 'Publishing: everything was held for the owner.' : "Publishing: pushing this session's team branches was approved in advance.");
     add('ending', s.allowedCommands.length ? `Allowed commands: ${s.allowedCommands.join(', ')}.` : 'Allowed commands: none.');
     add('ending', `Started ${s.startedAt}, ended ${s.endedAt}.`);
+    for (const c of s.internal.cancelled) {
+      const text =
+        c.how === 'dropped'
+          ? `A queued turn in room ${c.roomId} was dropped by the owner's stop. The agent:`
+          : c.how === 'bot'
+            ? `A Grok Bot turn in room ${c.roomId} was cancelled by the owner's stop. Its work in the cloud could not be cancelled; a late reply is refused. The agent:`
+            : `A running turn in room ${c.roomId} was cancelled by the owner's stop. The agent:`;
+      add('ending', text, agent(c.agentId, ''));
+    }
     const c = s.internal.commits;
     add('work', `${c.length} commit${c.length === 1 ? '' : 's'} on the session's branch since it started.`);
     for (const x of c) add('work', `Commit ${x.hash.slice(0, 12)}; its author and message:`, { agentId: null, agentName: x.author, text: x.subject });
@@ -1915,11 +1964,13 @@ interface AfkInternal extends AfkSession {
     held: { agentId: string; roomId: string; title: string; at: string }[];
     lessonIds: string[];
     commits: { hash: string; author: string; subject: string; files: string[] }[];
+    /** Turns the owner's stop cancelled or dropped. */
+    cancelled: { roomId: string; agentId: string; how: 'cancelled' | 'dropped' | 'bot' }[];
   };
 }
 
 function newInternal(standingId: string | null, _commands: number): AfkInternal['internal'] {
-  return { standingId, failedInRow: 0, leadSteps: 0, idle: false, log: [], reviews: [], held: [], lessonIds: [], commits: [] };
+  return { standingId, failedInRow: 0, leadSteps: 0, idle: false, log: [], reviews: [], held: [], lessonIds: [], commits: [], cancelled: [] };
 }
 
 function publicAfk(s: AfkInternal): AfkSession {

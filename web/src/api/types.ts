@@ -1,4 +1,4 @@
-// Mirrors docs/PROTOCOL.md v1.19: phase 1 (frozen at v1.6 plus fixes), phase 2 (Teams, approvals,
+// Mirrors docs/PROTOCOL.md v1.20: phase 1 (frozen at v1.6 plus fixes), phase 2 (Teams, approvals,
 // sign-in, notes) and phase 3 (AFK mode). Keep in sync with the contract.
 
 export type Provider = 'claude' | 'gemini' | 'grok' | 'grokbot' | 'gpt' | 'mock';
@@ -174,6 +174,10 @@ export interface Approval {
   note: string | null;
   createdAt: string;
   decidedAt: string | null;
+  /** Phase 3: true only for an AFK session's standing approval. Set only by the hub; never inferred from the title. */
+  standing: boolean;
+  /** Phase 3: id of the standing approval that approved this push at once, or null. Set only by the hub. */
+  coveredBy: string | null;
 }
 
 export type ApprovalStatus = Approval['status'];

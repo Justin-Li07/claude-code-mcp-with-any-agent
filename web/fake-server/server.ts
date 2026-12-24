@@ -201,6 +201,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     // Phase 3
     ['GET', /^\/api\/rooms\/([^/]+)\/afk$/, (m) => [200, hub.listAfk(dec(m[1]))]],
     ['POST', /^\/api\/rooms\/([^/]+)\/afk$/, (m, b) => [201, hub.startAfk(dec(m[1]), b)]],
+    ['GET', /^\/api\/afk$/, (_m, _b, q) => [200, hub.listAllAfk(q.get('status'))]],
     ['POST', /^\/api\/afk\/([^/]+)\/stop$/, (m) => [200, hub.stopAfk(dec(m[1]))]],
     ['DELETE', /^\/api\/rooms\/([^/]+)\/lessons$/, (m) => (hub.clearLessons(dec(m[1])), [204])],
   ];

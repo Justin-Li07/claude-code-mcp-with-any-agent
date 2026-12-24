@@ -177,7 +177,7 @@ export class AppController {
             notices: notices ? notices.slice(0, MAX_NOTICES) : s.notices,
           }));
           // After the rooms: every ordinary room's sessions, so the sidebar is right after a reconnect.
-          void this.refreshAfk(rooms);
+          void this.refreshAfk();
         } catch (err) {
           if (isSignedOutError(err)) this.signedOut();
           throw err;
@@ -402,43 +402,27 @@ export class AppController {
   private afkGeneration = 0;
 
   /**
-   * Fetch the newest session of each ordinary room with a project folder (the only rooms that can
-   * have one), a few at a time. A failure for one room keeps what we hold for it.
+   * After connecting or reconnecting: every running session in one call (GET /api/afk?status=running).
+   * Held sessions that are no longer running ended while we were away and are dropped from the
+   * running list; a failed call keeps what we hold. Each room's history loads only when it is open.
    */
-  async refreshAfk(rooms: Room[] = this.store.get().rooms) {
+  async refreshAfk() {
     const gen = ++this.afkGeneration;
-    const ids = rooms.filter((r) => !r.team && r.projectPath).map((r) => r.id);
-    const found: Record<string, AfkSession> = {};
-    const failed = new Set<string>();
-    let next = 0;
-    const worker = async () => {
-      while (next < ids.length) {
-        const id = ids[next++];
-        try {
-          const list = await this.api.afkSessions(id);
-          if (list[0]) found[id] = list[0];
-        } catch (err) {
-          if (isSignedOutError(err)) throw err;
-          failed.add(id);
-        }
-      }
-    };
+    let running: AfkSession[];
     try {
-      await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
-    } catch {
+      running = await this.api.allAfkSessions({ status: 'running' });
+    } catch (err) {
+      if (isSignedOutError(err)) this.signedOut();
       return;
     }
     if (gen !== this.afkGeneration) return;
-    // Events that arrived while fetching are as new as what we fetched; flush them first, then merge.
+    // Events that arrived while fetching are as new as what we fetched; apply them first, then merge.
     this.flushEvents();
     this.store.update((s) => {
       const afk: Record<string, AfkSession> = {};
-      for (const id of ids) {
-        const held = s.afk[id];
-        const got = found[id];
-        const pick = failed.has(id) ? held : got && held && held.id !== got.id && held.startedAt > got.startedAt ? held : got ?? (held?.status === 'running' ? undefined : held);
-        if (pick) afk[id] = pick;
-      }
+      for (const [roomId, held] of Object.entries(s.afk)) if (held.status !== 'running') afk[roomId] = held;
+      // Newest first, so the first per room wins.
+      for (const x of running) if (!afk[x.roomId] || afk[x.roomId].status !== 'running') afk[x.roomId] = x;
       return { ...s, afk };
     });
   }

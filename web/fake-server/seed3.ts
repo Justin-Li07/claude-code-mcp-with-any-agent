@@ -64,6 +64,8 @@ export function buildPhase3Seed(h: Phase3SeedHelpers): Phase3Seed {
     note: null,
     createdAt: started,
     decidedAt: started,
+    standing: true,
+    coveredBy: null,
   };
   approvals.push(standing);
   const covered = (id: string, minsAgo: number, branch: string, commit: string, files: string[]): Approval => ({
@@ -77,6 +79,8 @@ export function buildPhase3Seed(h: Phase3SeedHelpers): Phase3Seed {
     note: `Approved at once under the standing approval ${standing.id} for this AFK session.`,
     createdAt: iso(minsAgo * MIN),
     decidedAt: iso(minsAgo * MIN),
+    standing: false,
+    coveredBy: standing.id,
   });
   approvals.push(
     covered('appr-afk-push-1', 75, 'team/afk-7f3k2q', 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', ['server/test/socket.test.ts']),
@@ -189,6 +193,9 @@ export function buildPhase3Seed(h: Phase3SeedHelpers): Phase3Seed {
         e('Publishing: everything was held for the owner.'),
         e('Allowed commands: none.'),
         e(`Started ${iso(3 * DAY)}, ended ${iso(3 * DAY - 25 * MIN)}.`),
+        e("A running turn in room tessera-chat-ui was cancelled by the owner's stop. The agent:", q('gpt', 'GPT', '')),
+        e("A queued turn in room tessera-chat-ui was dropped by the owner's stop. The agent:", q('claude-reviewer', 'Claude (reviewer) <img src=x onerror=alert(4)>', '')),
+        e("A Grok Bot turn in room tessera-chat-ui was cancelled by the owner's stop. Its work in the cloud could not be cancelled; a late reply is refused. The agent:", q('grok-bot', 'Grok Bot', '')),
       ],
       work: [e("0 commits on the session's branch since it started."), e('0 files changed in the worktree since the session started, committed or not.')],
       teams: [e('The room started no teams during the session.')],

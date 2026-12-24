@@ -121,6 +121,48 @@ describe('AFK sessions on the fake hub', () => {
     expect((await h.api.notes(r.id)).filter((n) => n.lesson)).toHaveLength(0);
   });
 
+  it('the owner\'s stop cancels turns in the room and its teams, keeps approvals waiting and lists the turns', async () => {
+    const r = await editRoom('AFK real stop');
+    const s = await h.api.startAfk(r.id, { goal: 'Hold on [mock:idle]' });
+    await waitFor(() => h.server.hub.idle(), 3000, 'idle');
+    const team = h.server.hub.startTeam(r.id, { name: 'Helpers', goal: '[mock:slow]', members: [{ agentId: 'mock-a' }, { agentId: 'mock-b' }] });
+    await h.api.sendMessage(r.id, { text: '@all [mock:slow]' });
+    const pending = h.server.hub.requestApproval(r.id, 'mock-b', { title: 'Publish it', details: '' });
+    await waitFor(() => !h.server.hub.idle(), 2000, 'turns running');
+    await new Promise((x) => setTimeout(x, 100));
+    const stopped = await h.api.stopAfk(s.id);
+    const ending = stopped.hubReport!.sections.find((x) => x.kind === 'ending')!.entries;
+    const turns = ending.filter((e) => /cancelled|dropped/.test(e.text));
+    expect(turns.length).toBeGreaterThanOrEqual(3);
+    for (const e of turns) {
+      expect(e.quote).toMatchObject({ text: '' });
+      expect(['mock-a', 'mock-b']).toContain(e.quote!.agentId);
+      expect(e.text).not.toMatch(/mock-|Mock/);
+    }
+    expect(turns.some((e) => e.text.includes('dropped'))).toBe(true);
+    expect(turns.some((e) => e.text.includes(team.id))).toBe(true);
+    await waitFor(() => h.server.hub.idle(), 3000, 'all turns ended');
+    const rooms = await h.api.rooms();
+    expect(rooms.find((x) => x.id === team.id)!.team!.status).toBe('stopped');
+    expect((await h.api.approvals({ status: 'pending' })).some((a) => a.id === pending.id)).toBe(true);
+    expect(stopped.hubReport!.sections.find((x) => x.kind === 'approvals')!.entries.some((e) => e.text.includes(pending.id))).toBe(true);
+  });
+
+  it('lists running sessions in every room with one call, and marks standing and covered approvals', async () => {
+    const running = await h.api.allAfkSessions({ status: 'running' });
+    expect(running.map((x) => x.roomId)).toEqual(['afk-night-shift']);
+    expect((await h.api.allAfkSessions()).length).toBeGreaterThan(running.length);
+    expect(await code(h.api.allAfkSessions({ status: 'nope' as never }))).toBe('400 invalid_request');
+    const all = await h.api.approvals();
+    const standing = all.filter((a) => a.standing);
+    expect(standing.map((a) => a.id)).toEqual(['appr-afk-standing']);
+    expect(all.filter((a) => a.coveredBy === 'appr-afk-standing')).toHaveLength(2);
+    expect(all.filter((a) => !a.standing).every((a) => typeof a.standing === 'boolean')).toBe(true);
+    // An agent's request with the same title is ordinary.
+    const fake = h.server.hub.requestApproval('scratchpad', 'grok', { title: "AFK session: push this session's team/... branches", details: '' });
+    expect(fake).toMatchObject({ standing: false, coveredBy: null, status: 'pending' });
+  });
+
   it('controllers refetch sessions after a reconnect', async () => {
     const r = await editRoom('AFK reconnect');
     const ctl = new RoomController(r.id, { api: h.api, wsUrl: h.server.wsUrl, WebSocketImpl: WS, delays: [20] });
@@ -135,5 +177,9 @@ describe('AFK sessions on the fake hub', () => {
     const s = h.server.hub.startAfk(r.id, { goal: 'While away [mock:idle]' });
     await waitFor(() => ctl.state.afk[0]?.id === s.id, 3000, 'room refetch');
     await waitFor(() => app.store.get().afk[r.id]?.id === s.id, 3000, 'app refetch');
+    // One call for every room, not one per room.
+    const perRoom = h.logs.filter((l) => /^GET \/api\/rooms\/[^/]+\/afk /.test(l) && !l.includes(r.id));
+    expect(perRoom).toEqual([]);
+    expect(h.logs.filter((l) => l.startsWith('GET /api/afk ')).length).toBeGreaterThanOrEqual(2);
   });
 });

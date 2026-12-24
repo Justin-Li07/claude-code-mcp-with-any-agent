@@ -61,13 +61,13 @@ export function AfkRunningBanner({ session: s, agents, covered, onStop, onOpen }
             {open ? 'Hide details' : 'Details'}
           </button>
           {!confirming ? (
-            <button type="button" className="btn btn-stop btn-sm" onClick={() => setConfirming(true)}>
+            <button type="button" className="btn btn-stop btn-sm" onClick={() => setConfirming(true)} aria-describedby={`${id}-stop-what`}>
               <span className="stop-square" aria-hidden="true" /> Stop away mode
             </button>
           ) : (
             <span className="afk-stop-confirm" role="group" aria-label="Confirm stop">
               <span>Stop it? It cannot be resumed.</span>
-              <button type="button" className="btn btn-danger btn-sm" disabled={stopping} onClick={() => void stop()} autoFocus>
+              <button type="button" className="btn btn-danger btn-sm" disabled={stopping} onClick={() => void stop()} autoFocus aria-describedby={`${id}-stop-what`}>
                 {stopping ? 'Stopping…' : 'Stop now'}
               </button>
               <button type="button" className="btn btn-ghost btn-sm" disabled={stopping} onClick={() => setConfirming(false)}>
@@ -79,6 +79,11 @@ export function AfkRunningBanner({ session: s, agents, covered, onStop, onOpen }
       </div>
       <p className="afk-banner-goal">
         <span className="afk-label">Goal</span> {s.goal}
+      </p>
+      <p id={`${id}-stop-what`} className={`afk-stop-what ${confirming ? 'afk-stop-what-on' : 'sr-only'}`}>
+        Stop cancels the running turn here and every turn in the teams this session started, and those teams stop. Files already changed stay in
+        the worktree, and waiting approvals stay waiting and are listed in the report. A Grok Bot already working in the cloud cannot be
+        cancelled, but its late reply is refused.
       </p>
       {error && (
         <p className="error-text" role="alert">

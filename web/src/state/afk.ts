@@ -168,24 +168,17 @@ export function reportHeading(kind: string): string {
 
 // ---------------------------------------------------------------- standing approval (team-branches)
 
-/**
- * Whether an approval looks like the hub's standing approval: no push, approved the moment it was
- * made, with the hub's title. An agent can choose the same title for request_approval, but such a
- * request starts pending, so it is never approved at the moment it is made.
- */
+/** The hub's standing approval of a team-branches session. Only the hub sets `standing`; the title means nothing. */
 export function isStandingApproval(a: Approval): boolean {
-  if (a.push !== null || a.status !== 'approved' || !a.decidedAt || !/^AFK session: push /.test(a.title)) return false;
-  const made = Date.parse(a.createdAt);
-  const decided = Date.parse(a.decidedAt);
-  return !Number.isNaN(made) && !Number.isNaN(decided) && Math.abs(decided - made) < 2000;
+  return a.standing === true;
 }
 
-/** A push approved at once under a standing approval: its note (written by the hub) names it. */
+/** A push the hub approved at once under a standing approval. Only the hub sets `coveredBy`. */
 export function isCoveredPush(a: Approval): boolean {
-  return a.push !== null && a.status === 'approved' && /standing approval/i.test(a.note ?? '') && !!a.decidedAt && Math.abs(Date.parse(a.decidedAt) - Date.parse(a.createdAt)) < 2000;
+  return typeof a.coveredBy === 'string' && a.coveredBy !== '';
 }
 
-/** The standing approval the hub records when a team-branches session starts. */
+/** The standing approval the hub recorded when this team-branches session started: the session room's, made closest after the start. */
 export function standingApproval(s: AfkSession, approvals: Approval[]): Approval | null {
   if (s.publish !== 'team-branches') return null;
   const start = Date.parse(s.startedAt);
@@ -196,12 +189,10 @@ export function standingApproval(s: AfkSession, approvals: Approval[]): Approval
   return found[0] ?? null;
 }
 
-/** Pushes the standing approval covered: approved at once, with a note naming it. */
+/** Pushes the standing approval covered, oldest first. */
 export function coveredPushes(standing: Approval | null, approvals: Approval[]): Approval[] {
   if (!standing) return [];
-  return approvals
-    .filter((a) => a.id !== standing.id && isCoveredPush(a) && (a.note ?? '').includes(standing.id))
-    .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+  return approvals.filter((a) => a.coveredBy === standing.id && a.id !== standing.id).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
 }
 
 /** Rooms that belong to a session: its room and the teams that room started. */

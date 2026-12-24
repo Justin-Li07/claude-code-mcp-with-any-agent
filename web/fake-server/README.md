@@ -40,10 +40,11 @@ npm run dev:fake      # fake hub + Vite on http://127.0.0.1:5173
 - **Notices**: one of each kind; new ones on each sign-in, link creation, owner key use and `recall` (at most one per room every 10 minutes). Sent only to app-wide sockets.
 - **Directives** (any local agent): `[mock:remember TEXT]` saves a note, `[mock:approval TITLE]` asks for approval, `[mock:share MESSAGE]` runs `share_branch` (team room with edit access and `shareToGitHub`).
 
-## Phase 3 (contract v1.19)
+## Phase 3 (contract v1.20)
 
 - **Sessions**: `afk-night-shift` has a running `team-branches` session with resting agents, its standing approval and two covered pushes. `tessera-chat-ui` has a finished session (hostile lead report and quotes, a section kind from a "newer hub") and a stopped one, plus two lessons. `photo-sorter` has stuck (newest, team-branches) and limit sessions. `scratch-not-repo` (or any path containing `not-a-repo`) gives `not_a_repository`; paths with `unsafe-git` or `redirected` give those errors.
 - **Running**: starting posts the worktree notice and `AFK goal: <goal>` as the owner, then the lead takes turns: a decision note, a question, a commit (pushed at once under the standing approval for `team-branches`), a lesson, then `finish_afk`. `[mock:idle]` in the goal keeps the session running without turns. Five failed turns in a row end it as `stuck`; stopping or deleting the room stops it. `afk.updated` goes to the room's and the app-wide sockets.
+- **v1.20**: approvals carry `standing` and `coveredBy`. The owner's stop cancels the room's running turn and every turn in the session's teams (those teams become `stopped`), leaves pending approvals waiting, and lists each cancelled or dropped turn in the report's `ending` section. `GET /api/afk?status=` lists sessions in every room.
 - **Directives**: `[mock:afk-note KIND TEXT]`, `[mock:lesson TEXT]`, `[mock:finish REPORT]`.
 
 ## Test controls

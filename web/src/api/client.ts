@@ -190,6 +190,9 @@ export function createApi(opts: ApiOptions = {}) {
     // Phase 3: AFK mode. Only the browser session can use these.
     /** Newest first. */
     afkSessions: (roomId: string) => request<AfkSession[]>('GET', `/rooms/${enc(roomId)}/afk`),
+    /** Sessions in every room, newest first; the sidebar asks for status 'running' after each (re)connect. */
+    allAfkSessions: (q: { status?: AfkSession['status'] } = {}) =>
+      request<AfkSession[]>('GET', '/afk' + (q.status ? `?status=${enc(q.status)}` : '')),
     startAfk: (roomId: string, body: AfkStart) => request<AfkSession>('POST', `/rooms/${enc(roomId)}/afk`, body),
     /** 409 afk_ended if it is not running. */
     stopAfk: (id: string) => request<AfkSession>('POST', `/afk/${enc(id)}/stop`),

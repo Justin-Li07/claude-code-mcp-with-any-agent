@@ -147,6 +147,7 @@ export function fakeApi(hub: FakeHub, session: SessionStore = memorySession(TEST
     deleteNote: notImpl,
     notices: () => Promise.resolve([]),
     afkSessions: (roomId) => Promise.resolve(structuredClone((hub.afk ?? []).filter((x) => x.roomId === roomId))),
+    allAfkSessions: (q = {}) => Promise.resolve(structuredClone((hub.afk ?? []).filter((x) => !q.status || x.status === q.status))),
     startAfk: notImpl,
     stopAfk: notImpl,
     clearLessons: notImpl,
