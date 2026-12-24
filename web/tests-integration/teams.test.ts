@@ -72,7 +72,7 @@ describe('teams', () => {
     const pending = await h.api.approvals({ status: 'pending' });
     expect(pending.some((a) => a.roomId.startsWith('team-'))).toBe(false);
     const texts = (await h.api.messages('tessera-chat-ui')).map((m) => m.text);
-    expect(texts.some((t) => t.includes('Team Message search stopped without finishing'))).toBe(true);
+    expect(texts.some((t) => /^Team \S+ was stopped before it finished\.$/.test(t) && !t.includes('Message search'))).toBe(true);
   });
 
   it('starts a team with a helper, gives the lead the goal, and finishing posts the summary in the parent', async () => {
@@ -112,7 +112,7 @@ describe('teams', () => {
     expect(room.team!.status).toBe('paused');
     expect(room.paused).toBe(false);
     const parentTexts = (await h.api.messages('paused-room')).map((m) => m.text);
-    expect(parentTexts.some((t) => t.includes('Team Loopers paused at its turn limit'))).toBe(true);
+    expect(parentTexts.some((t) => /^Team \S+ paused after its turn limit/.test(t) && !t.includes('Loopers'))).toBe(true);
   });
 
   it('refuses to delete a team (or its parent) with uncommitted changes; otherwise deletes rooms and helpers', async () => {

@@ -59,7 +59,12 @@ export interface FakeServer {
 
 interface Client {
   roomId: string | null;
+  /** The session behind the socket, so it closes with 4401 when that session ends. */
+  session?: string;
 }
+
+/** Close code when the browser session behind a socket ends. */
+export const CLOSE_SIGNED_OUT = 4401;
 
 const PROXY_HEADERS = ['forwarded', 'x-real-ip', 'cf-connecting-ip'];
 
@@ -70,6 +75,13 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
   const controls = options.controls ?? true;
   const clients = new Map<WebSocket, Client>();
   const upgrades = new Map<string, number>();
+  hub.sessionEnded = (session) => {
+    for (const [ws, c] of [...clients]) {
+      if (c.session !== session) continue;
+      clients.delete(ws);
+      ws.close(CLOSE_SIGNED_OUT, 'Signed out');
+    }
+  };
   let failRules: (FailRule & { left: number })[] = [];
   let port = 0;
 
@@ -141,6 +153,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     body: Record<string, unknown>,
     q: URLSearchParams,
     res: ServerResponse,
+    req: IncomingMessage,
   ) => [number, unknown?];
   const routes: [string, RegExp, Handler][] = [
     ['GET', /^\/api\/health$/, () => [200, { ok: true, version: 'fake-1.6.0' }]],
@@ -173,6 +186,15 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
         return [204];
       },
     ],
+    [
+      'DELETE',
+      /^\/api\/session$/,
+      (_m, _b, _q, res, req) => {
+        hub.signOut(sessionOf(req));
+        res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`);
+        return [204];
+      },
+    ],
     ['GET', /^\/api\/approvals$/, (_m, _b, q) => [200, hub.listApprovals(q.get('status'))]],
     ['POST', /^\/api\/approvals\/([^/]+)$/, (m, b) => [200, hub.decideApproval(dec(m[1]), b)]],
     ['GET', /^\/api\/approvals\/([^/]+)\/diff$/, (m) => [200, hub.approvalDiff(dec(m[1]))]],
@@ -189,7 +211,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     ['POST', /^\/__fake\/credential-store$/, (_m, b) => (hub.setCredentialStoreDown(b.down === true), [204])],
     // Phase 2: what agents, MCP clients and server/ commands would do.
     ['POST', /^\/__fake\/sign-in-link$/, () => [200, { url: signInLink() }]],
-    ['POST', /^\/__fake\/sign-out$/, () => (hub.signOutAll(), dropSockets(), [204])],
+    ['POST', /^\/__fake\/sign-out$/, () => (hub.signOutAll(), [204])],
     ['POST', /^\/__fake\/owner-key-shown$/, () => [200, hub.addNotice('owner_key_shown', 'The owner key was shown in the terminal to set up an MCP client.')]],
     ['POST', /^\/__fake\/recall$/, (_m, b) => [200, hub.recallUsed(String(b.roomId ?? ''))]],
     ['POST', /^\/__fake\/start-team$/, (_m, b) => [200, hub.startTeam(String(b.roomId ?? ''), b)]],
@@ -288,7 +310,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
         if (injected) throw injected;
       }
       const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req);
-      const [st, out] = matched[0](matched[1], body, url.searchParams, res);
+      const [st, out] = matched[0](matched[1], body, url.searchParams, res, req);
       status = st;
       send(res, st, out);
     } catch (err) {
@@ -323,7 +345,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
         ws.close(CLOSE_ROOM_GONE, 'Room not found');
         return;
       }
-      clients.set(ws, { roomId });
+      clients.set(ws, { roomId, session: sessionOf(req) });
       ws.on('close', () => clients.delete(ws));
       ws.on('error', () => clients.delete(ws));
       // Server to client only: anything the client sends is ignored.

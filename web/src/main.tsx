@@ -27,7 +27,7 @@ window.addEventListener('hashchange', () => {
   const code = takeSignInCode();
   if (code !== null) app.signInFromLink(code);
 });
-const services: Services = { api, app, roomDeps: { api, wsUrl, onConnectionLost: () => void app.recheck() } };
+const services: Services = { api, app, roomDeps: { api, wsUrl, onConnectionLost: () => void app.recheck(), onSignedOut: () => app.signedOut() } };
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

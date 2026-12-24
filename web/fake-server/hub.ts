@@ -571,6 +571,7 @@ export class FakeHub {
     if (!room) return;
     const rt = this.runtime.get(roomId)!;
     const targets: string[] = [];
+    const unknownIds: string[] = [];
     for (const id of parseMentions(m.text)) {
       if (id === 'all') {
         for (const a of room.agentIds) if (a !== fromAgentId && !targets.includes(a)) targets.push(a);
@@ -579,9 +580,12 @@ export class FakeHub {
       } else if (room.agentIds.includes(id)) {
         if (!targets.includes(id)) targets.push(id);
       } else {
-        this.system(roomId, `@${id} is not in this room, so nobody was asked.`);
+        unknownIds.push(id);
       }
     }
+    // Mentions in an agent's reply are its own text, so only the count is posted.
+    const unknown = unknownIds.length;
+    if (unknown) this.system(roomId, fromAgentId === null ? `Not in this room: ${unknownIds.map((u) => '@' + u).join(', ')}. No reply was started for ${unknown > 1 ? 'them' : 'it'}.` : `The last reply mentioned ${unknown === 1 ? 'a name that is' : `${unknown} names that are`} not in this room. No reply was started for ${unknown > 1 ? 'them' : 'it'}.`);
     if (targets.length === 0 && fromAgentId === null && parseMentions(m.text).length === 0) {
       if (room.agentIds.length === 0) {
         this.system(roomId, 'This room has no agents. Add one to get a reply.');
@@ -686,7 +690,8 @@ export class FakeHub {
         room.team.status = 'paused';
         this.emitRoomUpdated(room);
         this.system(roomId, `Paused after ${room.team.turnLimit} turns, the team turn limit. Send a message here to continue.`);
-        this.systemIfRoom(room.team.parentRoomId, `Team ${room.name} paused at its turn limit.`);
+        // Team names are written by agents, so system messages give the team room id instead.
+        this.systemIfRoom(room.team.parentRoomId, `Team ${room.id} paused after its turn limit, without finishing. Open it and post a message there to continue.`);
         this.promoteWaitingTeams();
         return;
       }
@@ -851,7 +856,7 @@ export class FakeHub {
     if (room.team && (room.team.status === 'working' || room.team.status === 'waiting' || room.team.status === 'paused')) {
       room.team.status = 'stopped';
       this.emitRoomUpdated(room);
-      this.systemIfRoom(room.team.parentRoomId, `Team ${room.name} stopped without finishing.`);
+      this.systemIfRoom(room.team.parentRoomId, `Team ${room.id} was stopped before it finished.`);
       this.promoteWaitingTeams();
     }
     for (const t of this.teamRoomsOf(roomId)) this.stopRoom(t.id);
@@ -1003,8 +1008,18 @@ export class FakeHub {
   }
 
   signOutAll() {
+    const ended = [...this.sessions];
     this.sessions.clear();
+    for (const s of ended) this.sessionEnded?.(s);
   }
+
+  /** DELETE /api/session: ends one session. */
+  signOut(id: string | undefined) {
+    if (id && this.sessions.delete(id)) this.sessionEnded?.(id);
+  }
+
+  /** Set by the server: closes that session's sockets with 4401. */
+  sessionEnded: ((id: string) => void) | null = null;
 
   // ---------------------------------------------------------------- notices
 
@@ -1077,13 +1092,13 @@ export class FakeHub {
       result = `The owner rejected: ${a.title}`;
     } else if (a.push && this.failOnApprove.has(id)) {
       a.status = 'failed';
-      result = `Push failed: \`${a.push.branch}\` on the remote has moved and would need a force-push, so nothing was pushed.`;
+      result = `The owner approved request ${a.id}, but the push failed: the remote branch has moved and would need a force-push, so nothing was pushed.`;
     } else if (a.push) {
       a.status = 'approved';
-      result = `Pushed commit \`${a.push.commit.slice(0, 12)}\` to \`${a.push.branch}\` on ${a.push.remote}.`;
+      result = `The owner approved request ${a.id}. The hub pushed commit ${a.push.commit}.`;
     } else {
       a.status = 'approved';
-      result = `The owner approved: ${a.title}. The hub cannot check that what is published matches.`;
+      result = `The owner approved request ${a.id}. The hub cannot check that what is published matches.`;
     }
     this.opts.log(`approval ${id} ${a.status}`);
     this.emitApproval(a);
@@ -1121,6 +1136,8 @@ export class FakeHub {
     this.approvals.set(a.id, a);
     if (input.diff && a.push) this.diffs.set(a.id, { approvalId: a.id, ...input.diff });
     this.emitApproval(a);
+    // The title is the agent's own text, so it stays out of the system message.
+    this.systemIfRoom(roomId, `${this.agents.get(agentId)?.agent.name ?? agentId} asked the owner for an approval (${a.id}). The request is in the Approvals list.`);
     return structuredClone(a);
   }
 
@@ -1149,7 +1166,7 @@ export class FakeHub {
         truncated: false,
       },
     });
-    this.system(roomId, `Committed ${files.length} files on \`${room.team.branch}\`: ${files.map((f) => '`' + f.path + '`').join(', ')}.`);
+    this.system(roomId, `Committed ${commit.slice(0, 12)} (${files.length} files). The owner sees the files and the diff in the Approvals list.`);
     return a;
   }
 
@@ -1343,7 +1360,10 @@ export class FakeHub {
     this.emitRoomUpdated(room);
     this.opts.log(`team started: ${id}`);
     if (room.team!.branch) this.system(id, 'This team works in its own worktree. Uncommitted work in the project is not included.');
-    const g = this.system(id, `Goal: ${goal}`);
+    // The goal is the starter's words, so it is posted as theirs, not as a system message.
+    const starter = room.team!.startedBy;
+    const g = this.addMessage(id, { kind: 'agent', id: starter.id, name: starter.name }, goal, 'complete');
+    this.systemIfRoom(parentRoomId, `${starter.name} started a team (${id}) with ${agentIds.map((a) => this.agents.get(a)?.agent.name ?? a).join(', ')}. It is in this room's teams list.`);
     this.runtime.get(id)!.queue.push({ agentId: agentIds[0], sourceId: g.id });
     this.kick(id);
     return structuredClone(room);
@@ -1368,7 +1388,7 @@ export class FakeHub {
       const lead = this.agents.get(leadId)?.agent;
       const m = this.addMessage(parent.id, { kind: 'agent', id: leadId, name: lead?.name ?? leadId }, `**Team ${room.name} finished.** ${summary}`, 'complete');
       const starter = room.team.startedBy.id;
-      if (parent.agentIds.includes(starter) && !parent.paused) {
+      if (starter && parent.agentIds.includes(starter) && !parent.paused) {
         this.runtime.get(parent.id)!.queue.push({ agentId: starter, sourceId: m.id });
         this.kick(parent.id);
       }

@@ -128,6 +128,7 @@ export function fakeApi(hub: FakeHub): Api {
     updateTask: notImpl,
     usage: () => call('usage', () => hub.usage),
     signIn: notImpl,
+    signOut: async () => undefined,
     approvals: () => Promise.resolve([]),
     decideApproval: notImpl,
     approvalDiff: notImpl,

@@ -144,6 +144,8 @@ export function createApi(opts: ApiOptions = {}) {
      * 401 invalid_code for an unknown, used or expired code. The code is never logged or stored.
      */
     signIn: (code: string) => request<void>('POST', '/session', { code }),
+    /** Ends this browser's session and clears the cookie. 204 even without a session. */
+    signOut: () => request<void>('DELETE', '/session'),
     /** Without `status`: all approvals, newest first. */
     approvals: (q: { status?: Approval['status'] } = {}) =>
       request<Approval[]>('GET', '/approvals' + (q.status ? `?status=${enc(q.status)}` : '')),

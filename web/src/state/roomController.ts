@@ -16,6 +16,8 @@ export interface RoomControllerDeps {
    * refused like a hub that is down, so the app asks REST whether the browser is signed out.
    */
   onConnectionLost?: () => void;
+  /** The room's socket closed with 4401: the session ended. */
+  onSignedOut?: () => void;
 }
 
 let tempSeq = 0;
@@ -38,6 +40,7 @@ export class RoomController {
       delays: deps.delays,
       onOpen: () => this.sync(),
       onEvent: (e) => this.onEvent(e),
+      onSignedOut: () => deps.onSignedOut?.(),
       onStatus: (conn, detail) => {
         this.store.update((s) => {
           if (s.deleted) return { ...s, conn: 'gone' };

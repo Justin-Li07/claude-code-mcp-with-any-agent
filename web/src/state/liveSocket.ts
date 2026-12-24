@@ -1,4 +1,4 @@
-import { CLOSE_ROOM_GONE, type HubEvent } from '../api/types';
+import { CLOSE_ROOM_GONE, CLOSE_SIGNED_OUT, type HubEvent } from '../api/types';
 
 export type WebSocketCtor = new (url: string) => WebSocket;
 
@@ -10,6 +10,8 @@ export interface LiveSocketOptions {
   /** Return true if the client is out of step and must sync again. */
   onEvent: (e: HubEvent) => boolean;
   onStatus: (s: 'connecting' | 'syncing' | 'live' | 'reconnecting' | 'gone', detail?: string) => void;
+  /** The session ended (close code 4401). The socket stops and does not reconnect; start() again after signing in. */
+  onSignedOut?: () => void;
   /** Reconnect delays in ms; the last one repeats. */
   delays?: number[];
 }
@@ -95,6 +97,11 @@ export class LiveSocket {
       this.ws = null;
       this.syncing = false;
       this.held = [];
+      if (ev.code === CLOSE_SIGNED_OUT) {
+        this.disposed = true;
+        this.opts.onSignedOut?.();
+        return;
+      }
       if (ev.code === CLOSE_ROOM_GONE) {
         this.gone = true;
         this.opts.onStatus('gone');

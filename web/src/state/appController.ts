@@ -160,6 +160,7 @@ export class AppController {
           throw err;
         }
       },
+      onSignedOut: () => this.signedOut(),
       onEvent: (e) => {
         this.queued.push(e);
         if (this.batchMs <= 0) this.flushEvents();
@@ -267,6 +268,17 @@ export class AppController {
   dispose() {
     this.socket.dispose();
     this.flushEvents();
+  }
+
+  /** Sign this browser out (DELETE /api/session). Other tabs learn of it when their sockets close with 4401. */
+  async signOut() {
+    try {
+      await this.api.signOut();
+    } finally {
+      this.signedOut();
+      // Nothing from the session stays on screen.
+      this.store.update((s) => ({ ...s, agents: [], rooms: [], approvals: [], approvalHistoryLoaded: false, notices: [], loaded: false, signInFailed: null }));
+    }
   }
 
   /** Apply every queued app-wide event in one store update (one render). */

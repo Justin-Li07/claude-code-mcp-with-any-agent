@@ -53,7 +53,8 @@ export interface Room {
 export interface Team {
   parentRoomId: string;
   goal: string;
-  startedBy: { id: string; name: string };
+  /** id is null when an MCP client with the owner key started it. */
+  startedBy: { id: string | null; name: string };
   branch: string | null;
   turnLimit: number;
   status: 'waiting' | 'working' | 'paused' | 'finished' | 'stopped';
@@ -107,6 +108,8 @@ export type HubEvent =
 
 /** WebSocket close code: room is missing or deleted. Never reconnect after it. */
 export const CLOSE_ROOM_GONE = 4404;
+/** WebSocket close code: the browser session ended (sign-out or expiry). Never reconnect until signed in again. */
+export const CLOSE_SIGNED_OUT = 4401;
 
 /** Error codes the hub documents. Others may appear; show `message` for those. */
 export type ApiErrorCode =
