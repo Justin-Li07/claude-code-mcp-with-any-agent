@@ -68,8 +68,8 @@ export function SignedOutScreen({ failed, onCheckAgain }: { failed: AppState['si
             If the app is not running, it starts and your browser opens a new sign-in link.
           </li>
           <li>
-            If the app is already running, it keeps running, and the window that opens asks you to type a word. Type the word it
-            shows and press Enter. Your browser then opens a new sign-in link.
+            If the app is already running, it keeps running and opens this page again. The window that opens offers a new
+            sign-in link: type the word it shows there and press Enter. Your browser then opens the new link.
           </li>
         </ol>
         <p className="muted">A link works once, for 5 minutes.</p>

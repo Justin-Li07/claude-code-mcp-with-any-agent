@@ -124,6 +124,7 @@ export type ApiErrorCode =
   | 'not_signed_in'
   | 'invalid_code'
   | 'invalid_text'
+  | 'api_key_not_supported'
   | 'no_diff';
 
 /** Agents that belong to a team (phase 2) are not offered in ordinary rooms. */

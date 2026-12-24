@@ -42,4 +42,11 @@ describe('SystemText', () => {
     expect(screen.queryByRole('link')).toBeNull();
     expect(screen.getByText('room_gone').tagName).toBe('CODE');
   });
+
+  it('drops a lower-case "team" before a team chip too', () => {
+    const team = room({ id: 'room_t2', name: 'Docs', team: { status: 'working' } as never });
+    const { container } = withApp(<SystemText text="Committed abc on the branch of team room_t2 (2 files)." />, { rooms: [team] });
+    expect(container.textContent).toMatch(/^Committed abc on the branch of TeamDocs/);
+    expect(screen.getByRole('link')).toHaveAttribute('href', '#/room/room_t2');
+  });
 });

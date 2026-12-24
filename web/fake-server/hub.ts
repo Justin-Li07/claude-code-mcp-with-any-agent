@@ -1064,18 +1064,20 @@ export class FakeHub {
     a.decidedAt = new Date().toISOString();
     a.note = note;
     let result: string;
+    // As on the real hub: ids and names the hub knows, never the agent's own text.
+    const from = this.agents.get(a.agentId)?.agent.name ?? a.agentId;
     if (body.decision === 'reject') {
       a.status = 'rejected';
-      result = `The owner rejected: ${a.title}`;
+      result = `The owner rejected request ${a.id} from ${from}.`;
     } else if (a.push && this.failOnApprove.has(id)) {
       a.status = 'failed';
-      result = `The owner approved request ${a.id}, but the push failed: the remote branch has moved and would need a force-push, so nothing was pushed.`;
+      result = `The owner approved request ${a.id} from ${from}, but the push failed: the remote branch has moved and would need a force-push, so nothing was pushed.`;
     } else if (a.push) {
       a.status = 'approved';
-      result = `The owner approved request ${a.id}. The hub pushed commit ${a.push.commit}.`;
+      result = `The owner approved request ${a.id} from ${from}.\nThe hub pushed commit ${a.push.commit} to the branch of team ${a.roomId}.`;
     } else {
       a.status = 'approved';
-      result = `The owner approved request ${a.id}. The hub cannot check that what is published matches.`;
+      result = `The owner approved request ${a.id} from ${from}. The hub cannot check that what is published matches.`;
     }
     this.opts.log(`approval ${id} ${a.status}`);
     this.emitApproval(a);
@@ -1143,7 +1145,7 @@ export class FakeHub {
         truncated: false,
       },
     });
-    this.system(roomId, `Committed ${commit.slice(0, 12)} (${files.length} files). The owner sees the files and the diff in the Approvals list.`);
+    this.system(roomId, `Committed ${commit.slice(0, 12)} on the branch of team ${roomId} (${files.length} file${files.length === 1 ? '' : 's'}). The request in the Approvals list has the hub's own file list and diff.`);
     return a;
   }
 

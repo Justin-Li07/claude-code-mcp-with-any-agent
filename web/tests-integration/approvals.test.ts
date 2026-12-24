@@ -73,7 +73,7 @@ describe('approvals (REST)', () => {
       'agent turn after the decision',
     );
     const texts = (await h.api.messages('team-message-search')).map((m) => m.text);
-    expect(texts.some((t) => /^The owner approved request \S+\. The hub pushed commit [0-9a-f]{40}\./.test(t))).toBe(true);
+    expect(texts.some((t) => /^The owner approved request \S+ from [^\n]+\.\nThe hub pushed commit [0-9a-f]{40} to the branch of team \S+\./.test(t))).toBe(true);
     expect(texts.some((t) => t.includes("Owner's note: Go ahead."))).toBe(true);
     expect(await code(h.api.decideApproval('appr-search-push', { decision: 'reject' }))).toBe('409 already_decided');
     expect(await code(h.api.decideApproval('appr-release-post', { decision: 'maybe' as 'approve' }))).toBe('400 invalid_decision');
@@ -88,7 +88,7 @@ describe('approvals (REST)', () => {
     const f = await h.api.decideApproval('appr-theme-push', { decision: 'approve' });
     expect(f.status).toBe('failed');
     const texts = (await h.api.messages('team-dark-theme')).map((m) => m.text);
-    expect(texts.some((t) => /^The owner approved request \S+, but the push failed/.test(t))).toBe(true);
+    expect(texts.some((t) => /^The owner approved request \S+ from .+, but the push failed/.test(t))).toBe(true);
   });
 
   it('stopping a room expires its pending approvals', async () => {
