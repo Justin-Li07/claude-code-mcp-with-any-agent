@@ -10,6 +10,9 @@ import { LogoMark } from './Logo';
 import { MessageList } from './MessageList';
 import { RoomTasks } from '../features/tasks';
 import { RoomUsage } from '../features/usage';
+import { RoomNotes } from '../features/notes';
+import { RoomTeams, TeamPanel } from '../features/teams';
+import { isTeamEnded } from '../state/teams';
 
 export interface SidePanelProps {
   room: Room;
@@ -75,6 +78,7 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
   const grokBots = waitingGrokBots(s);
   const offline = s.conn !== 'live';
   const noAgents = room.agentIds.length === 0;
+  const teamEnded = !!room.team && isTeamEnded(room.team.status);
 
   const side: SidePanelProps = { room, agents: s.agents, tasks: s.tasks, usage: s.usage, controller: ctl };
 
@@ -90,7 +94,7 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
           </span>
           <div className="room-header-actions">
             <button type="button" className="btn btn-ghost btn-sm" aria-expanded={panelOpen} aria-controls="room-panel" onClick={() => setPanelOpen((o) => !o)}>
-              Tasks &amp; usage
+              Details
             </button>
             {onOpenSettings && (
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => onOpenSettings(room)}>
@@ -103,6 +107,7 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
           {room.projectPath ?? 'No project folder: agents work in a separate empty folder made for this room.'}
         </p>
         <AgentStrip agents={agents} roomId={room.id} />
+        {room.team && <TeamPanel room={room as typeof room & { team: NonNullable<typeof room.team> }} />}
       </header>
 
       <div className="room-banners">
@@ -152,17 +157,17 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
         agents={agents}
         running={running}
         waitingGrokBots={grokBots}
-        disabled={offline && !s.loaded}
-        disabledReason="Waiting for the connection…"
+        disabled={(offline && !s.loaded) || teamEnded}
+        disabledReason={teamEnded ? `This team has ${room.team!.status} and cannot be restarted.` : 'Waiting for the connection…'}
         onSend={(t) => void ctl.send(t)}
         onStop={() => ctl.stop()}
       />
 
       {panelOpen && (
-        <aside id="room-panel" className="room-panel" aria-label="Tasks and usage">
+        <aside id="room-panel" className="room-panel" aria-label="Room details">
           <div className="room-panel-head">
-            <h2 className="panel-title">Tasks &amp; usage</h2>
-            <button type="button" className="btn btn-ghost btn-sm panel-close" onClick={() => setPanelOpen(false)} aria-label="Close tasks and usage">
+            <h2 className="panel-title">Room details</h2>
+            <button type="button" className="btn btn-ghost btn-sm panel-close" onClick={() => setPanelOpen(false)} aria-label="Close room details">
               ✕
             </button>
           </div>
@@ -170,6 +175,8 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
             renderSidePanel(side)
           ) : (
             <div className="room-panel-body">
+              <RoomTeams roomId={room.id} />
+              <RoomNotes controller={ctl} />
               <RoomTasks controller={ctl} />
               <RoomUsage controller={ctl} />
             </div>

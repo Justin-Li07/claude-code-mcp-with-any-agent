@@ -1,0 +1,91 @@
+.team-panel {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius);
+  background: var(--t-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--t-text-sm);
+}
+.team-panel-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.team-panel .team-status {
+  font-size: var(--t-text-sm);
+}
+.team-meta {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.team-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.team-help {
+  margin: 0;
+  color: var(--t-text-muted);
+}
+.team-help-alert {
+  color: var(--t-warn);
+  font-weight: 600;
+}
+.team-goal summary {
+  cursor: pointer;
+  color: var(--t-text-muted);
+  margin-bottom: 4px;
+}
+.team-summary h3 {
+  margin: 0 0 4px;
+  font-size: var(--t-text-sm);
+}
+.agent-text-plain {
+  max-height: 160px;
+}
+
+.panel-section-title {
+  margin: 0 0 8px;
+  font-size: var(--t-text-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--t-text-muted);
+}
+.panel-hint {
+  margin: 6px 0 0;
+  font-size: 0.75rem;
+}
+.room-teams ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.room-team-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: var(--t-radius-sm);
+  color: var(--t-text);
+  text-decoration: none;
+  font-size: var(--t-text-sm);
+}
+.room-team-link:hover {
+  background: var(--t-surface-2);
+}
+.room-team-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

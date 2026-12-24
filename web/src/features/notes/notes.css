@@ -1,0 +1,62 @@
+.note-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.note-item {
+  padding: 8px 10px;
+  border-radius: var(--t-radius);
+  font-size: var(--t-text-sm);
+}
+/* Agent-written: the same dashed, sunken look as other agent text. */
+.note-by-agent {
+  border: 1px dashed var(--t-border-strong);
+  background: var(--t-bg-sunken);
+}
+.note-by-user {
+  border: 1px solid var(--t-border);
+  background: var(--t-surface-2);
+}
+.note-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+}
+.note-author {
+  color: var(--t-text-muted);
+}
+.note-text {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--t-font-mono);
+  font-size: 0.8rem;
+}
+.note-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.note-count {
+  align-self: flex-end;
+  font-size: 0.72rem;
+}
+.note-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.note-confirm {
+  font-size: 0.75rem;
+}
+.notes-limit {
+  margin: 0 0 8px;
+}

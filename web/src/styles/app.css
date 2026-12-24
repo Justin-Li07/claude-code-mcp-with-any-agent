@@ -1240,3 +1240,110 @@ kbd {
   margin: 0 auto;
   width: 100%;
 }
+
+/* Teams under their parent room (phase 2) */
+.room-children {
+  margin-left: 14px;
+  border-left: 1px solid var(--t-border);
+  padding-left: 4px;
+}
+.teams-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 0 14px;
+  padding: 2px 8px;
+  border: none;
+  background: none;
+  color: var(--t-text-faint);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  border-radius: var(--t-radius-sm);
+}
+.teams-toggle:hover {
+  color: var(--t-text);
+  background: var(--t-surface-2);
+}
+.teams-toggle-alert {
+  color: var(--t-warn);
+}
+.team-link {
+  padding: 4px 8px;
+  font-size: var(--t-text-sm);
+}
+.team-tag {
+  flex: 0 0 auto;
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0 4px;
+  border: 1px solid var(--t-border-strong);
+  border-radius: 4px;
+  color: var(--t-text-faint);
+}
+.team-status {
+  flex: 0 0 auto;
+  font-size: 0.68rem;
+  color: var(--t-text-faint);
+}
+.team-status-working {
+  color: var(--t-ok);
+}
+.team-status-waiting {
+  color: var(--t-iris);
+}
+.team-status-paused {
+  color: var(--t-warn);
+  font-weight: 700;
+}
+.team-ended .room-link-name {
+  opacity: 0.7;
+}
+.sidebar-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* System messages: hub text, with ids turned into labelled chips. */
+.sys-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sys-ref {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0 6px;
+  border: 1px solid var(--t-border-strong);
+  border-radius: 999px;
+  background: var(--t-surface-2);
+  color: var(--t-text);
+  text-decoration: none;
+  vertical-align: baseline;
+}
+.sys-ref:hover {
+  border-color: var(--t-focus);
+}
+.sys-ref-kind {
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--t-text-faint);
+}
+.sys-ref-name {
+  font-style: italic;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sys-ref-status {
+  font-size: 0.75rem;
+}
+.sys-id {
+  font-size: 0.75rem;
+}

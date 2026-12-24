@@ -5,7 +5,7 @@ import { useAppState, useServices } from '../../state/hooks';
 import { ApprovalCard } from './ApprovalCard';
 
 /** All approvals: pending first, then the history. Facts from the hub are kept apart from agent text. */
-export function ApprovalsScreen() {
+export function ApprovalsScreen({ focus }: { focus?: string } = {}) {
   const app = useAppState();
   const { app: ctl } = useServices();
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -19,9 +19,17 @@ export function ApprovalsScreen() {
       ctl.loadApprovalHistory().catch((err: unknown) => setHistoryError(err instanceof Error ? err.message : 'Could not load the history.'));
   }, [app.auth, app.approvalHistoryLoaded, ctl]);
 
+  // A link from a system message opens one request: scroll to it once it is on screen.
+  const focusLoaded = !!focus && app.approvals.some((a) => a.id === focus);
+  useEffect(() => {
+    if (!focus || !focusLoaded) return;
+    document.getElementById(`approval-${focus}`)?.scrollIntoView?.({ block: "start" });
+  }, [focus, focusLoaded]);
+
   const card = (a: Approval) => (
     <ApprovalCard
       key={a.id}
+      focused={a.id === focus}
       approval={a}
       agent={agents.get(a.agentId)}
       room={rooms.get(a.roomId)}

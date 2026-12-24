@@ -15,6 +15,8 @@ export interface ApprovalCardProps {
   loadDiff: () => Promise<ApprovalDiff>;
   /** Called after a decision failed, so the list can be refreshed (e.g. another tab decided first). */
   onDecideFailed?: () => void;
+  /** Opened from a link: highlighted. */
+  focused?: boolean;
 }
 
 export const NOTE_MAX = 2000;
@@ -46,7 +48,7 @@ function shortHash(h: string) {
  * sit in the plain card. The agent's own title and details are shown as plain text in a separate,
  * labelled box, so nothing an agent writes can look like part of the app.
  */
-export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onDecideFailed }: ApprovalCardProps) {
+export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onDecideFailed, focused }: ApprovalCardProps) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState<null | 'approve' | 'reject'>(null);
   const [error, setError] = useState<string | null>(null);
@@ -91,7 +93,7 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
   };
 
   return (
-    <article className={`approval approval-${a.status}`} aria-labelledby={headId} data-testid="approval-card">
+    <article id={`approval-${a.id}`} className={`approval approval-${a.status} ${focused ? 'approval-focused' : ''}`} aria-labelledby={headId} data-testid="approval-card">
       <header className="approval-head">
         <h3 id={headId} className="approval-kind">
           {enforced ? 'Push to GitHub' : 'Publish something'}

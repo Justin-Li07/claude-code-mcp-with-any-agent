@@ -46,7 +46,7 @@ export function App() {
         <span className="sr-only">Rooms</span>
       </button>
       <div id="sidebar" className="sidebar-wrap">
-        <Sidebar app={app} route={route} onNewRoom={() => setDialog({ kind: 'new-room' })} onNavigate={() => setNavOpen(false)} />
+        <Sidebar app={app} route={route} onNewRoom={() => setDialog({ kind: 'new-room' })} onNavigate={() => setNavOpen(false)} onSignOut={() => ctl.signOut()} />
       </div>
       {navOpen && <div className="nav-scrim" onClick={() => setNavOpen(false)} aria-hidden="true" />}
       <div id="main-content" className="main" tabIndex={-1}>
@@ -64,7 +64,7 @@ export function App() {
         {route.name === 'room' ? (
           <RoomView key={route.roomId} roomId={route.roomId} onOpenSettings={openRoomSettings} />
         ) : route.name === 'approvals' ? (
-          <ApprovalsScreen />
+          <ApprovalsScreen focus={route.focus} />
         ) : route.name === 'agents' ? (
           <main className="page page-agents" aria-label="Agents">
             <ConnectedAgentsScreen />

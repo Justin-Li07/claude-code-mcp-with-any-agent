@@ -42,14 +42,15 @@ export function useRoomController(roomId: string): RoomController {
 }
 
 /** Hash routes: #/room/<id>, #/agents, #/approvals, or home. */
-export type Route = { name: 'home' } | { name: 'agents' } | { name: 'approvals' } | { name: 'room'; roomId: string };
+export type Route = { name: 'home' } | { name: 'agents' } | { name: 'approvals'; focus?: string } | { name: 'room'; roomId: string };
 
 export function parseHash(hash: string): Route {
   const h = hash.replace(/^#/, '');
   const room = /^\/room\/(.+)$/.exec(h);
   if (room) return { name: 'room', roomId: decodeURIComponent(room[1]) };
   if (h === '/agents') return { name: 'agents' };
-  if (h === '/approvals') return { name: 'approvals' };
+  const ap = /^\/approvals(?:\?id=([^&]+))?$/.exec(h);
+  if (ap) return ap[1] ? { name: 'approvals', focus: decodeURIComponent(ap[1]) } : { name: 'approvals' };
   return { name: 'home' };
 }
 
@@ -68,5 +69,7 @@ export function go(route: Route) {
 }
 
 export function routeHash(route: Route): string {
-  return route.name === 'room' ? `#/room/${encodeURIComponent(route.roomId)}` : route.name === 'home' ? '#/' : `#/${route.name}`;
+  if (route.name === 'room') return `#/room/${encodeURIComponent(route.roomId)}`;
+  if (route.name === 'approvals' && route.focus) return `#/approvals?id=${encodeURIComponent(route.focus)}`;
+  return route.name === 'home' ? '#/' : `#/${route.name}`;
 }

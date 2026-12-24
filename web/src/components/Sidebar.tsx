@@ -3,6 +3,7 @@ import type { Room } from '../api/types';
 import { buildRoomGroups, type RoomNode } from '../lib/roomTree';
 import { pendingApprovals, type AppState } from '../state/appController';
 import { NoticesButton } from '../features/notices';
+import { isTeamActive, isTeamEnded, TEAM_STATUS_LABEL, TEAM_STATUS_SHORT } from '../state/teams';
 import { go, type Route } from '../state/hooks';
 import { Wordmark } from './Logo';
 
@@ -11,11 +12,13 @@ interface Props {
   route: Route;
   onNewRoom: () => void;
   onNavigate?: () => void;
+  onSignOut?: () => Promise<void>;
 }
 
-export function Sidebar({ app, route, onNewRoom, onNavigate }: Props) {
+export function Sidebar({ app, route, onNewRoom, onNavigate, onSignOut }: Props) {
   const [search, setSearch] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [teamsOpen, setTeamsOpen] = useState<Record<string, boolean>>({});
   const groups = useMemo(() => buildRoomGroups(app.rooms, search), [app.rooms, search]);
   const activeId = route.name === 'room' ? route.roomId : null;
   const pending = pendingApprovals(app).length;
@@ -26,25 +29,78 @@ export function Sidebar({ app, route, onNewRoom, onNavigate }: Props) {
     onNavigate?.();
   };
 
-  const renderNode = (n: RoomNode, depth: number) => (
-    <li key={n.room.id}>
-      <a
-        href={`#/room/${encodeURIComponent(n.room.id)}`}
-        className={`room-link ${activeId === n.room.id ? 'active' : ''}`}
-        aria-current={activeId === n.room.id ? 'page' : undefined}
-        style={depth ? { paddingLeft: 12 + depth * 14 } : undefined}
-        onClick={(e) => {
-          e.preventDefault();
-          open(n.room);
-        }}
-      >
-        <span className="room-link-name">{n.room.name}</span>
-        {n.room.paused && <span className="room-flag" title="Paused">paused</span>}
-        {busyRooms.has(n.room.id) && <span className="room-busy" title="Agents working" aria-label="agents working" />}
-      </a>
-      {n.children.length > 0 && <ul className="room-children">{n.children.map((c) => renderNode(c, depth + 1))}</ul>}
-    </li>
-  );
+  const renderTeam = (t: Room) => {
+    const status = t.team!.status;
+    return (
+      <li key={t.id}>
+        <a
+          href={`#/room/${encodeURIComponent(t.id)}`}
+          className={`room-link team-link ${activeId === t.id ? 'active' : ''} ${isTeamEnded(status) ? 'team-ended' : ''}`}
+          aria-current={activeId === t.id ? 'page' : undefined}
+          onClick={(e) => {
+            e.preventDefault();
+            open(t);
+          }}
+        >
+          <span className="team-tag" aria-hidden="true">
+            Team
+          </span>
+          <span className="room-link-name">
+            <span className="sr-only">Team named </span>
+            {t.name}
+          </span>
+          <span className={`team-status team-status-${status}`} title={TEAM_STATUS_LABEL[status]}>
+            {TEAM_STATUS_SHORT[status]}
+          </span>
+          {busyRooms.has(t.id) && <span className="room-busy" title="Agents working" aria-label="agents working" />}
+        </a>
+      </li>
+    );
+  };
+
+  const renderNode = (n: RoomNode) => {
+    const teams = n.children.map((c) => c.room);
+    const active = teams.filter((t) => isTeamActive(t.team!.status)).length;
+    const needsYou = teams.some((t) => t.team!.status === 'paused');
+    const containsActive = teams.some((t) => t.id === activeId);
+    // Open by default while a team still runs or is the open room; ended teams stay folded away.
+    const teamsShown = search ? true : (teamsOpen[n.room.id] ?? (active > 0 || containsActive));
+    return (
+      <li key={n.room.id}>
+        <a
+          href={`#/room/${encodeURIComponent(n.room.id)}`}
+          className={`room-link ${activeId === n.room.id ? 'active' : ''}`}
+          aria-current={activeId === n.room.id ? 'page' : undefined}
+          onClick={(e) => {
+            e.preventDefault();
+            open(n.room);
+          }}
+        >
+          <span className="room-link-name">{n.room.name}</span>
+          {n.room.paused && <span className="room-flag" title="Paused">paused</span>}
+          {busyRooms.has(n.room.id) && <span className="room-busy" title="Agents working" aria-label="agents working" />}
+        </a>
+        {teams.length > 0 && (
+          <>
+            <button
+              type="button"
+              className={`teams-toggle ${needsYou ? 'teams-toggle-alert' : ''}`}
+              aria-expanded={teamsShown}
+              onClick={() => setTeamsOpen((o) => ({ ...o, [n.room.id]: !teamsShown }))}
+            >
+              <span className="chev" aria-hidden="true">
+                {teamsShown ? '▾' : '▸'}
+              </span>
+              {teams.length} {teams.length === 1 ? 'team' : 'teams'}
+              {active > 0 && <span className="muted"> · {active} running</span>}
+              {needsYou && <span> · paused</span>}
+            </button>
+            {teamsShown && <ul className="room-children">{teams.map(renderTeam)}</ul>}
+          </>
+        )}
+      </li>
+    );
+  };
 
   return (
     <nav className="sidebar" aria-label="Rooms">
@@ -104,7 +160,7 @@ export function Sidebar({ app, route, onNewRoom, onNavigate }: Props) {
                   <span className="room-group-count">{g.rooms.length}</span>
                 </button>
               </h2>
-              {!isCollapsed && <ul className="room-items">{g.rooms.map((n) => renderNode(n, 0))}</ul>}
+              {!isCollapsed && <ul className="room-items">{g.rooms.map((n) => renderNode(n))}</ul>}
             </section>
           );
         })}
@@ -143,11 +199,32 @@ export function Sidebar({ app, route, onNewRoom, onNavigate }: Props) {
         >
           Agents <span className="room-group-count">{app.agents.filter((a) => !a.teamRoomId).length}</span>
         </a>
-        <span className={`conn conn-${app.conn}`} role="status">
-          <span className="conn-dot" aria-hidden="true" />
-          {app.conn === 'live' ? 'Connected' : app.conn === 'reconnecting' ? 'Reconnecting…' : 'Connecting…'}
-        </span>
+        <div className="sidebar-foot">
+          <span className={`conn conn-${app.conn}`} role="status">
+            <span className="conn-dot" aria-hidden="true" />
+            {app.conn === 'live' ? 'Connected' : app.conn === 'reconnecting' ? 'Reconnecting…' : 'Connecting…'}
+          </span>
+          {onSignOut && <SignOutButton onSignOut={onSignOut} />}
+        </div>
       </div>
     </nav>
+  );
+}
+
+function SignOutButton({ onSignOut }: { onSignOut: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn btn-ghost btn-sm sign-out"
+      disabled={busy}
+      title="Sign this browser out. Other tabs are signed out too."
+      onClick={() => {
+        setBusy(true);
+        void onSignOut().finally(() => setBusy(false));
+      }}
+    >
+      {busy ? 'Signing out…' : 'Sign out'}
+    </button>
   );
 }

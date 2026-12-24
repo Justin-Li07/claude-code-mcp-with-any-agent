@@ -60,3 +60,12 @@ export function teamActions(status: TeamStatus): { stop: boolean; continueByMess
     changeSettings: isTeamActive(status),
   };
 }
+
+/** One or two words for the sidebar. */
+export const TEAM_STATUS_SHORT: Record<TeamStatus, string> = {
+  waiting: 'waiting',
+  working: 'working',
+  paused: 'paused',
+  finished: 'done',
+  stopped: 'stopped',
+};
