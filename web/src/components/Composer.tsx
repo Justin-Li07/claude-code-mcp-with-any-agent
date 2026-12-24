@@ -3,6 +3,7 @@ import type { Agent } from '../api/types';
 import { findMentionQuery, insertMention, mentionOptions, type MentionQuery } from '../lib/mentions';
 import { parseAfkCommand } from '../state/afk';
 import { Avatar, StatusDot } from './AgentAvatar';
+import { Safe } from '../lib/safeText';
 
 interface Props {
   agents: Agent[];
@@ -134,7 +135,14 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
     <div className="composer-wrap">
       {running && waitingGrokBots.length > 0 && (
         <p className="composer-note" id={noteId}>
-          Stop discards the reply from {waitingGrokBots.map((a) => a.name).join(', ')}, but cannot cancel work already
+          Stop discards the reply from{' '}
+          {waitingGrokBots.map((a, i) => (
+            <span key={a.id}>
+              {i > 0 && ', '}
+              <Safe text={a.name} />
+            </span>
+          ))}
+          , but cannot cancel work already
           running in Grok&rsquo;s cloud.
         </p>
       )}
@@ -178,7 +186,9 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
                 onMouseEnter={() => setActive(i)}
               >
                 {o.agent ? <Avatar name={o.agent.name} provider={o.agent.provider} size={22} /> : <span className="avatar avatar-all" aria-hidden="true">∗</span>}
-                <span className="mention-label">{o.label}</span>
+                <span className="mention-label">
+                  <Safe text={o.label} />
+                </span>
                 <code className="mention-id">@{o.id}</code>
                 {o.agent && <StatusDot agent={o.agent} />}
                 <span className="mention-hint">{o.hint}</span>

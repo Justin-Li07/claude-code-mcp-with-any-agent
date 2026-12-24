@@ -2,6 +2,7 @@ import { useId, useMemo, useState } from 'react';
 import type { AfkStart } from '../../api/client';
 import { AFK_GOAL_MAX, type AfkSession, type Agent, type Room } from '../../api/types';
 import { afkErrorText, canLead, checkCommands, draftFrom, startBlocks } from '../../state/afk';
+import { Safe, isolate } from '../../lib/safeText';
 
 interface Props {
   room: Room;
@@ -113,13 +114,13 @@ export function AfkStartDialog({ room, agents, sessions, sessionsLoaded, running
           {leads.length === 0 && <option value="">No agent here can lead</option>}
           {leads.map((a) => (
             <option key={a.id} value={a.id}>
-              {a.name} (@{a.id})
+              {isolate(a.name)} (@{a.id})
             </option>
           ))}
         </select>
         <span id={`${id}-lead-hint`} className="tf-hint muted">
           The lead plans, hands out work, and decides when the goal is done.
-          {others.length > 0 && ` ${others.map((a) => a.name).join(', ')} can help but cannot lead.`}
+          {others.length > 0 && ` ${others.map((a) => isolate(a.name)).join(', ')} can help but cannot lead.`}
         </span>
       </div>
 
@@ -194,11 +195,24 @@ export function AfkStartDialog({ room, agents, sessions, sessionsLoaded, running
           <li>
             <strong>Uncommitted work is not included.</strong> The agents start from the project&rsquo;s last commit, in a separate worktree.
           </li>
+          {grokBots.length > 0 && (
+            <li className="afk-confirm-warn" data-testid="afk-grok-cloud">
+              <strong>Grok Bot turns send this room&rsquo;s conversation to Grok&rsquo;s cloud.</strong>{' '}
+              {grokBots.map((a, i) => (
+                <span key={a.id}>
+                  {i > 0 && ', '}
+                  <Safe text={a.name} />
+                </span>
+              ))}{' '}
+              {grokBots.length === 1 ? 'is' : 'are'} in this room. Each of {grokBots.length === 1 ? 'its' : 'their'} turns sends the room&rsquo;s
+              conversation to xAI&rsquo;s servers, even when publishing is held for you.
+            </li>
+          )}
           {teamBranches && (
             <li className="afk-confirm-warn">
               <strong>The app cannot check what Grok Bots push.</strong>{' '}
               {grokBots.length > 0
-                ? `${grokBots.map((a) => a.name).join(', ')} can push their own grokbot/… branches, and the hub cannot see what is in them.`
+                ? `${grokBots.map((a) => isolate(a.name)).join(', ')} can push their own grokbot/… branches, and the hub cannot see what is in them.`
                 : 'If a Grok Bot joins, it can push its own grokbot/… branches, and the hub cannot see what is in them.'}
             </li>
           )}

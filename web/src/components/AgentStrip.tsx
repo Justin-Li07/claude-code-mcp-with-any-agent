@@ -1,5 +1,6 @@
 import type { Agent } from '../api/types';
 import { Avatar, PROVIDER_LABEL, StatusDot, statusText } from './AgentAvatar';
+import { Safe, isolate, reveal } from '../lib/safeText';
 
 /** The room's agents with their live status. Unavailable agents show the reason in words. */
 export function AgentStrip({ agents, roomId }: { agents: Agent[]; roomId: string }) {
@@ -9,9 +10,11 @@ export function AgentStrip({ agents, roomId }: { agents: Agent[]; roomId: string
       {agents.map((a) => {
         const st = statusText(a, roomId);
         return (
-          <li key={a.id} className={`agent-chip agent-${a.status}`} title={`${a.name} (@${a.id}) · ${PROVIDER_LABEL[a.provider]}${a.model ? ' · ' + a.model : ''} · ${st}`}>
+          <li key={a.id} className={`agent-chip agent-${a.status}`} title={`${isolate(a.name)} (@${a.id}) · ${PROVIDER_LABEL[a.provider]}${a.model ? ' · ' + a.model : ''} · ${st}`}>
             <Avatar name={a.name} provider={a.provider} size={20} />
-            <span className="agent-chip-name">{a.name}</span>
+            <span className="agent-chip-name">
+              <Safe text={a.name} />
+            </span>
             <code className="agent-chip-id">@{a.id}</code>
             <StatusDot agent={a} />
             <span className="sr-only">{st}</span>
@@ -31,7 +34,10 @@ export function UnavailableNotice({ agents }: { agents: Agent[] }) {
       <ul className="unavailable-list">
         {down.map((a) => (
           <li key={a.id}>
-            <strong>{a.name}</strong> <code>@{a.id}</code> is unavailable{a.statusReason ? `: ${a.statusReason}` : '.'}
+            <strong>
+              <Safe text={a.name} />
+            </strong>{' '}
+            <code>@{a.id}</code> is unavailable{a.statusReason ? `: ${reveal(a.statusReason)}` : '.'}
           </li>
         ))}
       </ul>

@@ -171,7 +171,7 @@ describe('RoomForm edit', () => {
     const onDeleted = vi.fn();
     render(<RoomForm mode="edit" room={room()} agents={agents} onSubmit={vi.fn()} onDelete={onDelete} onDeleted={onDeleted} />);
     await user.click(screen.getByRole('button', { name: 'Delete room' }));
-    const dialog = screen.getByRole('alertdialog', { name: /delete website/i });
+    const dialog = screen.getByRole('alertdialog', { name: /delete \u2068website\u2069/i });
     expect(dialog).toHaveTextContent(/files in the project folder are not deleted/i);
     expect(onDelete).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole('button', { name: 'Delete room' }));

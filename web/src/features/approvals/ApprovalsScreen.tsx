@@ -10,6 +10,7 @@ export function ApprovalsScreen({ focus }: { focus?: string } = {}) {
   const { app: ctl } = useServices();
   const [historyError, setHistoryError] = useState<string | null>(null);
   const pending = pendingApprovals(app);
+  // A push being made (pushing) is not waiting for you: it is in the history, labelled Pushing now.
   const decided = useMemo(() => app.approvals.filter((a) => a.status !== 'pending'), [app.approvals]);
   const agents = useMemo(() => new Map(app.agents.map((a) => [a.id, a])), [app.agents]);
   const rooms = useMemo(() => new Map(app.rooms.map((r) => [r.id, r])), [app.rooms]);

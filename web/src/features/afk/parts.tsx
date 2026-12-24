@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { AfkReportEntry, Agent } from '../../api/types';
+import { Safe } from '../../lib/safeText';
 
 /** The current time, refreshed every `everyMs` (elapsed times are shown in minutes). */
 export function useNow(everyMs = 30_000): number {
@@ -20,11 +21,11 @@ export function agentName(agents: Record<string, Agent>, id: string): string {
  * Text an agent supplied, shown as theirs: a labelled quote under the agent's name, never joined
  * to the hub's words. `bdi` keeps direction overrides inside the quote from reordering the page.
  */
-export function AgentQuote({ quote }: { quote: NonNullable<AfkReportEntry['quote']> }) {
+export function AgentQuote({ quote, singleLine }: { quote: NonNullable<AfkReportEntry['quote']>; singleLine?: boolean }) {
   const name = quote.agentName.trim();
   const who = name ? (
     <>
-      <bdi className="afk-quote-name">{name}</bdi>
+      <Safe className="afk-quote-name" text={name} />
       {quote.agentId && <code className="afk-quote-id">@{quote.agentId}</code>}
     </>
   ) : quote.agentId ? (
@@ -45,7 +46,7 @@ export function AgentQuote({ quote }: { quote: NonNullable<AfkReportEntry['quote
         {who && <> {who}</>}
       </figcaption>
       <blockquote className="afk-quote-text">
-        <bdi>{quote.text}</bdi>
+        <Safe text={quote.text} multiline={!singleLine} />
       </blockquote>
     </figure>
   );

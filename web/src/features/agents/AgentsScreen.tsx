@@ -5,6 +5,7 @@ import { AgentForm, providerLabel } from './AgentForm';
 import { toFieldError } from './errors';
 import { ConfirmDelete, focusSoon } from './formParts';
 import './agents.css';
+import { Safe, isolate } from '../../lib/safeText';
 
 export interface AgentsScreenProps {
   agents: Agent[];
@@ -32,7 +33,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
     try {
       await props.onDelete(agent.id);
       setDeletingId(null);
-      setNotice(agent.provider === 'grokbot' ? `${agent.name} was disconnected.` : `${agent.name} was deleted.`);
+      setNotice(agent.provider === 'grokbot' ? `${isolate(agent.name)} was disconnected.` : `${isolate(agent.name)} was deleted.`);
     } catch (err) {
       setDeleteError(toFieldError(err).message);
     } finally {
@@ -90,7 +91,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
                 <span className={`ag-tile ag-tile-${a.provider}`} aria-hidden="true" />
                 <div className="ag-card-titles">
                   <h3 className="ag-name" id={`ag-name-${a.id}`}>
-                    {a.name}
+                    <Safe text={a.name} />
                   </h3>
                   <code className="ag-id" title="Type this after @ to mention the agent. It never changes.">
                     @{a.id}
@@ -106,7 +107,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
                 <p className="tf-warn ag-reason">{a.statusReason ?? 'No reason was given.'}</p>
               ) : null}
               {a.status === 'busy' && busyRooms.length ? (
-                <p className="ag-meta">Working in: {busyRooms.join(', ')}</p>
+                <p className="ag-meta">Working in: {busyRooms.map((n) => isolate(n)).join(', ')}</p>
               ) : null}
 
               <dl className="ag-details">
@@ -148,13 +149,13 @@ export function AgentsScreen(props: AgentsScreenProps) {
                     }}
                     onSaved={() => {
                       setEditingId(null);
-                      setNotice(`${a.name} saved.`);
+                      setNotice(`${isolate(a.name)} saved.`);
                     }}
                   />
                 </div>
               ) : deletingId === a.id ? (
                 <ConfirmDelete
-                  title={a.provider === 'grokbot' ? `Disconnect ${a.name}?` : `Delete ${a.name}?`}
+                  title={a.provider === 'grokbot' ? `Disconnect ${isolate(a.name)}?` : `Delete ${isolate(a.name)}?`}
                   confirmLabel={a.provider === 'grokbot' ? 'Disconnect' : 'Delete'}
                   busy={deleteBusy}
                   error={deleteError}
@@ -183,7 +184,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
                     type="button"
                     id={`ag-edit-${a.id}`}
                     className="tf-btn tf-btn-small"
-                    aria-label={`Edit ${a.name}`}
+                    aria-label={`Edit ${isolate(a.name)}`}
                     onClick={() => {
                       setEditingId(a.id);
                       setDeletingId(null);
@@ -195,7 +196,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
                     type="button"
                     id={`ag-del-${a.id}`}
                     className="tf-btn tf-btn-small tf-btn-danger"
-                    aria-label={a.provider === 'grokbot' ? `Disconnect ${a.name}` : `Delete ${a.name}`}
+                    aria-label={a.provider === 'grokbot' ? `Disconnect ${isolate(a.name)}` : `Delete ${isolate(a.name)}`}
                     onClick={() => {
                       setDeletingId(a.id);
                       setEditingId(null);

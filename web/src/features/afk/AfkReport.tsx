@@ -6,6 +6,14 @@ import { routeHash } from '../../state/hooks';
 import { reportHeading, statusLabel, statusMeaning } from '../../state/afk';
 import { AfkFacts } from './AfkBanner';
 import { AgentQuote, agentName } from './parts';
+import { Safe } from '../../lib/safeText';
+
+/** A covered push in the report. `approved` is said only once the hub has confirmed the push. */
+const COVERED_VERB: Partial<Record<Approval['status'], string>> = {
+  pushing: 'Pushing now:',
+  approved: 'Pushed',
+  failed: 'Push not confirmed for',
+};
 
 interface Props {
   session: AfkSession;
@@ -55,7 +63,7 @@ export function AfkReport({ session: s, agents, waiting, standing, covered, appr
             {waiting.map((a) => (
               <li key={a.id}>
                 <a href={routeHash({ name: 'approvals', focus: a.id })}>Open this request in Approvals</a>
-                <AgentQuote quote={{ agentId: a.agentId, agentName: agentName(agents, a.agentId), text: a.title }} />
+                <AgentQuote singleLine quote={{ agentId: a.agentId, agentName: agentName(agents, a.agentId), text: a.title }} />
               </li>
             ))}
           </ul>
@@ -81,11 +89,19 @@ export function AfkReport({ session: s, agents, waiting, standing, covered, appr
           ) : (
             <ul className="afk-covered">
               {covered.map((a) => (
-                <li key={a.id}>
+                <li key={a.id} className={`afk-covered-${a.status}`}>
                   <a href={routeHash({ name: 'approvals', focus: a.id })}>
-                    Pushed commit <code>{a.push!.commit.slice(0, 12)}</code>
+                    {COVERED_VERB[a.status] ?? 'Push of'} commit{' '}
+                    <code>
+                      <Safe text={a.push!.commit.slice(0, 12)} />
+                    </code>
                   </a>{' '}
-                  to <code>{a.push!.branch}</code>, {a.push!.files.length} {a.push!.files.length === 1 ? 'file' : 'files'}
+                  to{' '}
+                  <code>
+                    <Safe text={a.push!.branch} />
+                  </code>
+                  , {a.push!.files.length} {a.push!.files.length === 1 ? 'file' : 'files'}
+                  {a.status === 'failed' && <span>: the hub could not confirm it reached the remote. The request has the reason.</span>}
                 </li>
               ))}
             </ul>

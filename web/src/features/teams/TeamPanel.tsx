@@ -3,6 +3,7 @@ import type { Room, Team } from '../../api/types';
 import { routeHash, useAppState, useServices } from '../../state/hooks';
 import { isTeamActive, TEAM_STATUS_LABEL, teamsOf } from '../../state/teams';
 import './teams.css';
+import { Safe, isolate } from '../../lib/safeText';
 
 /** Where the team's status leaves the owner, in plain words. */
 function statusHelp(t: Team): string | null {
@@ -50,11 +51,22 @@ export function TeamPanel({ room }: { room: Room & { team: Team } }) {
         <span className="team-tag">Team</span>
         <span className={`team-status team-status-${t.status}`}>{TEAM_STATUS_LABEL[t.status]}</span>
         <span className="muted team-meta">
-          started from {parent ? <a href={routeHash({ name: 'room', roomId: parent.id })}>{parent.name}</a> : 'a deleted room'} by {t.startedBy.name}
+          started from{' '}
+          {parent ? (
+            <a href={routeHash({ name: 'room', roomId: parent.id })}>
+              <Safe text={parent.name} />
+            </a>
+          ) : (
+            'a deleted room'
+          )}{' '}
+          by <Safe text={t.startedBy.name} />
           {t.branch && (
             <>
               {' '}
-              · branch <code>{t.branch}</code>
+              · branch{' '}
+              <code>
+                <Safe text={t.branch} />
+              </code>
             </>
           )}{' '}
           · limit {t.turnLimit} turns
@@ -86,8 +98,10 @@ export function TeamPanel({ room }: { room: Room & { team: Team } }) {
       )}
       {help && <p className={`team-help ${t.status === 'paused' ? 'team-help-alert' : ''}`}>{help}</p>}
       <details className="team-goal">
-        <summary>Goal, written by {t.startedBy.name}</summary>
-        <AgentText label={`Written by ${t.startedBy.name}. Not checked by the app.`} text={t.goal} />
+        <summary>
+          Goal, written by <Safe text={t.startedBy.name} />
+        </summary>
+        <AgentText label={`Written by ${isolate(t.startedBy.name)}. Not checked by the app.`} text={t.goal} />
       </details>
       {t.summary && (
         <div className="team-summary">
@@ -103,7 +117,9 @@ export function AgentText({ label, text }: { label: string; text: string }) {
   return (
     <div className="agent-text">
       <p className="agent-text-label">{label}</p>
-      <div className="agent-text-body agent-text-plain">{text}</div>
+      <div className="agent-text-body agent-text-plain">
+        <Safe text={text} multiline />
+      </div>
     </div>
   );
 }
@@ -123,7 +139,9 @@ export function RoomTeams({ roomId }: { roomId: string }) {
           <li key={t.id}>
             <a href={routeHash({ name: 'room', roomId: t.id })} className="room-team-link">
               <span className="team-tag">Team</span>
-              <span className="room-team-name">{t.name}</span>
+              <span className="room-team-name">
+                <Safe text={t.name} />
+              </span>
               <span className={`team-status team-status-${t.team.status}`}>{TEAM_STATUS_LABEL[t.team.status].split(':')[0]}</span>
             </a>
           </li>

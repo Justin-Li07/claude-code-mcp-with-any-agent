@@ -169,8 +169,13 @@ export interface Approval {
   details: string;
   /** Filled in by the hub for share_branch. null means a request_approval the hub cannot enforce. */
   push: ApprovalPush | null;
-  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'failed';
-  /** The owner's note. */
+  /**
+   * v1.21: approving a push makes it `pushing` (set only by the hub, sent as approval.updated), then
+   * `approved` once the hub confirmed the commit reached the remote, or `failed` with the reason in
+   * `note`. Approvals that are not pushes go straight from `pending` to `approved`.
+   */
+  status: 'pending' | 'pushing' | 'approved' | 'rejected' | 'expired' | 'failed';
+  /** The owner's note; for a failed push, followed by the hub's reason. */
   note: string | null;
   createdAt: string;
   decidedAt: string | null;

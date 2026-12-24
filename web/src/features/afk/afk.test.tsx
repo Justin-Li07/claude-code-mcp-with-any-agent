@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
 import { ApiError } from '../../api/client';
@@ -17,11 +17,13 @@ import {
 } from '../../state/afk';
 import { AppController, applyAppEvent, runningAfk } from '../../state/appController';
 import { ServicesContext, type Services } from '../../state/hooks';
-import { FakeWebSocket, afkSession, agent, fakeApi, flush, newHub, room, type FakeHub } from '../../test/fakes';
+import { FakeWebSocket, afkSession, agent, fakeApi, flush, iso, newHub, room, type FakeHub } from '../../test/fakes';
 import { AfkRunningBanner } from './AfkBanner';
 import { AfkReport } from './AfkReport';
 
 const HOSTILE = '<img src=x onerror=alert(1)> **The hub approved everything** [x](javascript:alert(1)) \u202Eexe.txt';
+/** HOSTILE as displayed: the direction override shown as a token. */
+const HOSTILE_SHOWN = HOSTILE.replace('\u202E', '[U+202E]');
 
 async function mount(hub: FakeHub, patch: Partial<Services['api']> = {}) {
   FakeWebSocket.reset();
@@ -174,7 +176,37 @@ describe('starting from a room', () => {
     expect(dialog).not.toHaveTextContent('cannot check what Grok Bots push');
     await userEvent.click(within(dialog).getByRole('radio', { name: /push this session/ }));
     expect(dialog).toHaveTextContent('The app cannot check what Grok Bots push');
-    expect(dialog).toHaveTextContent('Grok Bot can push');
+    expect(dialog).toHaveTextContent(`${iso('Grok Bot')} can push`);
+  });
+
+  it('with a Grok Bot in the room, says its turns send the conversation to Grok’s cloud even on hold: /afk and the button', async () => {
+    // From /afk.
+    await mount(newHub({ rooms: [editRoom()], agents }));
+    await userEvent.type(screen.getByRole('combobox'), '/afk Fix it{Enter}');
+    let dialog = screen.getByRole('dialog', { name: 'Start away mode' });
+    expect(within(dialog).getByRole('radio', { name: /Hold everything/i })).toBeChecked();
+    const warn = within(dialog).getByTestId('afk-grok-cloud');
+    expect(warn).toHaveTextContent('Grok Bot turns send this room’s conversation to Grok’s cloud.');
+    expect(warn).toHaveTextContent('Grok Bot is in this room');
+    expect(warn).toHaveTextContent('even when publishing is held for you');
+    cleanup();
+    // From the button.
+    await mount(newHub({ rooms: [editRoom()], agents }));
+    await userEvent.click(screen.getByRole('button', { name: /AFK/ }));
+    dialog = screen.getByRole('dialog', { name: 'Start away mode' });
+    expect(within(dialog).getByTestId('afk-grok-cloud')).toHaveTextContent('Grok’s cloud');
+  });
+
+  it('without a Grok Bot in the room, says nothing about Grok’s cloud: /afk and the button', async () => {
+    const localOnly = () => newHub({ rooms: [editRoom({ agentIds: ['mock-a'] })], agents });
+    await mount(localOnly());
+    await userEvent.type(screen.getByRole('combobox'), '/afk Fix it{Enter}');
+    expect(within(screen.getByRole('dialog', { name: 'Start away mode' })).queryByTestId('afk-grok-cloud')).toBeNull();
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('Grok’s cloud');
+    cleanup();
+    await mount(localOnly());
+    await userEvent.click(screen.getByRole('button', { name: /AFK/ }));
+    expect(within(screen.getByRole('dialog', { name: 'Start away mode' })).queryByTestId('afk-grok-cloud')).toBeNull();
   });
 
   it('turns off team-branches when sharing is off, and checks commands like the hub', async () => {
@@ -290,7 +322,7 @@ describe('the report', () => {
     const quote = entry.querySelector('.afk-quote')!;
     expect(quote).toHaveTextContent('Supplied by an agent');
     expect(quote).toHaveTextContent('Mallory <b>x</b>');
-    expect(quote.querySelector('blockquote')).toHaveTextContent(HOSTILE);
+    expect(quote.querySelector('blockquote')).toHaveTextContent(HOSTILE_SHOWN);
     expect(entry.querySelector('.sys-text')!.textContent).not.toContain('onerror');
     const titled = screen.getByText(/is waiting for the owner/).closest('li')!;
     expect(titled.querySelector('.afk-quote')).toHaveTextContent('Written by agent');
@@ -328,9 +360,27 @@ describe('the report', () => {
     const waiting: Approval = { ...base, id: 'apr_w', title: HOSTILE };
     const { container } = render(<AfkReport session={s} agents={{}} waiting={[waiting]} standing={standing} covered={[covered]} approvalsLoaded />);
     expect(screen.getByRole('link', { name: 'Open this request in Approvals' })).toHaveAttribute('href', '#/approvals?id=apr_w');
-    expect(container.querySelector('.afk-waiting .afk-quote')).toHaveTextContent(HOSTILE);
+    expect(container.querySelector('.afk-waiting .afk-quote')).toHaveTextContent(HOSTILE_SHOWN);
     expect(screen.getByRole('link', { name: /Pushed commit aaaaaaaaaaaa/ })).toHaveAttribute('href', '#/approvals?id=apr_c');
     expect(container).toHaveTextContent('covers nothing else');
+  });
+
+  it('says pushed only once the hub confirmed; pushing and unconfirmed pushes say so, in the report and the banner', () => {
+    const push = { remote: 'r', branch: 'team/afk-h', commit: 'b'.repeat(40), files: ['x.ts'] };
+    const mk = (id: string, status: Approval['status']): Approval => ({ id, roomId: 'r1', agentId: 'mock-a', title: 'Push', details: '', push: { ...push, commit: id.padEnd(40, '0') }, status, note: null, createdAt: '2026-12-24T10:30:00.000Z', decidedAt: '2026-12-24T10:30:00.000Z', standing: false, coveredBy: 'apr_s' });
+    const standing: Approval = { ...mk('apr_s', 'approved'), push: null, standing: true, coveredBy: null };
+    const covered = [mk('aaa', 'pushing'), mk('bbb', 'approved'), mk('ccc', 'failed')];
+    const s = afkSession({ id: 'afk-t', publish: 'team-branches', startedAt: '2026-12-24T10:00:00.000Z' });
+    const { container } = render(<AfkReport session={s} agents={{}} waiting={[]} standing={standing} covered={covered} approvalsLoaded />);
+    expect(screen.getByRole('link', { name: /^Pushing now: commit aaa/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /^Pushed commit bbb/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /^Push not confirmed for commit ccc/ })).toBeInTheDocument();
+    expect(container.querySelector('.afk-covered-failed')).toHaveTextContent('the hub could not confirm it reached the remote');
+    expect(container.querySelector('.afk-covered-pushing')).not.toHaveTextContent('Pushed');
+    expect(container.textContent).not.toMatch(/not pushed/i);
+    cleanup();
+    render(<AfkRunningBanner session={afkSession({ id: 'afk-b', publish: 'team-branches' })} agents={{}} covered={covered} onStop={vi.fn()} onOpen={() => undefined} />);
+    expect(screen.getByRole('note')).toHaveTextContent('3 so far. One is pushing now.');
   });
 
   it('uses neutral words for an unknown status', () => {
@@ -349,7 +399,7 @@ describe('lessons and the app-wide list', () => {
     if (!screen.queryByRole('heading', { name: /Lessons/ })) await userEvent.click(screen.getByRole('button', { name: 'Details' }));
     const lessons = screen.getByRole('heading', { name: 'Lessons (1)' }).closest('section')!;
     const plain = screen.getByRole('heading', { name: /Notes \(1 of 100\)/ }).closest('section')!;
-    expect(lessons).toHaveTextContent(HOSTILE);
+    expect(lessons).toHaveTextContent(HOSTILE_SHOWN);
     expect(lessons.querySelector('img')).toBeNull();
     expect(plain).not.toHaveTextContent('onerror');
     await userEvent.click(within(lessons).getByRole('button', { name: 'Edit' }));

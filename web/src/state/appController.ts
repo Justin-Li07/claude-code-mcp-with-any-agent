@@ -57,8 +57,12 @@ export function applyAppEvent(s: AppState, e: HubEvent): AppState {
       if (held && held.id !== e.session.id && held.startedAt > e.session.startedAt) return s;
       return { ...s, afk: { ...s.afk, [e.session.roomId]: e.session } };
     }
-    case 'approval.updated':
+    case 'approval.updated': {
+      const held = s.approvals.find((a) => a.id === e.approval.id);
+      // A status only moves forward: an event that arrives after the answer to the decision is older.
+      if (held && STATUS_STEP[held.status] > STATUS_STEP[e.approval.status]) return s;
       return { ...s, approvals: upsertNewestFirst(s.approvals, e.approval) };
+    }
     case 'notice':
       return {
         ...s,
@@ -86,16 +90,46 @@ function upsertNewestFirst<T extends { id: string }>(list: T[], item: T): T[] {
   return next;
 }
 
-/** After a sync: the fresh pending list, plus decided approvals we already hold. Held pending ones that are gone were decided while away. */
-export function mergeApprovals(held: Approval[], pending: Approval[]): Approval[] {
-  const ids = new Set(pending.map((a) => a.id));
-  return newestFirst([...pending, ...held.filter((a) => !ids.has(a.id) && a.status !== 'pending')]);
+const STATUS_STEP: Record<Approval['status'], number> = { pending: 0, pushing: 1, approved: 2, rejected: 2, expired: 2, failed: 2 };
+
+/** Statuses only move forward (pending, then pushing, then settled), so of two copies the later step wins; on a tie, `fresh`. */
+export function laterApproval(held: Approval | undefined, fresh: Approval): Approval {
+  return held && STATUS_STEP[held.status] > STATUS_STEP[fresh.status] ? held : fresh;
+}
+
+/** Fresh lists from the hub, but never a copy older than the one held. */
+function freshOverHeld(held: Approval[], fresh: Approval[]): Approval[] {
+  const byId = new Map(held.map((a) => [a.id, a]));
+  return fresh.map((a) => laterApproval(byId.get(a.id), a));
+}
+
+/**
+ * After a sync: the fresh pending and pushing lists, plus settled approvals we already hold. Held
+ * pending or pushing ones that are in neither list were settled while away: they are dropped until
+ * the history is loaded again. Without a pushing list (an older hub), held pushing ones stay.
+ */
+export function mergeApprovals(held: Approval[], pending: Approval[], pushing: Approval[] | null = null): Approval[] {
+  const fresh = freshOverHeld(held, [...pending, ...(pushing ?? [])]);
+  const ids = new Set(fresh.map((a) => a.id));
+  return newestFirst([...fresh, ...held.filter((a) => !ids.has(a.id) && a.status !== 'pending' && (pushing === null || a.status !== 'pushing'))]);
+}
+
+/** Held approvals that were pushing but are in neither fresh list: settled while away, outcome unknown here. */
+function settledWhileAway(held: Approval[], pending: Approval[], pushing: Approval[] | null): boolean {
+  if (!pushing) return false;
+  const ids = new Set([...pending, ...pushing].map((a) => a.id));
+  return held.some((a) => a.status === 'pushing' && !ids.has(a.id));
 }
 
 // ---------------------------------------------------------------- selectors for screens
 
 export function pendingApprovals(s: AppState, roomId?: string): Approval[] {
   return s.approvals.filter((a) => a.status === 'pending' && (roomId === undefined || a.roomId === roomId));
+}
+
+/** Pushes the hub is making now: not waiting for the owner, not settled either. */
+export function pushingApprovals(s: AppState): Approval[] {
+  return s.approvals.filter((a) => a.status === 'pushing');
 }
 
 /** Running AFK sessions, oldest start first. */
@@ -160,22 +194,30 @@ export class AppController {
         // Events from before this sync are older than what it fetches.
         this.flushEvents();
         try {
-          const [agents, rooms, pending, notices] = await Promise.all([
+          const [agents, rooms, pending, pushing, notices] = await Promise.all([
             this.api.agents(),
             this.api.rooms(),
             optional(() => this.api.approvals({ status: 'pending' })),
+            optional(() => this.api.approvals({ status: 'pushing' })),
             optional(() => this.api.notices()),
           ]);
-          this.store.update((s) => ({
-            ...s,
-            agents,
-            rooms,
-            loaded: true,
-            error: null,
-            auth: 'signedIn',
-            approvals: pending ? mergeApprovals(s.approvals, pending) : s.approvals,
-            notices: notices ? notices.slice(0, MAX_NOTICES) : s.notices,
-          }));
+          let reloadHistory = false;
+          this.store.update((s) => {
+            // A push that settled while away, or a history screen already open: load the history again, so
+            // the outcome (and pushes approved in advance meanwhile) are right.
+            reloadHistory = !!pending && (s.approvalHistoryLoaded || settledWhileAway(s.approvals, pending, pushing));
+            return {
+              ...s,
+              agents,
+              rooms,
+              loaded: true,
+              error: null,
+              auth: 'signedIn',
+              approvals: pending ? mergeApprovals(s.approvals, pending, pushing) : s.approvals,
+              notices: notices ? notices.slice(0, MAX_NOTICES) : s.notices,
+            };
+          });
+          if (reloadHistory) void this.loadApprovalHistory().catch(() => undefined);
           // After the rooms: every ordinary room's sessions, so the sidebar is right after a reconnect.
           void this.refreshAfk();
         } catch (err) {
@@ -379,7 +421,10 @@ export class AppController {
 
   // ---------------------------------------------------------------- phase 2
 
-  /** Approve or reject. 409 if already decided; the store then holds the hub's latest. */
+  /**
+   * Approve or reject. 409 if already decided; the store then holds the hub's latest. For a push the
+   * answer comes only after the push has finished: "pushing" is shown from the approval.updated event.
+   */
   async decideApproval(id: string, body: ApprovalDecision) {
     const approval = await this.api.decideApproval(id, body);
     this.apply({ type: 'approval.updated', approval });
@@ -393,8 +438,8 @@ export class AppController {
 
   /** Fetch the pending list again, e.g. after a decision failed because another tab decided first. */
   async refreshApprovals() {
-    const pending = await this.api.approvals({ status: 'pending' });
-    this.store.update((s) => ({ ...s, approvals: mergeApprovals(s.approvals, pending) }));
+    const [pending, pushing] = await Promise.all([this.api.approvals({ status: 'pending' }), optional(() => this.api.approvals({ status: 'pushing' }))]);
+    this.store.update((s) => ({ ...s, approvals: mergeApprovals(s.approvals, pending, pushing) }));
   }
 
   // ---------------------------------------------------------------- phase 3
@@ -430,7 +475,10 @@ export class AppController {
   /** Load every approval (history), newest first. */
   async loadApprovalHistory() {
     const all = await this.api.approvals();
-    this.store.update((s) => ({ ...s, approvals: newestFirst(all), approvalHistoryLoaded: true }));
+    this.store.update((s) => {
+      // Events and decision answers applied while loading are as new as the list, or newer.
+      return { ...s, approvals: newestFirst(freshOverHeld(s.approvals, all)), approvalHistoryLoaded: true };
+    });
     return all;
   }
 }

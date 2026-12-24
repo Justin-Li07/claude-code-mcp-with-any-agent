@@ -4,6 +4,7 @@ import { isLesson, LESSON_MAX_LENGTH, LESSONS_TOTAL_MAX, NOTE_MAX_LENGTH, NOTES_
 import { useStore } from '../../state/hooks';
 import type { RoomController } from '../../state/roomController';
 import './notes.css';
+import { Safe } from '../../lib/safeText';
 
 function when(iso: string) {
   const d = new Date(iso);
@@ -103,7 +104,7 @@ export function NoteItem({ note: n, controller, noun = 'note' }: { note: Note; c
         <span className="note-author">
           {byAgent ? (
             <>
-              Written by {n.author.name}
+              Written by <Safe text={n.author.name} />
               {n.author.id && <code> @{n.author.id}</code>}
             </>
           ) : (
@@ -128,7 +129,7 @@ export function NoteItem({ note: n, controller, noun = 'note' }: { note: Note; c
         </div>
       ) : (
         <p className="note-text">
-          <bdi>{n.text}</bdi>
+          <Safe text={n.text} multiline />
         </p>
       )}
       {error && (

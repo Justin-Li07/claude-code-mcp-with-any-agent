@@ -1369,3 +1369,15 @@ kbd {
 .sys-id {
   font-size: 0.75rem;
 }
+
+/* A hidden or control character in hub-passed text, shown by the app (src/lib/safeText.tsx). */
+.hidden-char {
+  font-family: var(--t-font-mono);
+  font-size: 0.85em;
+  color: var(--t-warn);
+  background: var(--t-warn-soft);
+  border-radius: var(--t-radius-sm);
+  padding: 0 2px;
+  unicode-bidi: isolate;
+  direction: ltr;
+}

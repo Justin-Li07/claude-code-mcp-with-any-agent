@@ -3,6 +3,7 @@ import type { AfkSession, Agent, Approval } from '../../api/types';
 import { routeHash } from '../../state/hooks';
 import { afkErrorText, elapsedOf, formatElapsed, formatWhen, statusLabel, statusMeaning } from '../../state/afk';
 import { agentName, useNow } from './parts';
+import { Safe } from '../../lib/safeText';
 
 interface RunningProps {
   session: AfkSession;
@@ -19,6 +20,7 @@ interface RunningProps {
  */
 export function AfkRunningBanner({ session: s, agents, covered, onStop, onOpen }: RunningProps) {
   const now = useNow();
+  const pushingNow = covered.filter((a) => a.status === 'pushing').length;
   const [confirming, setConfirming] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -94,6 +96,7 @@ export function AfkRunningBanner({ session: s, agents, covered, onStop, onOpen }
         <p className="afk-standing" role="note">
           <strong>Pushes to this session&rsquo;s team branches happen without asking</strong> until it ends.{' '}
           {covered.length === 0 ? 'None so far.' : `${covered.length} so far.`}{' '}
+          {pushingNow > 0 && <span className="afk-pushing-now">{pushingNow === 1 ? 'One is pushing now.' : `${pushingNow} are pushing now.`} </span>}
           <button type="button" className="btn-link" onClick={() => onOpen(s.id)}>
             See which
           </button>
@@ -119,11 +122,13 @@ export function AfkFacts({ session: s, agents }: { session: AfkSession; agents: 
     <dl className="afk-facts">
       <dt>Lead</dt>
       <dd>
-        {agentName(agents, s.leadId)} <code>@{s.leadId}</code>
+        <Safe text={agentName(agents, s.leadId)} /> <code>@{s.leadId}</code>
       </dd>
       <dt>Branch</dt>
       <dd>
-        <code>{s.branch}</code>
+        <code>
+          <Safe text={s.branch} />
+        </code>
       </dd>
       <dt>Started</dt>
       <dd>
@@ -137,7 +142,7 @@ export function AfkFacts({ session: s, agents }: { session: AfkSession; agents: 
           <ul className="afk-turns">
             {turns.map((t) => (
               <li key={t.agentId}>
-                {agentName(agents, t.agentId)}: {t.turns}
+                <Safe text={agentName(agents, t.agentId)} />: {t.turns}
               </li>
             ))}
           </ul>
@@ -151,7 +156,7 @@ export function AfkFacts({ session: s, agents }: { session: AfkSession; agents: 
           <ul className="afk-turns">
             {s.restingAgents.map((r) => (
               <li key={r.agentId}>
-                {agentName(agents, r.agentId)}: {r.until ? `back about ${formatWhen(r.until)}` : 'return time unknown; the hub tries again after an hour'}
+                <Safe text={agentName(agents, r.agentId)} />: {r.until ? `back about ${formatWhen(r.until)}` : 'return time unknown; the hub tries again after an hour'}
               </li>
             ))}
           </ul>
@@ -165,7 +170,9 @@ export function AfkFacts({ session: s, agents }: { session: AfkSession; agents: 
           <ul className="afk-cmd-list">
             {s.allowedCommands.map((c) => (
               <li key={c}>
-                <code>{c}</code>
+                <code>
+                  <Safe text={c} />
+                </code>
               </li>
             ))}
           </ul>

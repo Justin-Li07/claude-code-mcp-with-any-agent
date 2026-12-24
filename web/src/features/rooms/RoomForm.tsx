@@ -6,6 +6,7 @@ import { toFieldError } from '../agents/errors';
 import { ConfirmDelete, Field, focusSoon, FormError } from '../agents/formParts';
 import '../agents/forms.css';
 import './rooms.css';
+import { Safe, isolate } from '../../lib/safeText';
 
 export interface RoomCreateBody {
   name: string;
@@ -163,7 +164,7 @@ export function RoomForm(props: RoomFormProps) {
 
   return (
     <div className="rf-wrap">
-      <form className="tf-form rf-form" onSubmit={submit} noValidate aria-label={room ? `Edit room ${room.name}` : 'Create a room'}>
+      <form className="tf-form rf-form" onSubmit={submit} noValidate aria-label={room ? `Edit room ${isolate(room.name)}` : 'Create a room'}>
         <Field id={ids.name} label="Room name" required error={errors.name}>
           {(a) => (
             <input {...a} className="tf-input" value={name} autoComplete="off" onChange={(e) => setName(e.target.value)} />
@@ -213,7 +214,10 @@ export function RoomForm(props: RoomFormProps) {
             A message with no @mention goes to the first agent chosen
             {first ? (
               <>
-                , now <strong>{first.name}</strong>
+                , now{' '}
+                <strong>
+                  <Safe text={first.name} />
+                </strong>
               </>
             ) : null}
             .
@@ -237,7 +241,7 @@ export function RoomForm(props: RoomFormProps) {
                     />
                     <span className="tf-choice-text">
                       <span>
-                        {a.name} <code className="tf-mono rf-agent-id">@{a.id}</code>
+                        <Safe text={a.name} /> <code className="tf-mono rf-agent-id">@{a.id}</code>
                         {pos === 0 && agentIds.length > 1 ? <span className="rf-badge"> first</span> : null}
                       </span>
                       <span className="tf-hint">
@@ -369,7 +373,7 @@ export function RoomForm(props: RoomFormProps) {
             </p>
             {!webAccess && silencedByNoWeb.length > 0 ? (
               <p className="tf-warn" role="alert">
-                With web research off, {silencedByNoWeb.map((a) => a.name).join(', ')} cannot reply in this room. {silencedByNoWeb.length === 1 ? 'Its turns fail' : 'Their turns fail'} with a reason saying so.
+                With web research off, {silencedByNoWeb.map((a) => isolate(a.name)).join(', ')} cannot reply in this room. {silencedByNoWeb.length === 1 ? 'Its turns fail' : 'Their turns fail'} with a reason saying so.
               </p>
             ) : null}
           </fieldset>
@@ -420,7 +424,7 @@ export function RoomForm(props: RoomFormProps) {
         <div className="rf-danger">
           {confirming ? (
             <ConfirmDelete
-              title={isTeamRoom ? 'Delete this team room?' : `Delete ${props.room.name}?`}
+              title={isTeamRoom ? 'Delete this team room?' : `Delete ${isolate(props.room.name)}?`}
               confirmLabel="Delete room"
               busy={deleteBusy}
               error={deleteError}

@@ -21,7 +21,16 @@ describe('SystemText', () => {
     });
     const link = screen.getByRole('link');
     expect(link).toHaveAttribute('href', '#/approvals?id=apr_abc123');
-    expect(link).toHaveTextContent('Requestapproved');
+    expect(link).toHaveTextContent('RequestApproved');
+  });
+
+  it('labels a request that is pushing, and reveals hidden characters and isolates a quoted helper name', () => {
+    const { container } = withApp(<SystemText text={'Mock A, the helper named \u201CEve\u202Exe\u201D, asked (apr_p1).'} />, {
+      approvals: [{ id: 'apr_p1', status: 'pushing' }],
+    });
+    expect(screen.getByRole('link')).toHaveTextContent('RequestPushing now');
+    expect(container.textContent).toContain('\u201CEve[U+202E]xe\u201D');
+    expect(container.querySelector('bdi')!.textContent).toBe('Eve[U+202E]xe');
   });
 
   it('shows a team as a labelled, quoted name and drops the repeated word Team', () => {

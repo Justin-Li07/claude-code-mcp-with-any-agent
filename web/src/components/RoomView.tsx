@@ -17,6 +17,7 @@ import { Modal } from './Modal';
 import { RoomTeams, TeamPanel } from '../features/teams';
 import { isTeamEnded } from '../state/teams';
 import { NO_REPLY_WITHOUT_WEB } from '../features/rooms/RoomForm';
+import { Safe } from '../lib/safeText';
 
 export interface SidePanelProps {
   room: Room;
@@ -125,7 +126,7 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
                 Team
               </span>
             )}
-            {room.name}
+            <Safe text={room.name} />
           </h1>
           <AccessBadge room={room} />
           {webOff && (
@@ -166,7 +167,12 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
         <UnavailableNotice agents={agents} />
         {silenced.length > 0 && (
           <div className="banner banner-warn" role="note">
-            Web research is off in this room, so {silenced.map((a) => a.name).join(', ')} cannot reply here. Turn it on in Settings, or remove{' '}
+            Web research is off in this room, so {silenced.map((a, i) => (
+              <span key={a.id}>
+                {i > 0 && ', '}
+                <Safe text={a.name} />
+              </span>
+            ))} cannot reply here. Turn it on in Settings, or remove{' '}
             {silenced.length === 1 ? 'that agent' : 'those agents'}.
           </div>
         )}

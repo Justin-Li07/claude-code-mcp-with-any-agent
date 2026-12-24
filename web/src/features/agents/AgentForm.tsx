@@ -3,6 +3,7 @@ import type { AgentCreate, AgentPatch } from '../../api/client';
 import type { Agent, Provider } from '../../api/types';
 import { toFieldError } from './errors';
 import { Field, FormError } from './formParts';
+import { isolate } from '../../lib/safeText';
 
 /** Providers the owner can add. Mock agents come from the server's MOCK_AGENTS setting only. */
 export const PROVIDER_OPTIONS: { value: Exclude<Provider, 'mock'>; label: string }[] = [
@@ -141,7 +142,7 @@ export function AgentForm(props: AgentFormProps) {
   const idPreview = previewAgentId(name, provider);
 
   return (
-    <form className="tf-form ag-form" onSubmit={submit} noValidate aria-label={editing ? `Edit ${editing.name}` : 'Add an agent'}>
+    <form className="tf-form ag-form" onSubmit={submit} noValidate aria-label={editing ? `Edit ${isolate(editing.name)}` : 'Add an agent'}>
       {editing ? (
         <p className="tf-note">
           Mentioned as <code className="tf-mono">@{editing.id}</code>. The id stays the same if you rename the agent.

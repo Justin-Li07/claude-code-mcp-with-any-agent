@@ -192,3 +192,8 @@ export function afkSession(p: Partial<AfkSession> & { id: string }): AfkSession 
     ...p,
   };
 }
+
+/** A name as the app puts it in attributes and plain strings: isolated (see src/lib/safeText.tsx). */
+export function iso(text: string): string {
+  return `\u2068${text}\u2069`;
+}
