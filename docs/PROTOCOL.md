@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.1)
+# Backend/frontend contract (v1.2)
 
 A local app where Claude, Gemini, Grok and GPT agents work together on one project in a shared chat.
 This file is the source of truth. The backend owns it; propose changes to the backend before relying on them.
@@ -96,8 +96,11 @@ type Event =
 Open the socket first, then refetch agents, the room, messages, tasks and usage. `GET` messages returns the full text so far of a streaming message.
 `offset` is the length of the message text before this delta, in JavaScript string units. If it is less than the length you hold, ignore the delta; if equal, append; if greater, refetch.
 
+If the room does not exist, the server accepts the socket and closes it with code 4404. When a room is deleted, it sends `room.deleted` and then closes with 4404. Do not reconnect after 4404.
+
 ## Messages and rooms
 
+- On startup, messages left `streaming` by a previous run become `failed` with the error `The server restarted`. Queued turns are not kept.
 - Without `before`, `GET` messages returns the latest page; with it, the page just before that message. `limit` is 1 to 200. An unknown `before` returns 400 `invalid_cursor`.
 - A room needs at least one agent, and unavailable agents are allowed. Unknown agents return 400 `invalid_agent`.
 - `projectPath` must be an existing absolute folder, not a drive root or a system folder; otherwise 400 `invalid_project_path`. Without one, agents run in an empty folder the hub creates for that room.
@@ -112,6 +115,7 @@ Open the socket first, then refetch agents, the room, messages, tasks and usage.
 - A mention of an agent that is not in the room gets a system message and no reply.
 - An agent hands off by mentioning another agent. Mentioning itself does nothing.
 - Turns run one at a time per room, first in, first out. Several mentions queue in the order written, and `@all` in `agentIds` order. A repeated mention in one message counts once.
+- A user message sent while turns are queued joins the end of the queue. Use stop first to replace the queue.
 - If an addressed agent is unavailable, its message is `failed` with the reason in `error`, and the queue continues. The hub never substitutes another agent.
 - After 8 agent turns in a row without the user, the hub drops the queue, sets `paused: true`, sends `room.updated` and posts a system message. Each agent reply counts as one turn, including each reply to `@all` and failed or stopped turns.
 - A user message through REST resets the count and clears `paused`. Nothing else does. While paused, agent and MCP messages are stored but start no turns.
@@ -122,9 +126,9 @@ Open the socket first, then refetch agents, the room, messages, tasks and usage.
 `list_rooms`, `read_messages`, `post_message`, `list_agents`, `ask_agent`, `list_tasks`, `create_task`, `update_task`.
 
 - Inputs match the REST bodies, plus `roomId` where the REST path has one. Results are the same JSON types.
-- MCP messages have author kind `agent`, id `null` and the client's name with ` (MCP)` added. They can mention agents but do not count as the user.
+- MCP messages have author kind `agent`, id `null` and the client's name with ` (MCP)` added. The name is `clientInfo.name` from MCP initialization, or `MCP client` if that is empty. They can mention agents but do not count as the user.
 - MCP clients cannot be mentioned in v1. They read replies with `read_messages`.
-- `ask_agent` takes `{ roomId, agentId, text, timeoutSeconds? }` and waits for the reply: 120 seconds by default, 600 at most. On timeout it returns the message as it stands and the turn continues. In a paused room it returns an error.
+- `ask_agent` takes `{ roomId, agentId, text, timeoutSeconds? }` and waits for the reply: 120 seconds by default, 600 at most. A value outside 1 to 600 returns an error. On timeout it returns the message as it stands and the turn continues. In a paused room it returns an error.
 - The stdio server is a thin client of the running hub, so both transports share one hub and database. If the hub is not running, its tools return an error that says so.
 
 ## Host and Origin checks
