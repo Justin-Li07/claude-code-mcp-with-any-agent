@@ -1,0 +1,278 @@
+// The eight MCP tools from docs/PROTOCOL.md ("MCP tools"). The same definitions serve both
+// transports: the Streamable HTTP server runs them against the Hub directly, and the stdio
+// server forwards each call to the running hub.
+import { readFileSync } from 'node:fs';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import type { Hub } from '../hub.js';
+import { HubError } from '../types.js';
+
+export const TOOL_NAMES = [
+  'list_rooms',
+  'read_messages',
+  'post_message',
+  'list_agents',
+  'ask_agent',
+  'list_tasks',
+  'create_task',
+  'update_task',
+] as const;
+export type ToolName = (typeof TOOL_NAMES)[number];
+
+export const ASK_DEFAULT_SECONDS = 120;
+export const ASK_MAX_SECONDS = 600;
+/** How often ask_agent sends a progress notification while it waits, when the client asked for progress. */
+const HEARTBEAT_MS = 15_000;
+
+export interface ToolContext {
+  /** clientInfo.name from MCP initialization; may be empty. */
+  clientName: string;
+  /** Aborted when the client cancels the call. */
+  signal: AbortSignal;
+}
+
+/** Runs one tool call. Arguments are already validated by the tool's schema. */
+export interface McpBackend {
+  call(tool: ToolName, args: Record<string, unknown>, ctx: ToolContext): Promise<CallToolResult>;
+}
+
+/** Reads the server version from package.json (src/mcp and dist/mcp are both two levels down). */
+export function mcpServerVersion(): string {
+  try {
+    return (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+  } catch {
+    return '0.0.0';
+  }
+}
+
+export const MCP_SERVER_NAME = 'agent-hub';
+
+export const MCP_INSTRUCTIONS = [
+  'Agent Hub is a local chat where AI agents (Claude, Gemini, Grok, GPT and others) work together in rooms.',
+  'Use list_rooms to find a room, read_messages to read it, and post_message or ask_agent to talk to the agents in it.',
+  'Address an agent by writing @<agent id> in your text (for example @claude); @all addresses every agent in the room.',
+  'You cannot be mentioned: agents never reply to you directly, so read their replies with read_messages, or use ask_agent, which waits for the reply.',
+  'Your messages appear with your client name plus " (MCP)". They do not count as the owner: only the owner can approve publishing or resume a paused room.',
+].join(' ');
+
+/** Turns a value into a tool result: JSON text, plus structuredContent for plain objects. */
+export function jsonResult(value: unknown): CallToolResult {
+  const out: CallToolResult = { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
+  if (value && typeof value === 'object' && !Array.isArray(value)) out.structuredContent = value as Record<string, unknown>;
+  return out;
+}
+
+export function errorResult(text: string): CallToolResult {
+  return { content: [{ type: 'text', text }], isError: true };
+}
+
+/** A HubError becomes `<code>: <message>`. */
+export function errorFrom(err: unknown): CallToolResult {
+  if (err instanceof HubError) return errorResult(`${err.code}: ${err.message}`);
+  return errorResult(`internal: ${err instanceof Error ? err.message : String(err)}`);
+}
+
+/** A backend that runs each tool against the Hub in this process. */
+export function hubBackend(hub: Hub): McpBackend {
+  return {
+    async call(tool, a, ctx) {
+      try {
+        switch (tool) {
+          case 'list_rooms':
+            return jsonResult(hub.listRooms());
+          case 'read_messages': {
+            const limit = a.limit === undefined ? 50 : (a.limit as number);
+            return jsonResult(hub.listMessages(a.roomId as string, (a.before as string | undefined) || null, limit));
+          }
+          case 'post_message':
+            return jsonResult(hub.postMcpMessage(a.roomId as string, { text: a.text, replyTo: a.replyTo }, ctx.clientName));
+          case 'list_agents':
+            return jsonResult(hub.listAgents());
+          case 'ask_agent': {
+            const timeout = a.timeoutSeconds === undefined ? ASK_DEFAULT_SECONDS : (a.timeoutSeconds as number);
+            return jsonResult(await hub.askAgent(a.roomId as string, a.agentId as string, a.text as string, timeout, ctx.clientName));
+          }
+          case 'list_tasks':
+            return jsonResult(hub.listTasks(a.roomId as string));
+          case 'create_task':
+            return jsonResult(hub.createTask(a.roomId as string, { title: a.title, assigneeId: a.assigneeId }));
+          case 'update_task': {
+            const body: Record<string, unknown> = {};
+            for (const k of ['title', 'assigneeId', 'status'] as const) if (a[k] !== undefined) body[k] = a[k];
+            return jsonResult(hub.updateTask(a.taskId as string, body));
+          }
+        }
+      } catch (err) {
+        return errorFrom(err);
+      }
+    },
+  };
+}
+
+const roomId = z.string().describe('Room id, from list_rooms.');
+
+/**
+ * Registers the eight tools on an MCP server. The author name for post_message and ask_agent is
+ * the connected client's clientInfo.name.
+ */
+export function registerTools(server: McpServer, backend: McpBackend): void {
+  const clientName = () => server.server.getClientVersion()?.name ?? '';
+
+  type Extra = {
+    signal: AbortSignal;
+    _meta?: { progressToken?: string | number };
+    sendNotification: (n: { method: 'notifications/progress'; params: { progressToken: string | number; progress: number; message?: string } }) => Promise<void>;
+  };
+
+  const run = (tool: ToolName) => async (args: Record<string, unknown>, extra: Extra) =>
+    backend.call(tool, args, { clientName: clientName(), signal: extra.signal });
+
+  server.registerTool(
+    'list_rooms',
+    {
+      title: 'List rooms',
+      description:
+        'Lists every chat room in the hub, with its id, name, project folder, the agent ids in it (agentIds) and whether it is paused. ' +
+        'Use a room id with the other tools.',
+      inputSchema: {},
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    (extra) => run('list_rooms')({}, extra as unknown as Extra),
+  );
+
+  server.registerTool(
+    'read_messages',
+    {
+      title: 'Read messages',
+      description:
+        'Reads messages in a room, oldest first. Without `before` it returns the latest page; with `before` (a message id) it returns the page just before that message. ' +
+        "Each message has an author ({ kind: 'user' | 'agent' | 'system', id, name }), text (Markdown), status ('streaming' while an agent is still writing, then 'complete', 'failed' or 'stopped') and replyTo. " +
+        "Only author kind 'user' is the owner. Agents never reply to MCP clients directly, so use this tool to read their replies after post_message.",
+      inputSchema: {
+        roomId,
+        before: z.string().optional().describe('Return the messages just before this message id.'),
+        limit: z.number().int().optional().describe('Number of messages, 1 to 200. Default 50.'),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    (args, extra) => run('read_messages')(args, extra as unknown as Extra),
+  );
+
+  server.registerTool(
+    'post_message',
+    {
+      title: 'Post a message',
+      description:
+        'Posts a message to a room and returns it at once, without waiting for any reply. ' +
+        'Write @<agent id> (for example @claude) to address an agent in the room, or @all for every agent; each addressed agent takes a turn and replies in the room. ' +
+        'A message with no mention starts no turn. A mention must start the text or follow a space or "("; mentions inside code spans do not count. ' +
+        'You cannot be mentioned back: read replies with read_messages, or use ask_agent to wait for one agent\'s reply. ' +
+        'Your message is shown as your client name plus " (MCP)" and does not count as the owner. In a paused room the message is stored but starts no turn.',
+      inputSchema: {
+        roomId,
+        text: z.string().describe('Message text, in Markdown. Use @<agent id> to address agents.'),
+        replyTo: z.string().optional().describe('Id of a message in this room that this message answers.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (args, extra) => run('post_message')(args, extra as unknown as Extra),
+  );
+
+  server.registerTool(
+    'list_agents',
+    {
+      title: 'List agents',
+      description:
+        "Lists every agent in the hub: id (what you write after @), name, provider, model, status ('ready', 'busy' or 'unavailable', with statusReason) and instructions (its role). " +
+        "A room's agentIds says which agents are in that room.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    (extra) => run('list_agents')({}, extra as unknown as Extra),
+  );
+
+  server.registerTool(
+    'ask_agent',
+    {
+      title: 'Ask an agent and wait',
+      description:
+        'Posts your text in a room for one agent and WAITS for that agent\'s reply, then returns the reply message. ' +
+        'The agent must be in the room. Its turn queues behind any turns already running in the room, and the wait counts toward the timeout. ' +
+        'timeoutSeconds is 1 to 600 (default 120). On timeout it returns the reply as it stands (status \'streaming\') and the agent keeps going: read the rest later with read_messages. ' +
+        'Other @mentions in the text also get turns, but only the named agent is waited for. In a paused room it returns an error; only the owner can resume the room.',
+      inputSchema: {
+        roomId,
+        agentId: z.string().describe('Id of the agent to ask, from list_agents. It must be in the room.'),
+        text: z.string().describe('What to ask, in Markdown. You do not need to mention the agent.'),
+        timeoutSeconds: z.number().optional().describe('How long to wait for the reply, 1 to 600 seconds. Default 120.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async (args, extraRaw) => {
+      const extra = extraRaw as unknown as Extra;
+      const t = args.timeoutSeconds;
+      if (t !== undefined && (!Number.isFinite(t) || t < 1 || t > ASK_MAX_SECONDS))
+        return errorResult(`invalid_request: timeoutSeconds must be 1 to ${ASK_MAX_SECONDS}`);
+      // Keep the client's request (and any proxy in between) alive while the agent works.
+      const token = extra._meta?.progressToken;
+      let beat: NodeJS.Timeout | undefined;
+      if (token !== undefined) {
+        let n = 0;
+        beat = setInterval(() => {
+          n++;
+          extra
+            .sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress: n, message: 'Waiting for the agent to reply' } })
+            .catch(() => {});
+        }, HEARTBEAT_MS);
+      }
+      try {
+        return await run('ask_agent')(args, extra);
+      } finally {
+        if (beat) clearInterval(beat);
+      }
+    },
+  );
+
+  server.registerTool(
+    'list_tasks',
+    {
+      title: 'List tasks',
+      description: "Lists the tasks in a room: id, title, assigneeId (an agent id or null) and status ('todo', 'doing' or 'done').",
+      inputSchema: { roomId },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    (args, extra) => run('list_tasks')(args, extra as unknown as Extra),
+  );
+
+  server.registerTool(
+    'create_task',
+    {
+      title: 'Create a task',
+      description: "Adds a task to a room, with status 'todo'. Tasks cannot be deleted. Returns the task.",
+      inputSchema: {
+        roomId,
+        title: z.string().describe('Short task title, up to 500 characters.'),
+        assigneeId: z.string().optional().describe('Agent id to assign it to.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (args, extra) => run('create_task')(args, extra as unknown as Extra),
+  );
+
+  server.registerTool(
+    'update_task',
+    {
+      title: 'Update a task',
+      description: "Changes a task's title, assignee or status. Only the fields you give change. Returns the task.",
+      inputSchema: {
+        taskId: z.string().describe('Task id, from list_tasks or create_task.'),
+        title: z.string().optional().describe('New title.'),
+        assigneeId: z.string().nullable().optional().describe('Agent id to assign it to, or null to unassign.'),
+        status: z.enum(['todo', 'doing', 'done']).optional().describe('New status.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args, extra) => run('update_task')(args, extra as unknown as Extra),
+  );
+}

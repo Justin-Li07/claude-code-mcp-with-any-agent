@@ -1,0 +1,88 @@
+import type { Provider } from '../types.js';
+
+export interface Detection {
+  available: boolean;
+  /** Plain words shown to the user when unavailable. */
+  reason: string | null;
+  model: string | null;
+}
+
+export interface TurnInput {
+  agentId: string;
+  agentName: string;
+  /** Model chosen for this agent, or null for the driver's default. */
+  model: string | null;
+  /** The agent's role. Already included in `prompt`; given separately for webhook bodies. */
+  instructions: string;
+  /** What the agent may do in cwd. */
+  access: 'read' | 'edit';
+  /** Absolute project folder, or null. Never sent off this machine. */
+  projectPath: string | null;
+  roomId: string;
+  roomName: string;
+  /** Id of the streaming message this turn fills. */
+  messageId: string;
+  /** Full prompt: room context, recent messages and the message to answer. */
+  prompt: string;
+  /** The message being answered. */
+  trigger: { id: string; authorName: string; authorKind: 'user' | 'agent' | 'system'; text: string };
+  /** Agents in the room, for adapters that describe the room themselves. */
+  roomAgents: { id: string; name: string }[];
+  /** Folder the agent works in. */
+  cwd: string;
+  /** True when cwd is the empty folder the hub made for the room. */
+  hubFolder: boolean;
+  signal: AbortSignal;
+  onDelta: (text: string) => void;
+  /** Posts a system message in the room (used by the Grok Bot driver). */
+  postSystem: (text: string) => void;
+  /** Grok Bot only: the routine webhook and its key. */
+  webhook?: { url: string; key: string };
+}
+
+export interface TurnResult {
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
+/** Runs turns for every agent of one provider. */
+export interface Driver {
+  readonly provider: Provider;
+  /** Checks whether the provider can run on this machine. */
+  detect(): Promise<Detection>;
+  run(input: TurnInput): Promise<TurnResult>;
+}
+
+/** Thrown for failures the user should read, such as a CLI error. */
+export class AdapterError extends Error {
+  constructor(
+    message: string,
+    /** Set when the failure means the agent is not signed in. */
+    public readonly authProblem = false,
+  ) {
+    super(message);
+  }
+}
+
+export function abortError(): Error {
+  const e = new Error('Stopped');
+  e.name = 'AbortError';
+  return e;
+}
+
+export function isAbort(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
+const AUTH_PATTERN =
+  /(not (logged|signed) in|log ?in required|please (log|sign) ?in|unauthori[sz]ed|authenticat|invalid api key|api key (is )?(missing|invalid|not set))/i;
+
+export function looksLikeAuthProblem(text: string): boolean {
+  return AUTH_PATTERN.test(text);
+}
+
+/** Last part of a CLI's stderr, trimmed for an error message. */
+export function tail(text: string, max = 600): string {
+  const t = text.trim();
+  return t.length > max ? '…' + t.slice(-max) : t;
+}

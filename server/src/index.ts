@@ -1,0 +1,31 @@
+#!/usr/bin/env node
+import path from 'node:path';
+import { createApp, SERVER_ROOT } from './app.js';
+
+const port = process.env.PORT ? Number(process.env.PORT) : 4317;
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  console.error('PORT must be a port number');
+  process.exit(1);
+}
+const dataDir = process.env.HUB_DATA_DIR ? path.resolve(process.env.HUB_DATA_DIR) : path.join(SERVER_ROOT, 'data');
+
+const app = await createApp({ port, dataDir, mockAgents: process.env.MOCK_AGENTS === '1' });
+console.log(`Agent hub listening on http://127.0.0.1:${app.port}`);
+console.log(`MCP (Streamable HTTP): http://127.0.0.1:${app.port}/mcp`);
+if (app.gateway) console.log(`Grok Bot gateway listening on http://127.0.0.1:${app.gateway.port}/mcp`);
+for (const a of app.hub.listAgents()) {
+  console.log(`  @${a.id} (${a.provider}): ${a.status}${a.statusReason ? ' - ' + a.statusReason : ''}`);
+}
+
+// Re-check which CLIs are installed and signed in every few minutes.
+const timer = setInterval(() => void app.hub.detect(), 5 * 60_000);
+timer.unref();
+
+let closing = false;
+const shutdown = () => {
+  if (closing) return;
+  closing = true;
+  void app.close().finally(() => process.exit(0));
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
