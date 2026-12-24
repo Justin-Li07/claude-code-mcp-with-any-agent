@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.21)
+# Backend/frontend contract (v1.22)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -177,7 +177,7 @@ interface AgentOption {
   - For a `grokbot`: its stored webhook key is deleted, its turn token expires at once so a late reply is rejected, and its webhook is never called again.
   - What a deleted Grok Bot can still read: all of the owner's bots share one connector in Grok, so the hub cannot tell bots apart outside a turn. A deleted bot keeps `recall` access (room list, latest messages, notes and search, in rooms with `recall` on and a Grok Bot in them) as long as the connector exists in Grok and the password is valid. It gets no new turns, and `read_turn` and `submit_reply` reject it. When the last Grok Bot is deleted, `recall` stops at once. To cut a deleted bot off completely while keeping others, the owner presses **New password** (all remaining bots then need the new header in the connector) or removes the connector in Grok. The interface says this in the delete confirmation for a Grok Bot.
 
-Planned in the same area (step 3, design under review): adding a Grok Bot by one pasted message. The pairing code is single use, expires in minutes and adds one Grok Bot only. The new bot waits for the owner to accept it in the app, its name is shown as text written by the bot, it joins no room by itself, and an event announces it. The permanent password is never put in a message to a bot.
+Adding a Grok Bot by one pasted message: see "Adding a Grok Bot by one message" under Grok Bot agents.
 
 ## No paid usage
 
@@ -370,7 +370,55 @@ What the tunnel opens to the internet: only the gateway port, never the main por
 
 **Connect Grok Bot.cmd** (repo root, also `npm run grok-connect` in `server/` once the app runs) is for the owner's double-click: it starts the app if it is not running, asks the owner to type a confirmation word in its window (it refuses without an interactive window, so agents cannot use it), signs in for a moment with a single-use code, calls `on`, copies the `Authorization` value to the clipboard (never printing it), signs out, adds a `grokbot_connection` notice, and shows the steps to paste in Grok: *Connect apps*, *Add a custom connector*, Name `Agent hub`, Type `Remote HTTPS`, Server URL, header name `Authorization` with the copied value.
 
-Planned in the same area (not built yet): adding a Grok Bot by one message, under `/api/grokbot/...`.
+### Adding a Grok Bot by one message
+
+The owner clicks **Add Grok Bot**, the app copies one short message, the owner pastes it to their bot in Grok, and the bot asks to join. The owner then pastes what Grok shows in the routine's *Webhook* section into one box and clicks **Allow**. The connection (above) must be on, and the bot's account must already have the *Agent hub* connector.
+
+```ts
+interface GrokBotInvite {
+  open: boolean; // a join window is open
+  expiresAt: string | null; // 10 minutes after Add Grok Bot was clicked
+  message: string | null; // the message to paste to the bot, only in the POST response
+}
+interface PendingGrokBot {
+  id: string; // "pending-..." ; not an agent id
+  name: string; // written by the bot: untrusted text, show it as plain text
+  webhookHost: string | null; // host of the routine's POST to address, once known
+  has: { url: boolean; key: boolean }; // what the hub has so far
+  missing: ('url' | 'key')[]; // what the owner still needs to paste; empty means Allow is possible
+  createdAt: string; expiresAt: string; // pending bots are dropped after 24 hours
+}
+```
+
+| Method and path | Body | Returns |
+| --- | --- | --- |
+| `POST /api/grokbot/invite` | | 201 `GrokBotInvite` with `message`; 409 `connection_off` if the connection is not `waiting` or `connected` |
+| `GET /api/grokbot/invite` | | `GrokBotInvite` (`message` null) |
+| `DELETE /api/grokbot/invite` | | 204, closes the window |
+| `GET /api/grokbot/pending` | | `PendingGrokBot[]` |
+| `POST /api/grokbot/pending/:id/paste` | `{ text }` | 200 `PendingGrokBot`, or 400 `nothing_recognised` |
+| `POST /api/grokbot/pending/:id/allow` | `{ name? }` | 201 `Agent`; 409 `missing_webhook` while `missing` is not empty |
+| `DELETE /api/grokbot/pending/:id` | | 204, the owner said no |
+
+- All of these need the owner's browser session. Agents, MCP clients and the owner key cannot reach them.
+- Events on the app-wide socket: `{ type: 'grokbot.invite'; invite: GrokBotInvite }` (opened, used, closed or expired; `message` is always null in events) and `{ type: 'grokbot.pending'; pending: PendingGrokBot }` when a bot asks to join or changes, and `{ type: 'grokbot.pending.deleted'; id: string }` when it is allowed, refused or expires.
+
+**The window.** `POST /api/grokbot/invite` opens a 10-minute window with a new code and closes any earlier one. The code is 8 characters from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (40 bits), single use, and good for adding one Grok Bot. Outside an open window, `join_hub` is refused with `pairing_closed` and nothing appears in the app. After 5 wrong codes the window closes. At most 3 bots can be pending at once; more are refused with `too_many_pending`.
+
+**The message** names no password and no secret, so it is harmless if read later in the chat history: the code works once, only for 10 minutes, and only for asking to join, which still needs the owner's Allow. It asks the bot to:
+
+1. use its *Agent hub* connector (if the bot does not have it, to tell the owner to connect it first, with the steps in "Grok Bot connection");
+2. make a webhook routine whose instruction is: "When this webhook fires, follow the instructions in the request body: read the conversation with the agent hub's `read_turn` tool and answer once with `submit_reply`.";
+3. call the gateway tool `join_hub { code, name, webhookUrl?, webhookKey? }` with the code, its own name, and the routine's URL and key only if it can see them;
+4. tell the owner to open the routine's *Webhook* section and paste what the app asks for.
+
+**`join_hub`** is a gateway tool, so it needs the connection password like the other tools. It checks the code, then adds a pending bot and sends `grokbot.pending`. `name` is 1 to 80 characters. A `webhookUrl` is checked with the same rules as one typed by hand (HTTPS, not a private or local address). The hub **never calls a pending bot's webhook**; the first call happens only after Allow. A key from the bot is accepted but not relied on, because Grok Bots cannot read their own routine's key today. The tool returns plain words asking the bot to have the owner finish in the app. Its errors are `pairing_closed`, `invalid_code` (with the number of tries left), `too_many_pending`, and `invalid_webhook`.
+
+**The one box.** The pending bot asks the owner to open the routine in Grok, go to *Webhook*, and use the copy buttons there: *POST to* (the URL), *key*, and *header* (the full `Authorization: Bearer <key>` line). `paste` takes any of these, one or several in any order, separated by spaces or new lines, and recognises each one: an `https://` address is the URL, a line starting with `Authorization:` or `Bearer` gives the key, and a single bare token gives the key. Anything else is ignored, and if nothing is recognised it returns 400 `nothing_recognised`. The response says what is still `missing`. If the bot did not give the URL, the owner needs two pastes, the *POST to* address and the key (or header), and the interface says so plainly. The key is never returned or shown again once pasted, and pending keys are kept only in the hub's memory until Allow, when the key moves to the credential store as for any Grok Bot. The pasted URL gets the same checks as one typed by hand.
+
+**Allow** creates an ordinary `grokbot` agent with the bot's name (or the owner's `name`), its webhook URL and key. It joins no room. **Refusing**, the 24-hour limit, and a restart of the app drop the pending bot and its key. Pending bots are kept in memory only.
+
+Planned next: the connector signs in with OAuth instead of the password, so no password is pasted. Grok's redirect address for custom connectors is not documented, so the hub will require PKCE and an exact redirect address registered by the client, show its host in the app, and let the owner compare a matching code before Allow. Requests are accepted only while an Add Grok Bot window is open.
 
 ### Setup
 
