@@ -28,6 +28,8 @@ const agents = [
   agent({ id: 'mock-a', name: 'mock-a', provider: 'mock' }),
 ];
 
+const agentsWithModel = agents.map((a) => (a.id === 'gemini' ? { ...a, model: 'gemini-2.5-pro' } : a));
+
 function setup(over: Partial<Parameters<typeof AgentsScreen>[0]> = {}) {
   const props = {
     agents,
@@ -109,6 +111,25 @@ describe('AgentsScreen', () => {
     await user.type(model, 'gemini-2.5-pro');
     await user.click(screen.getByRole('button', { name: /save changes/i }));
     await waitFor(() => expect(p.onUpdate).toHaveBeenCalledWith('gemini', { model: 'gemini-2.5-pro' }));
+  });
+
+  it('sends model: null when the model is cleared, to use the provider default', async () => {
+    const user = userEvent.setup();
+    const p = setup({ agents: agentsWithModel });
+    await user.click(screen.getByRole('button', { name: 'Edit Gemini' }));
+    await user.clear(screen.getByLabelText(/^model/i));
+    await user.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() => expect(p.onUpdate).toHaveBeenCalledWith('gemini', { model: null }));
+  });
+
+  it('leaves model out of the patch when it did not change', async () => {
+    const user = userEvent.setup();
+    const p = setup({ agents: agentsWithModel });
+    await user.click(screen.getByRole('button', { name: 'Edit Gemini' }));
+    await user.clear(screen.getByLabelText(/^name/i));
+    await user.type(screen.getByLabelText(/^name/i), 'Gemini Pro');
+    await user.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() => expect(p.onUpdate).toHaveBeenCalledWith('gemini', { name: 'Gemini Pro' }));
   });
 
   it('adds an agent', async () => {

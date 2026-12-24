@@ -107,7 +107,8 @@ export function AgentForm(props: AgentFormProps) {
         const a = props.agent;
         const patch: AgentPatch = {};
         if (trimmedName !== a.name) patch.name = trimmedName;
-        if (model.trim() !== (a.model ?? '')) patch.model = model.trim();
+        // null means the provider's default; leaving model out keeps the current one.
+        if (model.trim() !== (a.model ?? '')) patch.model = model.trim() || null;
         if (instructions !== a.instructions) patch.instructions = instructions;
         if (isBot && url) patch.webhookUrl = url;
         if (isBot && key) patch.webhookKey = key;

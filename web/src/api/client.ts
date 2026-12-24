@@ -3,7 +3,8 @@ import type { Agent, Message, Provider, Room, Task, Usage } from './types';
 export interface AgentCreate {
   name: string;
   provider: Provider;
-  model?: string;
+  /** null means the provider's default. */
+  model?: string | null;
   instructions?: string;
   /** grokbot only. Write-only. */
   webhookUrl?: string;
