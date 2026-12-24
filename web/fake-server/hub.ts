@@ -1286,7 +1286,7 @@ export class FakeHub {
         continue;
       }
       const provider = m.provider as Provider;
-      if (!BUILTIN_PROVIDERS.includes(provider) || provider === 'grokbot')
+      if ((!BUILTIN_PROVIDERS.includes(provider) && provider !== 'mock') || provider === 'grokbot')
         throw new HubError(400, 'invalid_members', 'A helper must use a local provider, not grokbot');
       const hname = typeof m.name === 'string' ? m.name.trim() : '';
       if (!hname || hname.length > 80) throw new HubError(400, 'invalid_name', 'A helper needs a name of 1 to 80 characters');
