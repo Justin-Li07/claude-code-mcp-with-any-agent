@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import type { Access, Author, Message, MessageStatus, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
+import type { Access, Author, Message, MessageStatus, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
 
 /** An agent as stored. Status is computed by the hub. */
 export interface AgentRecord {
@@ -192,6 +192,23 @@ export class Store {
         status TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS notices (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      -- Sign-in codes and browser sessions are stored only as SHA-256 hashes.
+      CREATE TABLE IF NOT EXISTS sign_in_codes (
+        hash TEXT PRIMARY KEY,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sessions (
+        hash TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS usage (
         room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
         agent_id TEXT NOT NULL,
@@ -209,6 +226,55 @@ export class Store {
     const cols = (this.db.prepare('PRAGMA table_info(rooms)').all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes('recall')) this.db.exec('ALTER TABLE rooms ADD COLUMN recall INTEGER NOT NULL DEFAULT 1');
     if (!cols.includes('had_grokbot')) this.db.exec('ALTER TABLE rooms ADD COLUMN had_grokbot INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // Notices ------------------------------------------------------------------------------------
+
+  insertNotice(n: Notice): number {
+    return Number(this.db.prepare('INSERT INTO notices (id, kind, text, created_at) VALUES (?, ?, ?, ?)').run(n.id, n.kind, n.text, n.createdAt).lastInsertRowid);
+  }
+
+  /** Newest first. */
+  listNotices(limit: number): Notice[] {
+    return (this.db.prepare('SELECT id, kind, text, created_at FROM notices ORDER BY seq DESC LIMIT ?').all(limit) as { id: string; kind: Notice['kind']; text: string; created_at: string }[]).map(
+      (r) => ({ id: r.id, kind: r.kind, text: r.text, createdAt: r.created_at }),
+    );
+  }
+
+  /** Notices added after `seq` (for those written by the server's commands), oldest first. */
+  noticesAfter(seq: number): { seq: number; notice: Notice }[] {
+    return (this.db.prepare('SELECT seq, id, kind, text, created_at FROM notices WHERE seq > ? ORDER BY seq').all(seq) as { seq: number; id: string; kind: Notice['kind']; text: string; created_at: string }[]).map(
+      (r) => ({ seq: r.seq, notice: { id: r.id, kind: r.kind, text: r.text, createdAt: r.created_at } }),
+    );
+  }
+
+  lastNoticeSeq(): number {
+    return (this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM notices').get() as { s: number }).s;
+  }
+
+  // Sign-in codes and sessions (hashes only) ---------------------------------------------------
+
+  insertSignInCode(hash: string, expiresAt: number): void {
+    this.db.prepare('INSERT INTO sign_in_codes (hash, expires_at) VALUES (?, ?)').run(hash, expiresAt);
+  }
+
+  /** Deletes the code and says whether it existed and had not expired. Each code works once. */
+  consumeSignInCode(hash: string, now: number): boolean {
+    const row = this.db.prepare('DELETE FROM sign_in_codes WHERE hash = ? RETURNING expires_at').get(hash) as { expires_at: number } | undefined;
+    this.db.prepare('DELETE FROM sign_in_codes WHERE expires_at <= ?').run(now);
+    return !!row && row.expires_at > now;
+  }
+
+  insertSession(hash: string, createdAt: number, expiresAt: number): void {
+    this.db.prepare('INSERT INTO sessions (hash, created_at, expires_at) VALUES (?, ?, ?)').run(hash, createdAt, expiresAt);
+  }
+
+  hasSession(hash: string, now: number): boolean {
+    return !!this.db.prepare('SELECT 1 FROM sessions WHERE hash = ? AND expires_at > ?').get(hash, now);
+  }
+
+  deleteExpiredSessions(now: number): void {
+    this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now);
   }
 
   /** Rooms that have recall on and have had a Grok Bot, for the gateway's recall tool. */

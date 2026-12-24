@@ -89,7 +89,15 @@ export type HubEvent =
   | { type: 'room.updated'; room: Room }
   | { type: 'room.deleted'; roomId: string }
   | { type: 'usage.updated'; usage: Usage }
-  | { type: 'task.updated'; task: Task };
+  | { type: 'task.updated'; task: Task }
+  | { type: 'notice'; notice: Notice };
+
+export interface Notice {
+  id: string;
+  kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used';
+  text: string;
+  createdAt: string;
+}
 
 /** Error with a contract error code and HTTP status. */
 export class HubError extends Error {

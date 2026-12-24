@@ -1,3 +1,4 @@
+import { bearerToken, type OwnerAuth } from './auth.js';
 import { existsSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -63,6 +64,7 @@ interface Route {
 }
 
 export interface MainHandlerOptions {
+  auth: OwnerAuth;
   hub: Hub;
   version: string;
   port: () => number;
@@ -80,6 +82,12 @@ export function createMainHandler(opts: MainHandlerOptions) {
     routes.push({ method, pattern: new RegExp('^' + path.replace(/:\w+/g, '([^/]+)') + '$'), handler });
 
   add('GET', '/api/health', () => ({ ok: true, version: opts.version }));
+  add('POST', '/api/session', ({ res, body }) => {
+    const token = opts.auth.signIn(body.code);
+    res.setHeader('set-cookie', opts.auth.cookie(token));
+    return null;
+  });
+  add('GET', '/api/notices', () => hub.listNotices());
 
   add('GET', '/api/agents', () => hub.listAgents());
   add('POST', '/api/agents', ({ body }) => hub.createAgent(body));
@@ -127,6 +135,9 @@ export function createMainHandler(opts: MainHandlerOptions) {
     const bad = checkMainRequest(req, opts.port());
     if (bad) return sendError(res, bad.status, bad.code, bad.message);
     if (isMcp) {
+      // Only the owner key opens /mcp (turn tokens for local agents come with teams).
+      if (!opts.auth.isOwnerKey(bearerToken(req)))
+        return sendError(res, 401, 'not_signed_in', 'Send the owner key as a bearer token. Run `npm run owner-key` in server/ to see it');
       try {
         await opts.mcp(req, res);
       } catch (err) {
@@ -134,6 +145,9 @@ export function createMainHandler(opts: MainHandlerOptions) {
       }
       return;
     }
+    // Everything under /api except health and sign-in needs the owner's browser session.
+    if (url.pathname !== '/api/health' && url.pathname !== '/api/session' && !opts.auth.hasSession(req))
+      return sendError(res, 401, 'not_signed_in', 'Sign in from the link the hub opened, or run `npm run sign-in-link` in server/');
     try {
       let matchedPath = false;
       for (const r of routes) {

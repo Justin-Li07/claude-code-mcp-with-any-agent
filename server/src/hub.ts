@@ -9,7 +9,7 @@ import { folderKey, TurnLocks } from './locks.js';
 import { resolveMentions } from './mentions.js';
 import { buildPrompt } from './prompt.js';
 import type { SecretStore } from './secrets.js';
-import type { Access, Agent, Author, HubEvent, Message, Provider, Room, Task, TaskStatus, Usage } from './types.js';
+import type { Access, Agent, Author, HubEvent, Message, Notice, Provider, Room, Task, TaskStatus, Usage } from './types.js';
 import { HubError } from './types.js';
 import { checkWebhookUrl } from './webhook-url.js';
 
@@ -211,6 +211,42 @@ export class Hub extends EventEmitter {
 
   private emitEvent(ev: HubEvent, roomId: string | null): void {
     this.emit('event', ev, { roomId } satisfies EventScope);
+  }
+
+  // Notices ------------------------------------------------------------------------------------
+
+  private noticeSeq = -1;
+  private noticeTimer: NodeJS.Timeout | null = null;
+
+  /** Records a notice and sends it on the app-wide socket. */
+  addNotice(kind: Notice['kind'], text: string): Notice {
+    const n: Notice = { id: newId('ntc'), kind, text, createdAt: nowIso() };
+    this.store.insertNotice(n);
+    this.pollNotices();
+    return n;
+  }
+
+  listNotices(): Notice[] {
+    return this.store.listNotices(50);
+  }
+
+  /**
+   * Sends notices not yet sent, including those written to the database by the server's own
+   * commands (`npm run sign-in-link`, `npm run owner-key`) while the hub runs.
+   */
+  pollNotices(): void {
+    if (this.noticeSeq < 0) return;
+    for (const { seq, notice } of this.store.noticesAfter(this.noticeSeq)) {
+      this.noticeSeq = seq;
+      this.emitEvent({ type: 'notice', notice }, null);
+    }
+  }
+
+  /** Starts watching for notices from the commands. */
+  watchNotices(intervalMs = 2000): void {
+    this.noticeSeq = this.store.lastNoticeSeq();
+    this.noticeTimer = setInterval(() => this.pollNotices(), intervalMs);
+    this.noticeTimer.unref();
   }
 
   // Agents -------------------------------------------------------------------------------------
@@ -950,6 +986,7 @@ export class Hub extends EventEmitter {
 
   /** Stops every running turn, for shutdown. */
   stopAll(): void {
+    if (this.noticeTimer) clearInterval(this.noticeTimer);
     for (const id of this.runtimes.keys()) {
       try {
         this.stopRoom(id);
