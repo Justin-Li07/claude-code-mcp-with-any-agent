@@ -292,3 +292,33 @@
   outline: 2px solid var(--t-focus);
   outline-offset: 2px;
 }
+
+/* Where an approved push goes, beside the buttons: the hub's push.remote and branch in full, wrapped, never cut. */
+.approval-destination {
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius);
+  padding: var(--t-space-2) var(--t-space-3);
+  font-size: var(--t-text-sm);
+}
+.approval-destination-label {
+  margin: 0 0 var(--t-space-1, 4px);
+  font-weight: 600;
+}
+.approval-destination dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px var(--t-space-3);
+  margin: 0;
+}
+.approval-destination dl > div {
+  display: contents;
+}
+.approval-destination dt {
+  color: var(--t-text-muted);
+}
+.approval-destination dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

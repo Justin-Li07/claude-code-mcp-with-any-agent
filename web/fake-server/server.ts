@@ -440,7 +440,6 @@ const MIME: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
-/** Serve a file from `dir`, never outside it. Unknown paths get index.html (hash routes need no fallback, but it is harmless). */
 /**
  * The policy the built app runs under, the same as the hub's: no inline or eval'd scripts, no
  * inline styles, nothing from other origins, connections only to this address, no frames.
@@ -450,8 +449,10 @@ export function contentSecurityPolicy(port: number): string {
     "default-src 'none'",
     "script-src 'self'",
     "style-src 'self'",
-    "img-src 'self'",
-    `connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}`,
+    "img-src 'self' data: blob:",
+    "font-src 'self'",
+    "manifest-src 'self'",
+    `connect-src http://127.0.0.1:${port} ws://127.0.0.1:${port} http://localhost:${port} ws://localhost:${port}`,
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
@@ -459,6 +460,7 @@ export function contentSecurityPolicy(port: number): string {
   ].join('; ');
 }
 
+/** Serve a file from `dir`, never outside it. Unknown paths get index.html (hash routes need no fallback, but it is harmless). */
 async function serveStatic(dir: string, path: string, res: ServerResponse, csp: string): Promise<number> {
   const root = resolve(dir);
   let rel: string;

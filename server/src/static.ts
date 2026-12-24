@@ -26,13 +26,13 @@ const TYPES: Record<string, string> = {
  * Content-Security-Policy for the web app. The page holds the session token, so only its own
  * scripts run (no inline script or eval), it connects only to its own HTTP and WebSocket address,
  * and images, fonts and styles come only from itself: nothing in a message loads from another
- * site by itself. Inline style attributes stay allowed for the interface; they cannot run code.
+ * site by itself. No inline styles either: the built app needs none.
  */
 export function contentSecurityPolicy(port: number): string {
   return [
     "default-src 'none'",
     "script-src 'self'",
-    "style-src 'self' 'unsafe-inline'",
+    "style-src 'self'",
     "img-src 'self' data: blob:",
     "font-src 'self'",
     "manifest-src 'self'",

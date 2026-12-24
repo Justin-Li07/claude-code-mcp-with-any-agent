@@ -585,7 +585,8 @@ describe('web app', () => {
       // Images, fonts and styles only from the app itself: nothing in a message loads from another site.
       expect(directives['img-src']).toEqual(["'self'", 'data:', 'blob:']);
       expect(directives['font-src']).toEqual(["'self'"]);
-      expect(directives['style-src']![0]).toBe("'self'");
+      expect(directives['style-src']).toEqual(["'self'"]);
+      expect(csp).not.toContain('unsafe-inline');
       expect(csp).not.toMatch(/https?:\/\/(?!127\.0\.0\.1|localhost)|\*/);
       expect(index.headers.get('x-content-type-options')).toBe('nosniff');
       expect(index.headers.get('referrer-policy')).toBe('no-referrer');

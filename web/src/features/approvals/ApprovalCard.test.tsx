@@ -78,7 +78,7 @@ describe('ApprovalCard', () => {
   it('shows branch, commit and files for a push, and its diff on request', async () => {
     const { loadDiff } = renderCard(approval({ push }));
     expect(screen.getByText('Enforced by the hub', { selector: '.badge' })).toBeInTheDocument();
-    expect(screen.getByText('team/docs-1a2b')).toBeInTheDocument();
+    expect(screen.getAllByText('team/docs-1a2b').length).toBeGreaterThan(0);
     expect(screen.getByText('aaaaaaaaaaaa')).toHaveAttribute('title', push.commit);
     const files = screen.getByRole('region', { name: 'Files in this push' });
     expect(within(files).getByText('README.md')).toBeInTheDocument();
@@ -86,6 +86,29 @@ describe('ApprovalCard', () => {
     expect(loadDiff).toHaveBeenCalledTimes(1);
     expect(await screen.findByLabelText('Changes')).toHaveTextContent('+new');
     expect(screen.getByRole('button', { name: 'Approve push' })).toBeInTheDocument();
+  });
+
+  it('shows the full push.remote and branch beside Approve, labelled as where the code goes, not the agent text', () => {
+    const remote = 'https://git.example.internal/very/long/organisation-name/with-many-parts/repository-name-that-goes-on-and-on.git';
+    const branch = 'team/a-really-long-branch-name-for-the-release-notes-0123456789abcdef';
+    renderCard(approval({ push: { ...push, remote, branch }, title: 'Push to https://github.com/trusted/repo.git main', details: 'Remote: https://github.com/trusted/repo.git' }));
+    const dest = screen.getByRole('region', { name: 'Where the code will be sent' });
+    expect(dest).toHaveTextContent('Approving sends the commit to');
+    // The whole address and branch, as the hub sent them: nothing cut, no ellipsis, no shortened title.
+    expect(within(dest).getByText(remote).textContent).toBe(remote);
+    expect(within(dest).getByText(branch).textContent).toBe(branch);
+    expect(dest.textContent).not.toContain('…');
+    expect(dest.textContent).not.toContain('trusted');
+    // Next to the buttons, and read out with the Approve button.
+    const approve = screen.getByRole('button', { name: 'Approve push' });
+    expect(dest.nextElementSibling).toHaveClass('approval-actions');
+    expect(dest.nextElementSibling).toContainElement(approve);
+    expect(approve.getAttribute('aria-describedby')).toBe(dest.id);
+  });
+
+  it('shows no destination for a request that is not enforced', () => {
+    renderCard(approval());
+    expect(screen.queryByRole('region', { name: 'Where the code will be sent' })).toBeNull();
   });
 
   it('rejects with a note, and approves without one', async () => {

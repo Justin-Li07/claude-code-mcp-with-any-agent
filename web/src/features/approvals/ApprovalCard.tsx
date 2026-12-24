@@ -54,6 +54,7 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
   const [error, setError] = useState<string | null>(null);
   const [diff, setDiff] = useState<{ state: 'idle' | 'loading' | 'ready' | 'error'; data?: ApprovalDiff; error?: string }>({ state: 'idle' });
   const noteId = useId();
+  const destId = useId();
   const headId = useId();
   const enforced = isEnforced(a);
   const pending = a.status === 'pending';
@@ -236,8 +237,33 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
               {error}
             </p>
           )}
+          {enforced && (
+            <section id={destId} className="approval-destination" aria-label="Where the code will be sent">
+              <p className="approval-destination-label">Approving sends the commit to</p>
+              <dl>
+                <div>
+                  <dt>Remote</dt>
+                  <dd>
+                    <code>{a.push.remote}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Branch</dt>
+                  <dd>
+                    <code>{a.push.branch}</code>
+                  </dd>
+                </div>
+              </dl>
+            </section>
+          )}
           <div className="approval-actions">
-            <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => void decide('approve')}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy !== null}
+              aria-describedby={enforced ? destId : undefined}
+              onClick={() => void decide('approve')}
+            >
               {busy === 'approve' ? 'Approving…' : enforced ? 'Approve push' : 'Approve'}
             </button>
             <button type="button" className="btn btn-danger" disabled={busy !== null} onClick={() => void decide('reject')}>
