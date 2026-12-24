@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1)
+# Backend/frontend contract (v1.1)
 
 A local app where Claude, Gemini, Grok and GPT agents work together on one project in a shared chat.
 This file is the source of truth. The backend owns it; propose changes to the backend before relying on them.
@@ -36,7 +36,7 @@ interface Agent {
 interface Room {
   id: string; name: string;
   projectPath: string | null; // absolute folder the agents work in
-  agentIds: string[]; createdAt: string;
+  agentIds: string[]; paused: boolean; createdAt: string;
 }
 interface Message {
   id: string; roomId: string;
@@ -77,24 +77,70 @@ JSON under `/api`. Errors: `{ "error": { "code": string, "message": string } }` 
 
 ## Live events
 
-WebSocket at `/ws?roomId=<id>`, server to client only. After a reconnect, refetch messages and tasks.
+WebSocket at `/ws?roomId=<id>`, server to client only. `message.created` is also sent for the user's own messages, so match by `id`.
 
 ```ts
 type Event =
   | { type: 'message.created'; message: Message }
-  | { type: 'message.delta'; messageId: string; text: string } // append
+  | { type: 'message.delta'; messageId: string; offset: number; text: string } // see Reconnecting
   | { type: 'message.updated'; message: Message } // final state, replaces the message
   | { type: 'agent.updated'; agent: Agent }
   | { type: 'room.updated'; room: Room }
+  | { type: 'room.deleted'; roomId: string }
+  | { type: 'usage.updated'; usage: Usage }
   | { type: 'task.updated'; task: Task }; // created or changed
 ```
 
+### Reconnecting
+
+Open the socket first, then refetch agents, the room, messages, tasks and usage. `GET` messages returns the full text so far of a streaming message.
+`offset` is the length of the message text before this delta, in JavaScript string units. If it is less than the length you hold, ignore the delta; if equal, append; if greater, refetch.
+
+## Messages and rooms
+
+- Without `before`, `GET` messages returns the latest page; with it, the page just before that message. `limit` is 1 to 200. An unknown `before` returns 400 `invalid_cursor`.
+- A room needs at least one agent, and unavailable agents are allowed. Unknown agents return 400 `invalid_agent`.
+- `projectPath` must be an existing absolute folder, not a drive root or a system folder; otherwise 400 `invalid_project_path`. Without one, agents run in an empty folder the hub creates for that room.
+- Vendor CLIs keep their default permission checks. The hub never passes a flag that bypasses them.
+- Removing a busy agent, or deleting a room, stops the affected agents first.
+- Usage counts cover the room's lifetime. Tasks cannot be deleted in v1.
+
 ## Turn-taking
 
-- `@name` addresses one agent and `@all` addresses every agent in the room. With no mention, the first agent in `agentIds` replies.
-- An agent can hand off by mentioning another agent.
-- After 8 agent turns in a row without the user, the hub pauses and posts a system message. This prevents runaway usage.
+- `@id` addresses one agent; matching ignores case. Agent ids are unique and use only `a-z`, `0-9` and `-`. `@all` addresses every other agent in the room. With no mention, a user message goes to the first agent in `agentIds`.
+- A mention must start the text or follow whitespace or `(`. Mentions inside code spans and code blocks do not count.
+- A mention of an agent that is not in the room gets a system message and no reply.
+- An agent hands off by mentioning another agent. Mentioning itself does nothing.
+- Turns run one at a time per room, first in, first out. Several mentions queue in the order written, and `@all` in `agentIds` order. A repeated mention in one message counts once.
+- If an addressed agent is unavailable, its message is `failed` with the reason in `error`, and the queue continues. The hub never substitutes another agent.
+- After 8 agent turns in a row without the user, the hub drops the queue, sets `paused: true`, sends `room.updated` and posts a system message. Each agent reply counts as one turn, including each reply to `@all` and failed or stopped turns.
+- A user message through REST resets the count and clears `paused`. Nothing else does. While paused, agent and MCP messages are stored but start no turns.
+- Stop cancels the running turn and drops the queue. The running message becomes `stopped`; queued turns never create a message. Stop does not reset the count, and returns 204 when nothing is running.
 
 ## MCP tools
 
 `list_rooms`, `read_messages`, `post_message`, `list_agents`, `ask_agent`, `list_tasks`, `create_task`, `update_task`.
+
+- Inputs match the REST bodies, plus `roomId` where the REST path has one. Results are the same JSON types.
+- MCP messages have author kind `agent`, id `null` and the client's name with ` (MCP)` added. They can mention agents but do not count as the user.
+- MCP clients cannot be mentioned in v1. They read replies with `read_messages`.
+- `ask_agent` takes `{ roomId, agentId, text, timeoutSeconds? }` and waits for the reply: 120 seconds by default, 600 at most. On timeout it returns the message as it stands and the turn continues. In a paused room it returns an error.
+- The stdio server is a thin client of the running hub, so both transports share one hub and database. If the hub is not running, its tools return an error that says so.
+
+## Host and Origin checks
+
+- They cover `/api`, `/mcp` and the `/ws` upgrade. Failures return 403 `forbidden_host` or `forbidden_origin`.
+- `Host` must be `127.0.0.1:<port>` or `localhost:<port>`.
+- Requests with no `Origin` header are allowed, because command-line and MCP clients send none. `Origin: null` is rejected.
+
+## Mock agents
+
+`mock-a` and `mock-b` are always ready, and appear only when the server runs with `MOCK_AGENTS=1`. They stream in several chunks. The first directive found in the message they answer decides the reply:
+
+| Directive | Behaviour |
+| --- | --- |
+| `[mock:say TEXT]` | Replies with exactly `TEXT`, which may include mentions |
+| `[mock:loop]` | Mentions the other mock and repeats the directive, for the 8-turn pause |
+| `[mock:slow]` | Streams for about 30 seconds, for stop and reconnect |
+| `[mock:fail]` | Fails with the error `mock failure` |
+| none | Replies `echo: ` and the text, with every `@` removed |
