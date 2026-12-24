@@ -59,6 +59,7 @@ interface RoomRow {
   had_grokbot: number;
   team: string | null;
   share_to_github: number;
+  web_access: number;
   created_at: string;
 }
 
@@ -118,6 +119,7 @@ function toRoom(r: RoomRow): Room {
     access: r.access,
     recall: r.recall === 1,
     shareToGitHub: r.share_to_github === 1,
+    webAccess: r.web_access !== 0,
     team: r.team ? (JSON.parse(r.team) as Team) : null,
   };
 }
@@ -315,6 +317,7 @@ export class Store {
     if (!cols.includes('recall')) this.db.exec('ALTER TABLE rooms ADD COLUMN recall INTEGER NOT NULL DEFAULT 1');
     if (!cols.includes('had_grokbot')) this.db.exec('ALTER TABLE rooms ADD COLUMN had_grokbot INTEGER NOT NULL DEFAULT 0');
     if (!cols.includes('share_to_github')) this.db.exec('ALTER TABLE rooms ADD COLUMN share_to_github INTEGER NOT NULL DEFAULT 0');
+    if (!cols.includes('web_access')) this.db.exec('ALTER TABLE rooms ADD COLUMN web_access INTEGER NOT NULL DEFAULT 1');
     if (!cols.includes('teams_since_owner')) this.db.exec('ALTER TABLE rooms ADD COLUMN teams_since_owner INTEGER NOT NULL DEFAULT 0');
   }
 
@@ -547,7 +550,7 @@ export class Store {
   insertRoom(room: Room): void {
     this.db
       .prepare(
-        'INSERT INTO rooms (id, name, project_path, agent_ids, paused, access, recall, team, share_to_github, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO rooms (id, name, project_path, agent_ids, paused, access, recall, team, share_to_github, web_access, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .run(
         room.id,
@@ -559,6 +562,7 @@ export class Store {
         room.recall ? 1 : 0,
         room.team ? JSON.stringify(room.team) : null,
         room.shareToGitHub ? 1 : 0,
+        room.webAccess ? 1 : 0,
         room.createdAt,
       );
   }
@@ -586,8 +590,9 @@ export class Store {
 
   updateRoom(
     id: string,
-    fields: { name?: string; agentIds?: string[]; paused?: boolean; access?: Access; recall?: boolean; team?: Team | null; shareToGitHub?: boolean },
+    fields: { name?: string; agentIds?: string[]; paused?: boolean; access?: Access; recall?: boolean; team?: Team | null; shareToGitHub?: boolean; webAccess?: boolean },
   ): void {
+    if (fields.webAccess !== undefined) this.db.prepare('UPDATE rooms SET web_access = ? WHERE id = ?').run(fields.webAccess ? 1 : 0, id);
     if (fields.shareToGitHub !== undefined) this.db.prepare('UPDATE rooms SET share_to_github = ? WHERE id = ?').run(fields.shareToGitHub ? 1 : 0, id);
     if (fields.recall !== undefined) this.db.prepare('UPDATE rooms SET recall = ? WHERE id = ?').run(fields.recall ? 1 : 0, id);
     if (fields.access !== undefined) this.db.prepare('UPDATE rooms SET access = ? WHERE id = ?').run(fields.access, id);

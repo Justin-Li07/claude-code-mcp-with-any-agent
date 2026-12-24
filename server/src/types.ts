@@ -41,6 +41,8 @@ export interface Room {
   recall: boolean;
   /** Phase 2. Always false in phase 1. */
   shareToGitHub: boolean;
+  /** Phase 2, default true: agents may research on the web. */
+  webAccess: boolean;
   team: Team | null;
 }
 
