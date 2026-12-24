@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import type { Caller, Hub } from './hub.js';
+import type { GrokBotConnectionManager } from './grokbot/connection.js';
 import { checkMainRequest } from './security.js';
 import { serveMissingApp, serveStatic } from './static.js';
 import { HubError } from './types.js';
@@ -70,6 +71,8 @@ export interface MainHandlerOptions {
   port: () => number;
   /** Handles /mcp after the security checks. */
   mcp: (req: IncomingMessage, res: ServerResponse, caller: Caller, callerKey: string) => Promise<void>;
+  /** The Grok Bot connection (made after the handler, so a getter). */
+  connection?: () => GrokBotConnectionManager;
   /** Folder of the built web app, or null. */
   webDist?: string | null;
 }
@@ -103,6 +106,23 @@ export function createMainHandler(opts: MainHandlerOptions) {
   add('GET', '/api/approvals', ({ url }) => hub.listApprovals(url.searchParams.get('status')));
   add('POST', '/api/approvals/:id', ({ params, body }) => hub.decideApproval(params[0]!, body));
   add('GET', '/api/approvals/:id/diff', ({ params }) => hub.approvalDiff(params[0]!));
+
+  // The Grok Bot connection: browser session only, like everything under /api.
+  const conn = () => {
+    const c = opts.connection?.();
+    if (!c) throw new HubError(503, 'not_ready', 'The Grok Bot connection is not ready');
+    return c;
+  };
+  add('GET', '/api/grokbot/connection', () => conn().view());
+  add('PATCH', '/api/grokbot/connection', ({ body }) => conn().setAutoStart(body.autoStart));
+  add('POST', '/api/grokbot/connection/on', async ({ res, body }) => {
+    if (body.autoStart !== undefined && typeof body.autoStart !== 'boolean') throw new HubError(400, 'invalid_request', 'autoStart must be true or false');
+    sendJson(res, 200, await conn().on(body.autoStart !== false));
+  });
+  add('POST', '/api/grokbot/connection/off', async ({ res }) => sendJson(res, 200, await conn().off()));
+  add('POST', '/api/grokbot/connection/new-password', async ({ res }) => sendJson(res, 200, await conn().newPassword()));
+  // The only place the password leaves the hub: for the owner's Copy button. Never cached.
+  add('GET', '/api/grokbot/connection/authorization', async () => conn().authorization());
 
   add('GET', '/api/agents', () => hub.listAgents());
   add('POST', '/api/agents', ({ body }) => hub.createAgent(body));
