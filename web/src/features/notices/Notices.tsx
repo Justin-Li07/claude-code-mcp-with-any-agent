@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Notice } from '../../api/types';
 import { Modal } from '../../components/Modal';
+import { SystemText } from '../../components/SystemText';
 import './notices.css';
 
 const SEEN_KEY = 'tessera.noticesSeenAt';
@@ -88,7 +89,7 @@ export function NoticeList({ notices }: { notices: Notice[] }) {
                 {when(n.createdAt)}
               </time>
             </div>
-            <p>{n.text}</p>
+            <SystemText text={n.text} />
           </li>
         ))}
       </ul>
@@ -123,7 +124,7 @@ export function NoticeToasts({ notices, ready }: { notices: Notice[]; ready: boo
         <div key={n.id} className="toast" role="alert">
           <div className="toast-body">
             <strong>{NOTICE_LABEL[n.kind] ?? 'Notice'}</strong>
-            <p>{n.text}</p>
+            <SystemText text={n.text} />
             {NOTICE_HINT[n.kind] && <p className="muted">{NOTICE_HINT[n.kind]}</p>}
           </div>
           <button type="button" className="btn btn-ghost btn-sm" aria-label="Dismiss notice" onClick={() => setToasts((t) => t.filter((x) => x.id !== n.id))}>

@@ -13,6 +13,7 @@ import { RoomUsage } from '../features/usage';
 import { RoomNotes } from '../features/notes';
 import { RoomTeams, TeamPanel } from '../features/teams';
 import { isTeamEnded } from '../state/teams';
+import { NO_REPLY_WITHOUT_WEB } from '../features/rooms/RoomForm';
 
 export interface SidePanelProps {
   room: Room;
@@ -79,6 +80,8 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
   const offline = s.conn !== 'live';
   const noAgents = room.agentIds.length === 0;
   const teamEnded = !!room.team && isTeamEnded(room.team.status);
+  const webOff = room.webAccess === false;
+  const silenced = webOff ? agents.filter((a) => NO_REPLY_WITHOUT_WEB.includes(a.provider)) : [];
 
   const side: SidePanelProps = { room, agents: s.agents, tasks: s.tasks, usage: s.usage, controller: ctl };
 
@@ -92,6 +95,11 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
           <span className={`badge ${room.access === 'edit' ? 'badge-warn' : 'badge-muted'}`} title={room.access === 'edit' ? 'Agents can change files in this folder, and are set to keep changes inside it. They can read other files on this computer.' : 'Agents can look but are set not to change anything. They can read other files on this computer.'}>
             {room.access === 'edit' ? 'Can edit files' : 'Read only'}
           </span>
+          {webOff && (
+            <span className="badge badge-muted" title="Web research is off in this room. Agents still use what they already know.">
+              Web research off
+            </span>
+          )}
           <div className="room-header-actions">
             <button type="button" className="btn btn-ghost btn-sm" aria-expanded={panelOpen} aria-controls="room-panel" onClick={() => setPanelOpen((o) => !o)}>
               Details
@@ -113,6 +121,12 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
       <div className="room-banners">
         <ConnectionBanner conn={s.conn} loaded={s.loaded} error={s.syncError} />
         <UnavailableNotice agents={agents} />
+        {silenced.length > 0 && (
+          <div className="banner banner-warn" role="note">
+            Web research is off in this room, so {silenced.map((a) => a.name).join(', ')} cannot reply here. Turn it on in Settings, or remove{' '}
+            {silenced.length === 1 ? 'that agent' : 'those agents'}.
+          </div>
+        )}
         {noAgents && (
           <div className="banner banner-warn" role="note">
             This room has no agents. Add one in {onOpenSettings ? 'Settings' : 'room settings'} so someone can reply.
