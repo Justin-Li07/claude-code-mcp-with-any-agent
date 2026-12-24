@@ -70,9 +70,9 @@ export function RoomForm(props: RoomFormProps) {
   const isBot = (id: string) => props.agents.find((a) => a.id === id)?.provider === 'grokbot';
   const hasBot = agentIds.some(isBot);
   const hadBot = !!room && room.agentIds.some(isBot);
-  // Shown while a Grok Bot is chosen, and kept visible when the last one is being removed,
-  // because the contract keeps a room that has had a Grok Bot visible to recall.
-  const showRecall = hasBot || hadBot;
+  // Contract v1.17: recall works only while the room has a Grok Bot. It stops when the last one
+  // leaves, but the saved value is kept and applies again (and is shown) if one is added later.
+  const showRecall = hasBot;
   const byId = new Map(props.agents.map((a) => [a.id, a]));
   const first = agentIds.length ? byId.get(agentIds[0]) : undefined;
 
@@ -327,13 +327,11 @@ export function RoomForm(props: RoomFormProps) {
               not only the bots in this room, because they all share one connection to Tessera. Turn it off to keep this
               room private from them.
             </p>
-            {!hasBot && hadBot && recall ? (
-              <p className="tf-hint">
-                You are removing the last Grok Bot. This setting stays on unless you turn it off, so Grok Bots could still
-                look up this room.
-              </p>
-            ) : null}
           </fieldset>
+        ) : hadBot ? (
+          <p className="tf-hint" role="note">
+            Without a Grok Bot, no Grok Bot can look this room up. Your recall choice is kept for if you add one again.
+          </p>
         ) : null}
 
         <FormError message={errors.form ?? null} />
