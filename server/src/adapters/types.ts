@@ -50,6 +50,16 @@ export interface TurnInput {
    * the turn ends. Adapters pass the token through the environment, never on the command line.
    */
   mcp?: { url: string; token: string };
+  /**
+   * AFK mode: exact commands the owner allowed for this session, given through the CLI's own
+   * documented allow rules. Empty or missing means none.
+   */
+  allowedCommands?: string[];
+  /**
+   * AFK mode: Grok Bot code was merged into this worktree and no local agent has reviewed it yet.
+   * The turn gets no allowed commands, and Codex runs with its read-only sandbox.
+   */
+  reviewHold?: boolean;
 }
 
 export interface TurnResult {

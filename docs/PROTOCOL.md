@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.19)
+# Backend/frontend contract (v1.20)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -288,6 +288,8 @@ interface Approval {
   push: { remote: string; branch: string; commit: string; files: string[] } | null;
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'failed';
   note: string | null; createdAt: string; decidedAt: string | null;
+  standing: boolean; // phase 3: true only for an AFK session's standing approval; set only by the hub
+  coveredBy: string | null; // phase 3: id of the standing approval that approved this push; set only by the hub
 }
 ```
 
@@ -375,7 +377,7 @@ interface AfkHubReport {
   sections: { kind: AfkReportKind; entries: AfkReportEntry[] }[]; // in the order listed below, each present
 }
 type AfkReportKind =
-  | 'ending'     // how and why it ended, the branch, the worktree, publishing, allowed commands, start and end
+  | 'ending'     // how and why it ended, the branch, the worktree, publishing, allowed commands, start and end, and the turns cancelled by the owner's stop
   | 'work'       // the session's commits and the files changed in its worktree
   | 'teams'      // each team the room started during the session and how it ended
   | 'approvals'  // approvals still waiting for the owner, and requests over the limit
@@ -387,7 +389,7 @@ type AfkReportKind =
   | 'turns';     // turns used, in total and by each agent
 interface AfkReportEntry {
   text: string; // plain text written only by the hub; never contains agent text, agent names or ids, branch names chosen by agents, commit messages, commit author names or file paths
-  quote: { agentId: string | null; agentName: string; text: string } | null; // every piece of agent-supplied text; text may be '' when the entry only names the agent
+  quote: { agentId: string | null; agentName: string; text: string } | null; // every piece of agent-supplied text; text may be '' when the entry only names the agent; agentId is null for a commit (agentName is its author) or a file path (agentName is '')
 }
 ```
 
@@ -400,6 +402,7 @@ interface AfkReportEntry {
 | `POST /api/rooms/:id/afk` | `{ goal, allowedCommands?, publish?, leadId? }` | 201 `AfkSession` |
 | `GET /api/rooms/:id/afk` | | `AfkSession[]`, newest first |
 | `POST /api/afk/:id/stop` | | `AfkSession` (status `stopped`) |
+| `GET /api/afk?status=running` | | `AfkSession[]` in every room, newest first; `status` is optional and may be any session status |
 | `DELETE /api/rooms/:id/lessons` | | 204, deletes the room's lessons |
 
 - `goal`: 1 to 5,000 characters. `allowedCommands`: at most 20 strings, each 1 to 200 printable characters, with no line breaks, no `(` or `)`, and not starting with `-`; duplicates are removed. Default `[]`. `publish`: default `'hold'`. `leadId`: an agent in the room whose provider can use the hub's tools (`claude`, `gpt`, or `mock` in tests); default the first such agent in `agentIds`.
@@ -415,9 +418,9 @@ interface AfkReportEntry {
 - `POST /api/afk/:id/stop` on a session that is not running returns 409 `afk_ended`. 404 `not_found` for an unknown id.
 - These routes accept only the browser session token. The owner key, MCP clients and agents cannot start, change or stop a session, and `/afk` in their messages is plain text. A session's settings cannot be changed after it starts; stop it and start another.
 - `/afk` opens a short confirmation showing the settings, filled in from the room's newest session (`GET /api/rooms/:id/afk`). It says plainly that a command such as `npm test` can run any code the agents write, unattended; that a session can use up the owner's whole subscription allowance; and, for `team-branches`, that the hub cannot check what Grok Bots push.
-- Event, on the room's socket and the app-wide socket: `{ type: 'afk.updated'; session: AfkSession }`, sent when a session starts, changes (turns, resting agents) or ends. After reconnecting, refetch `GET /api/rooms/:id/afk`.
+- Event, on the room's socket and the app-wide socket: `{ type: 'afk.updated'; session: AfkSession }`, sent when a session starts, changes (turns, resting agents) or ends. After reconnecting, refetch `GET /api/afk?status=running` (one call for every room) and, for an open room, `GET /api/rooms/:id/afk`.
 - Render `hubReport` entries' `text` as the app's own words and every `quote` visibly as what that agent wrote (for example a quote block under the agent's name). Never join the two, and never render `leadReport` or a `quote` as a heading or list of the hub's own.
-- `Note` gains `lesson: boolean` (see Lessons). `Approval` is unchanged.
+- `Note` gains `lesson: boolean` (see Lessons). `Approval` gains `standing` and `coveredBy` (see Publishing); approvals made before phase 3 have `false` and `null`. No agent tool can set either, and the hub never decides anything from a request's title.
 
 ### Starting
 
@@ -440,7 +443,7 @@ interface AfkReportEntry {
 
 ### MCP tools during a session
 
-All take an optional `roomId` (default: the turn's room) and work only during a turn in the session's room or one of its teams, unless noted. Errors: `not_in_afk` if no session is running there.
+All take an optional `roomId` (default: the turn's room) and work only during a turn in the session's room or one of its teams, unless noted. Errors: `not_in_afk` if no session is running there, and `not_an_agent` for an MCP client with the owner key, which is never in a turn.
 
 | Tool | Arguments | Who | Result |
 | --- | --- | --- | --- |
@@ -465,7 +468,7 @@ All take an optional `roomId` (default: the turn's room) and work only during a 
 ### Publishing
 
 - `hold`, the default: nothing leaves the computer. Requests wait in the approvals list for the owner's return, and agents move on. During a session each agent may have up to 10 pending approvals from the session's room and teams; a further request returns `approval_limit`, and the request's title is listed in the report. `merge_bot_branch` returns `afk_hold`: Grok Bots can discuss and review, but not deliver code.
-- `team-branches`: when the session starts, the hub records one standing approval, already `approved`, titled `AFK session: push this session's team/... branches` with no `push`. While the session runs, `share_branch` in the session's room (which pushes the session's own branch) or one of its teams is approved at once, and its approval's `note` names the standing approval. It covers nothing else and ends with the session. The secret check, the recorded URL and the other `share_branch` checks still apply. `merge_bot_branch` works as usual, so Grok Bots can push their own `grokbot/...` branches for the team to merge. This needs `shareToGitHub`.
+- `team-branches`: when the session starts, the hub records one standing approval, already `approved`, with `standing: true`, titled `AFK session: push this session's team/... branches` with no `push`. While the session runs, `share_branch` in the session's room (which pushes the session's own branch) or one of its teams is approved at once, with `coveredBy` set to the standing approval's id (its `note` also names it). Only `standing` marks a standing approval: an agent's request with the same title is an ordinary request. It covers nothing else and ends with the session. The secret check, the recorded URL and the other `share_branch` checks still apply. `merge_bot_branch` works as usual, so Grok Bots can push their own `grokbot/...` branches for the team to merge. This needs `shareToGitHub`.
 - Merging to the main branch, deploying, releasing, posting, messaging people, spending money and deleting data outside the worktree always wait for the owner.
 
 ### Resting at usage limits
@@ -477,10 +480,10 @@ All take an optional `roomId` (default: the turn's room) and work only during a 
 
 - There is no time or turn limit. The session ends:
   - as `finished` when the lead calls `finish_afk`;
-  - as `stopped` when the owner calls `POST /api/afk/:id/stop`, stops the room, or deletes it, or when the hub restarts (a session never resumes by itself);
+  - as `stopped` when the owner calls `POST /api/afk/:id/stop`, stops the room, or deletes it, or when the hub restarts (a session never resumes by itself). The owner's stop (the AFK Stop button, `POST /api/afk/:id/stop`, or stopping or deleting the room) really stops: queued turns in the room and in the teams the session started are dropped, their running turns are cancelled with the same code as the room's Stop, and those teams become `stopped`. Files already changed stay in the worktree. A Grok Bot already working in the cloud cannot be cancelled; its turn token expires, so a late reply is refused. The `ending` section lists each cancelled or dropped turn, with the agent in `quote`. `POST /api/afk/:id/stop` leaves pending approvals waiting (they are in the report); stopping the room expires them as usual;
   - as `stuck` after 5 failed turns in a row in the session's room, or 12 turns in a row there that leave the worktree's files and commit, the tasks, the teams and the approvals all unchanged. Discussion counts as unchanged, so 12 leaves room for one full debate and the decision, but not for endless ones;
   - as `limit` as described above.
-- When it ends, queued turns in the room are dropped, running turns in its teams finish, and the worktree and branch are kept. The room's working folder is `projectPath` again.
+- When it ends in any other way, queued turns in the room are dropped, running turns in its teams finish, and the worktree and branch are kept. The room's working folder is `projectPath` again.
 - The hub keeps the computer awake during a session if it can (Windows: `SetThreadExecutionState`; macOS: `caffeinate`; Linux: `systemd-inhibit`), and lets it sleep again when the session ends.
 - The report has two parts that are never joined. `leadReport` is exactly what the lead gave `finish_afk`, or null if it did not finish. `hubReport` is written by the hub with the sections above: every piece of agent-supplied text (the lead's words, `afk_note` texts, review summaries, lessons, request titles, agent names and ids, branch names that came from team names, and in the `work` section commit messages, commit author names and file paths) is only ever in a `quote`, never in `text`.
 - When the session ends, the hub posts in the room the lead's report as a message under the lead's name (if there is one), and a system message holding only the `text` of the hub's entries, saying how many quoted items from agents are in the AFK panel. `finish_afk` returns the `AfkSession` with both fields.
@@ -527,4 +530,5 @@ interface Notice {
 | `[mock:loop]` | Mentions the other mock and repeats the directive, for the 8-turn pause |
 | `[mock:slow]` | Streams for about 30 seconds, for stop and reconnect |
 | `[mock:fail]` | Fails with the error `mock failure` |
+| `[mock:limit for=<agent id> until=<ISO time>]` | Fails with a usage-limit error (`mock usage limit reached`, with `, resets at <time>` when `until` is given). Both options are optional; with `for`, other agents ignore the directive and echo |
 | none | Replies `echo: ` and the text, with every `@` removed |

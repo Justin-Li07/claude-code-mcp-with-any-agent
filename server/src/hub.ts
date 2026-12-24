@@ -10,13 +10,37 @@ import { folderKey, TurnLocks } from './locks.js';
 import { resolveMentions } from './mentions.js';
 import { buildPrompt } from './prompt.js';
 import type { SecretStore } from './secrets.js';
-import type { Access, Agent, Approval, ApprovalDiff, ApprovalStatus, Author, HubEvent, MemoryHit, Message, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
+import type { Access, AfkSession, Agent, Approval, ApprovalDiff, ApprovalStatus, Author, HubEvent, MemoryHit, Message, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
+import {
+  buildHubReport,
+  commandsField,
+  fingerprintOf,
+  goalField,
+  MAX_AFK_NOTE,
+  MAX_AFK_NOTES,
+  MAX_AFK_PENDING,
+  MAX_LESSON,
+  MAX_LESSON_CHARS,
+  MAX_REPORT,
+  MAX_REVIEW,
+  publicAfk,
+  publishField,
+  reportSystemMessage,
+  STUCK_FAILED,
+  STUCK_UNCHANGED,
+  textField,
+  UNKNOWN_RESET_MS,
+  usageLimitOf,
+  type AfkInternal,
+  type ReportContext,
+} from './afk.js';
+import { noKeepAwake, type KeepAwake } from './awake.js';
 import { HubError } from './types.js';
 import { checkWebhookUrl } from './webhook-url.js';
 import type { TeamPromptInfo } from './prompt.js';
 import { teamRemote } from './teams/remote.js';
 import { commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, pushTeamCommit, redactCredentials, TeamSharingError } from './teams/sharing.js';
-import { createTeamWorktree, findTeamGitDirs, getTeamWorktreeStatus, inspectProject, isTeamWorktreeError, removeTeamWorktree, type TeamGitDirs } from './teams/worktrees.js';
+import { createTeamWorktree, findTeamGitDirs, getTeamWorktreeStatus, inspectProject, isTeamWorktreeError, removeTeamWorktree, sessionWork, teamHead, worktreeFingerprint, type TeamGitDirs } from './teams/worktrees.js';
 
 export const DEFAULT_TURN_LIMIT = 8;
 const AUTH_FAILURE_MS = 2 * 60_000;
@@ -60,6 +84,8 @@ export interface HubOptions {
   maxActiveTeams?: number;
   /** Tests only: allow team remotes that are not on GitHub. */
   allowNonGitHubRemotes?: boolean;
+  /** Keeps the computer awake during an AFK session; returns the function that ends it. */
+  keepAwake?: KeepAwake;
 }
 
 export const DEFAULT_MAX_ACTIVE_TEAMS = 4;
@@ -211,12 +237,14 @@ export class Hub extends EventEmitter {
     this.turnLimit = opts.turnLimit ?? DEFAULT_TURN_LIMIT;
     this.maxActiveTeams = opts.maxActiveTeams ?? DEFAULT_MAX_ACTIVE_TEAMS;
     this.allowNonGitHubRemotes = opts.allowNonGitHubRemotes ?? false;
+    this.keepAwake = opts.keepAwake ?? noKeepAwake;
     this.pushApproved = (a) => this.pushTeamApproval(a);
     this.pushDiff = (a) => this.teamPushDiff(a);
   }
 
   private readonly maxActiveTeams: number;
   private readonly allowNonGitHubRemotes: boolean;
+  private readonly keepAwake: KeepAwake;
 
   /** Seeds agents, recovers from a previous run and checks which providers are available. */
   async init(): Promise<void> {
@@ -235,6 +263,7 @@ export class Hub extends EventEmitter {
       }
     }
     s.failInterruptedMessages('The server restarted');
+    await this.recoverAfk();
     await Promise.all(s.listAgents().filter((a) => a.provider === 'grokbot').map((a) => this.refreshKeyState(a.id)));
     await this.detect();
   }
@@ -305,7 +334,14 @@ export class Hub extends EventEmitter {
   updateNote(id: string, body: Record<string, unknown>): Note {
     const n = this.store.getNote(id);
     if (!n) throw new HubError(404, 'not_found', 'No such note');
-    this.store.updateNoteText(id, this.noteText(body.text), nowIso());
+    let text: string;
+    if (n.lesson) {
+      // Lessons keep their own limits: 2,000 characters each, 10,000 for the room's lessons together.
+      text = textField(body.text, 'text', MAX_LESSON);
+      if (this.store.lessonChars(n.roomId) - n.text.length + text.length > MAX_LESSON_CHARS)
+        throw new HubError(409, 'lessons_full', `The room's lessons would be over ${MAX_LESSON_CHARS.toLocaleString('en-US')} characters`);
+    } else text = this.noteText(body.text);
+    this.store.updateNoteText(id, text, nowIso());
     const note = this.store.getNote(id)!;
     this.emitEvent({ type: 'note.updated', note }, note.roomId);
     return note;
@@ -402,8 +438,9 @@ export class Hub extends EventEmitter {
     this.store.updateRoom(roomId, { paused: true });
     this.setTeam(roomId, { status: 'paused' });
     this.postSystem(roomId, 'Paused: the lead ended a turn without handing off to a member or calling finish_team. Post a message here to continue.');
-    this.postSystem(room.team.parentRoomId, `Team ${roomId} paused because its lead handed off to nobody, without finishing. Open it and post a message there to continue.`);
+    const note = this.postSystem(room.team.parentRoomId, `Team ${roomId} paused because its lead handed off to nobody, without finishing. Open it and post a message there to continue.`);
     this.activateTeams();
+    this.afkTeamPaused(room.team.parentRoomId, note.id);
   }
 
   /** The teams a room started, oldest first. */
@@ -436,7 +473,9 @@ export class Hub extends EventEmitter {
     const parent = this.mustRoom(parentId);
     if (parent.team) throw new HubError(403, 'teams_cannot_start_teams', 'A team cannot start teams');
     if (caller.kind === 'agent' && caller.roomId !== parentId) throw new HubError(403, 'teams_cannot_start_teams', 'Start teams only from your own room');
-    if (this.store.getTeamsSinceOwner(parentId) >= MAX_TEAMS_BETWEEN_OWNER)
+    const afk = this.afkRunning.get(parentId) ?? null;
+    // The limit on team starts does not apply in an AFK session's room.
+    if (!afk && this.store.getTeamsSinceOwner(parentId) >= MAX_TEAMS_BETWEEN_OWNER)
       throw new HubError(409, 'too_many_teams', `This room has started ${MAX_TEAMS_BETWEEN_OWNER} teams since the owner last posted. The owner must post before another can start`);
     const name = nameField(body.name);
     const goal = str(body.goal, 'goal', { max: 20_000 }).trim();
@@ -484,7 +523,9 @@ export class Hub extends EventEmitter {
       const info = await inspectProject(parent.projectPath).catch(() => null);
       if (info?.isRepo && info.hasCommits) {
         try {
-          worktree = await createTeamWorktree({ projectPath: parent.projectPath, teamName: name, shortId, worktreesDir: path.join(this.dataDir, 'worktrees') });
+          // During an AFK session a team branches from the session's current commit.
+          const baseCommit = afk ? await teamHead(afk.git) : undefined;
+          worktree = await createTeamWorktree({ projectPath: parent.projectPath, teamName: name, shortId, worktreesDir: path.join(this.dataDir, 'worktrees'), baseCommit });
         } catch (err) {
           if (isTeamWorktreeError(err)) throw new HubError(409, err.code, err.message);
           throw err;
@@ -535,6 +576,10 @@ export class Hub extends EventEmitter {
     });
     if (!room.projectPath) mkdirSync(this.roomFolder(room), { recursive: true });
     this.store.setTeamsSinceOwner(parentId, this.store.getTeamsSinceOwner(parentId) + 1);
+    if (afk && afk.status === 'running') {
+      afk.teamIds.push(id);
+      this.saveAfk(afk);
+    }
     for (const a of agentIds) if (this.record(a)?.teamRoomId === id) this.emitAgent(a);
     this.noteGrokBots(id, agentIds);
     this.emitEvent({ type: 'room.updated', room }, id);
@@ -660,72 +705,101 @@ export class Hub extends EventEmitter {
     this.store.deleteTeamInternal(room.id);
   }
 
-  /** The team room and worktree a sharing tool works on, after checking the caller. */
-  private sharingTeam(caller: Caller, roomId: unknown): { room: Room; internal: TeamInternal; agentId: string } {
+  /**
+   * The worktree a sharing tool works on, after checking the caller: a team's, or, in an AFK
+   * session's room, the session's own.
+   */
+  private async sharingTarget(caller: Caller, roomId: unknown): Promise<{ room: Room; git: TeamGitDirs; branch: string | null; remoteName: string; agentId: string }> {
     if (caller.kind !== 'agent') throw new HubError(403, 'not_an_agent', "Only a team's local agents can use this tool during their turn");
     const id = this.agentRoom(caller, roomId);
     const room = this.mustRoom(id);
+    const afk = room.team ? null : this.afkRunning.get(id);
+    if (afk && caller.roomId === id) {
+      if (!room.shareToGitHub) throw new HubError(403, 'sharing_off', 'Sharing to GitHub is off for this room. Only the owner can turn it on');
+      if (!afk.remoteName) throw new HubError(409, 'remote_not_found', 'The project has no GitHub remote to share through');
+      return { room, git: afk.git, branch: afk.branch, remoteName: afk.remoteName, agentId: caller.agentId };
+    }
     const internal = this.store.getTeamInternal(id);
     if (!room.team || !internal || caller.roomId !== id) throw new HubError(400, 'not_a_team', 'Use this tool in your team room');
     if (!room.shareToGitHub) throw new HubError(403, 'sharing_off', 'Sharing to GitHub is off for this team. Only the owner can turn it on');
     if (!internal.worktreePath) throw new HubError(409, 'no_worktree', 'This team has no worktree, because the project is not a Git repository or access is read');
     if (!internal.remoteName) throw new HubError(409, 'remote_not_found', 'The project has no GitHub remote to share through');
-    return { room, internal, agentId: caller.agentId };
+    return { room, git: await this.teamGit(room, internal), branch: room.team.branch, remoteName: internal.remoteName, agentId: caller.agentId };
   }
 
-  /** share_branch: commits the worktree, then asks the owner to approve pushing the team branch. */
+  /**
+   * share_branch: commits the worktree, then asks the owner to approve pushing the branch. During
+   * an AFK session with publish 'team-branches', the session's standing approval approves it at once.
+   */
   async shareBranch(caller: Caller, body: Record<string, unknown>): Promise<Approval> {
-    const { room, internal, agentId } = this.sharingTeam(caller, body.roomId);
+    const { room, git, branch: teamBranch, remoteName, agentId } = await this.sharingTarget(caller, body.roomId);
     const message = str(body.message, 'message', { max: 5000 }).trim();
-    if (this.store.listApprovals('pending').some((a) => a.agentId === agentId && a.roomId === room.id))
-      throw new HubError(409, 'approval_pending', 'You already have a request waiting for the owner in this room. Wait for the decision');
     // Only the team's own branch, recorded when the team was made, and the exact remote URL now,
     // which the approval stores and the push later uses.
-    const teamBranch = room.team!.branch;
     if (!teamBranch) throw new HubError(409, 'not_a_team_worktree', 'This team has no branch of its own');
+    const afk = this.afkFor(room.id);
+    const standing = afk?.publish === 'team-branches' ? afk.standingApprovalId : null;
+    if (!standing) this.approvalSlot(agentId, room.id, `Push ${teamBranch}`);
     let commit;
     let pushUrl: string;
-    const git = await this.teamGit(room, internal);
     try {
-      pushUrl = await currentRemoteUrl(git, internal.remoteName!, !this.allowNonGitHubRemotes);
+      pushUrl = await currentRemoteUrl(git, remoteName, !this.allowNonGitHubRemotes);
       commit = await commitTeamWorktree({ git, message, branch: teamBranch });
     } catch (err) {
       if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
       throw err;
     }
     const n = commit.files.length;
-    this.postSystem(room.id, `Committed ${commit.commit.slice(0, 12)} on the branch of team ${room.id} (${n} file${n === 1 ? '' : 's'}). The request in the Approvals list has the hub's own file list and diff.`);
-    return this.requestApproval(agentId, room.id, { title: `Push ${teamBranch}`, details: message }, {
-      remote: redactCredentials(pushUrl),
-      branch: teamBranch,
-      commit: commit.commit,
-      files: commit.files,
-    }, pushUrl);
+    const where = room.team ? `team ${room.id}` : `AFK session ${afk?.id ?? ''}`.trim();
+    const push = { remote: redactCredentials(pushUrl), branch: teamBranch, commit: commit.commit, files: commit.files };
+    if (!standing) {
+      this.postSystem(room.id, `Committed ${commit.commit.slice(0, 12)} on the branch of ${where} (${n} file${n === 1 ? '' : 's'}). The request in the Approvals list has the hub's own file list and diff.`);
+      return this.requestApproval(agentId, room.id, { title: `Push ${teamBranch}`, details: message }, push, pushUrl);
+    }
+    let a = this.requestApproval(agentId, room.id, { title: `Push ${teamBranch}`, details: message }, push, pushUrl, standing);
+    try {
+      await this.pushTeamApproval(a);
+      this.postSystem(room.id, `Committed ${commit.commit.slice(0, 12)} on the branch of ${where} (${n} file${n === 1 ? '' : 's'}) and pushed it under the AFK session's standing approval ${standing}. Request ${a.id} in the Approvals list has the hub's own file list.`);
+    } catch (err) {
+      const failure = (err as Error).message || 'The push failed';
+      this.store.setApprovalStatus(a.id, 'failed', `${a.note}\n\nPush failed: ${failure}`);
+      a = this.store.getApproval(a.id)!;
+      this.emitApproval(a);
+      this.postSystem(room.id, `Committed ${commit.commit.slice(0, 12)} on the branch of ${where}, but the push under the standing approval failed. Request ${a.id} in the Approvals list has the reason.`);
+    }
+    return a;
+  }
+
+  /** The worktree and remote a push approval belongs to: a team's, or an AFK session's. */
+  private async pushTarget(a: Approval): Promise<{ git: TeamGitDirs; remoteName: string } | null> {
+    const internal = this.store.getTeamInternal(a.roomId);
+    const room = this.store.getRoom(a.roomId);
+    if (internal?.worktreePath && internal.remoteName && room) return { git: await this.teamGit(room, internal), remoteName: internal.remoteName };
+    const s = a.push ? this.store.listAfk<AfkInternal>(a.roomId).find((x) => x.branch === a.push!.branch) : undefined;
+    if (s?.remoteName) return { git: s.git, remoteName: s.remoteName };
+    return null;
   }
 
   private async pushTeamApproval(a: Approval): Promise<void> {
-    const internal = this.store.getTeamInternal(a.roomId);
-    if (!a.push || !internal?.worktreePath || !internal.remoteName) throw new Error('The team or its worktree no longer exists');
+    if (!a.push) throw new Error('The team or its worktree no longer exists');
     const url = this.store.getApprovalPushUrl(a.id);
     if (!url) throw new Error('This request has no recorded remote URL. Nothing was pushed; ask for a new approval');
-    const room = this.store.getRoom(a.roomId);
-    if (!room) throw new Error('The team or its worktree no longer exists');
+    const target = await this.pushTarget(a);
+    if (!target) throw new Error('The team or its worktree no longer exists');
     try {
-      await pushTeamCommit({ git: await this.teamGit(room, internal), remote: internal.remoteName, url, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
+      await pushTeamCommit({ git: target.git, remote: target.remoteName, url, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
     } catch (err) {
       throw new Error((err as Error).message);
     }
   }
 
   private async teamPushDiff(a: Approval): Promise<ApprovalDiff> {
-    const internal = this.store.getTeamInternal(a.roomId);
-    if (!a.push || !internal?.worktreePath || !internal.remoteName) throw new HubError(404, 'no_diff', 'The team or its worktree no longer exists');
-    const room = this.store.getRoom(a.roomId);
-    if (!room) throw new HubError(404, 'no_diff', 'The team or its worktree no longer exists');
-    const git = await this.teamGit(room, internal);
+    const target = a.push ? await this.pushTarget(a) : null;
+    if (!a.push || !target) throw new HubError(404, 'no_diff', 'The team or its worktree no longer exists');
+    const git = target.git;
     let d;
     try {
-      d = await diffAgainstRemote({ git, remote: internal.remoteName, url: this.store.getApprovalPushUrl(a.id) ?? undefined, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
+      d = await diffAgainstRemote({ git, remote: target.remoteName, url: this.store.getApprovalPushUrl(a.id) ?? undefined, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
     } catch (err) {
       if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
       throw err;
@@ -753,28 +827,478 @@ export class Hub extends EventEmitter {
 
   /** merge_bot_branch: merges a Grok Bot's branch at the commit it named into the team branch. */
   async mergeBotBranch(caller: Caller, body: Record<string, unknown>): Promise<{ merged: boolean; before: string; after: string; files: { path: string; status: string; review: string | null }[] }> {
-    const { room, internal } = this.sharingTeam(caller, body.roomId);
+    const { room, git, remoteName, agentId } = await this.sharingTarget(caller, body.roomId);
     const branch = str(body.branch, 'branch', { max: 200 }).trim();
     const commit = str(body.commit, 'commit', { max: 64 }).trim().toLowerCase();
     if (!branch.startsWith('grokbot/')) throw new HubError(400, 'invalid_request', 'branch must be a grokbot/... branch');
     if (!/^[0-9a-f]{40}$/.test(commit)) throw new HubError(400, 'invalid_request', 'commit must be the full 40-character hash the bot named');
-    const git = await this.teamGit(room, internal);
+    const afk = this.afkFor(room.id);
+    if (afk?.publish === 'hold')
+      throw new HubError(409, 'afk_hold', 'This AFK session holds publishing for the owner, so Grok Bots cannot deliver code now. They can still discuss and review');
     let r;
     try {
-      r = await mergeBotBranchGit({ git, remote: internal.remoteName!, branch, commit, requireGitHub: !this.allowNonGitHubRemotes });
+      r = await mergeBotBranchGit({ git, remote: remoteName, branch, commit, requireGitHub: !this.allowNonGitHubRemotes });
     } catch (err) {
       if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
       throw err;
+    }
+    // Until a local agent reviews this code, turns in this worktree get no allowed commands.
+    if (afk && afk.status === 'running' && r.merged) {
+      afk.pendingReviews.push({ roomId: room.id, mergedBy: agentId, branch, commit, at: nowIso() });
+      this.saveAfk(afk);
     }
     const files = r.files.map((f) => ({ path: f.path, status: f.status, review: f.category }));
     const review = files.filter((f) => f.review);
     // Branch and file names come from the bot, so the system message gives only counts.
     const lines = [
-      `Merged a Grok Bot branch at commit ${commit.slice(0, 12)} into the branch of team ${room.id}: ${files.length} changed file${files.length === 1 ? '' : 's'}. This code is untrusted; the hub did not run it.`,
+      `Merged a Grok Bot branch at commit ${commit.slice(0, 12)} into the branch of ${room.team ? `team ${room.id}` : 'this AFK session'}: ${files.length} changed file${files.length === 1 ? '' : 's'}. This code is untrusted; the hub did not run it.`,
     ];
     if (review.length) lines.push(`${review.length} of them need review before anything is run; the agent that merged has the list.`);
     this.postSystem(room.id, lines.join('\n'));
     return { merged: r.merged, before: r.before, after: r.after, files };
+  }
+
+  // AFK mode (phase 3) -------------------------------------------------------------------------
+
+  /** Running sessions, by room. The same objects are stored on every change. */
+  private readonly afkRunning = new Map<string, AfkInternal>();
+  /** Rooms whose session is being started (the worktree is being made). */
+  private readonly afkStarting = new Set<string>();
+  /** Timers that bring resting agents back, by session id then agent id. */
+  private readonly afkTimers = new Map<string, Map<string, NodeJS.Timeout>>();
+  /** Ends keeping the computer awake, by session id. */
+  private readonly afkAwake = new Map<string, () => void>();
+
+  /** The running session a room belongs to: its own, or the one of the room that started its team. */
+  afkFor(roomId: string): AfkInternal | null {
+    const own = this.afkRunning.get(roomId);
+    if (own) return own;
+    const room = this.store.getRoom(roomId);
+    const parent = room?.team ? this.afkRunning.get(room.team.parentRoomId) : undefined;
+    return parent && parent.teamIds.includes(roomId) ? parent : null;
+  }
+
+  /** The session's room and the teams it started. */
+  private afkRooms(s: AfkInternal): string[] {
+    return [s.roomId, ...s.teamIds];
+  }
+
+  private saveAfk(s: AfkInternal): void {
+    this.store.saveAfk(s);
+    this.emitEvent({ type: 'afk.updated', session: publicAfk(s) }, s.roomId);
+  }
+
+  listAfk(roomId: string): AfkSession[] {
+    this.mustRoom(roomId);
+    return this.store.listAfk<AfkInternal>(roomId).map((s) => publicAfk(this.afkRunning.get(roomId)?.id === s.id ? this.afkRunning.get(roomId)! : s));
+  }
+
+  /** Agents whose CLI gets the hub's tools, so they can drive a session. */
+  private canDrive(agentId: string): boolean {
+    const a = this.record(agentId);
+    return !!a && (MCP_PROVIDERS.has(a.provider) || (a.provider === 'mock' && this.mockAgents));
+  }
+
+  /** POST /api/rooms/:id/afk, from the signed-in browser only. */
+  async startAfk(roomId: string, body: Record<string, unknown>): Promise<AfkSession> {
+    const room = this.mustRoom(roomId);
+    const goal = goalField(body.goal);
+    const allowedCommands = commandsField(body.allowedCommands);
+    const publish = publishField(body.publish);
+    let leadId: string;
+    if (body.leadId !== undefined && body.leadId !== null) {
+      if (typeof body.leadId !== 'string' || !room.agentIds.includes(body.leadId) || !this.canDrive(body.leadId))
+        throw new HubError(400, 'invalid_lead', 'leadId must be an agent in this room that can use the hub tools (Claude or GPT)');
+      leadId = body.leadId;
+    } else {
+      const first = room.agentIds.find((a) => this.canDrive(a));
+      if (!first) throw new HubError(400, 'invalid_lead', 'The room needs a Claude or GPT agent to lead the session');
+      leadId = first;
+    }
+    if (room.team) throw new HubError(409, 'team_room', "AFK sessions run in ordinary rooms, not in a team's room");
+    if (room.access !== 'edit') throw new HubError(409, 'needs_edit_access', 'The room needs edit access for an AFK session');
+    if (!room.projectPath) throw new HubError(409, 'not_a_repository', 'The room has no project folder');
+    const info = await inspectProject(room.projectPath).catch(() => null);
+    if (!info?.isRepo || !info.hasCommits) throw new HubError(409, 'not_a_repository', 'The project folder is not a Git repository with at least one commit');
+    if (publish === 'team-branches' && !room.shareToGitHub) throw new HubError(409, 'sharing_off', "publish 'team-branches' needs Share to GitHub on in this room");
+    if (this.afkRunning.has(roomId) || this.afkStarting.has(roomId)) throw new HubError(409, 'afk_running', 'This room already has a running AFK session');
+    if (this.isActive(roomId)) throw new HubError(409, 'room_busy', 'A turn is running or queued in this room. Wait for it, or stop the room');
+    this.afkStarting.add(roomId);
+    try {
+      const id = newId('afk');
+      let wt;
+      try {
+        wt = await createTeamWorktree({ projectPath: room.projectPath, teamName: 'afk', shortId: id.slice(-8), worktreesDir: path.join(this.dataDir, 'worktrees') });
+      } catch (err) {
+        if (isTeamWorktreeError(err)) throw new HubError(409, err.code === 'not_a_repository' || err.code === 'no_commits' ? 'not_a_repository' : err.code, err.message);
+        throw err;
+      }
+      // The room may have changed while the worktree was made.
+      const now = this.store.getRoom(roomId);
+      if (!now || this.isActive(roomId)) throw new HubError(409, 'room_busy', 'A turn started in this room meanwhile. Nothing was started; the new worktree is kept');
+      const remoteName = (await teamRemote(wt.git.commonDir, this.allowNonGitHubRemotes).catch(() => null))?.name ?? null;
+      const s: AfkInternal = {
+        id,
+        roomId,
+        goal,
+        leadId,
+        branch: wt.branch,
+        turnsUsed: 0,
+        turnsByAgent: [],
+        allowedCommands,
+        publish,
+        restingAgents: [],
+        status: 'running',
+        endReason: null,
+        leadReport: null,
+        hubReport: null,
+        startedAt: nowIso(),
+        endedAt: null,
+        git: wt.git,
+        worktreePath: wt.path,
+        baseCommit: wt.baseCommit,
+        remoteName,
+        standingApprovalId: null,
+        teamIds: [],
+        failedInRow: 0,
+        unchangedInRow: 0,
+        fingerprint: null,
+        log: [],
+        pendingReviews: [],
+        reviews: [],
+        held: [],
+        lessonIds: [],
+      };
+      if (publish === 'team-branches') {
+        const a: Approval = {
+          id: newId('apr'),
+          roomId,
+          agentId: leadId,
+          title: `AFK session: push this session's team/... branches`,
+          details: `Approved by the owner when starting AFK session ${id}. While the session runs, share_branch in its room or one of its teams is approved at once. It covers nothing else and ends with the session.`,
+          push: null,
+          status: 'approved',
+          note: `Standing approval for AFK session ${id}`,
+          createdAt: s.startedAt,
+          decidedAt: s.startedAt,
+        };
+        this.store.insertApproval(a);
+        this.emitApproval(a);
+        s.standingApprovalId = a.id;
+      }
+      s.fingerprint = await this.afkFingerprint(s).catch(() => null);
+      this.afkRunning.set(roomId, s);
+      this.store.setStreak(roomId, 0);
+      this.store.setTeamsSinceOwner(roomId, 0);
+      if (now.paused) {
+        this.store.updateRoom(roomId, { paused: false });
+        this.emitRoom(roomId);
+      }
+      this.saveAfk(s);
+      this.afkAwake.set(s.id, this.keepAwake(`AFK session ${s.id}`));
+      this.postSystem(
+        roomId,
+        `AFK session ${s.id} started. The agents work on branch ${s.branch} in a separate worktree in the hub's data folder, not in the project folder. It runs until the lead finishes, you stop it, it is stuck, or every agent is resting at its usage limit.`,
+      );
+      if (wt.uncommittedInParent) this.postSystem(roomId, "The project has uncommitted changes. They are not in the session's worktree, which starts from the last commit.");
+      const msg = this.insert(roomId, { kind: 'user', id: null, name: 'You' }, `AFK goal: ${goal}`, null);
+      this.enqueue(roomId, [{ agentId: leadId, triggerId: msg.id }]);
+      return publicAfk(s);
+    } finally {
+      this.afkStarting.delete(roomId);
+    }
+  }
+
+  /** POST /api/afk/:id/stop. */
+  async stopAfk(id: string): Promise<AfkSession> {
+    const stored = this.store.getAfk<AfkInternal>(id);
+    if (!stored) throw new HubError(404, 'not_found', 'No such AFK session');
+    const s = this.afkRunning.get(stored.roomId);
+    if (!s || s.id !== id) throw new HubError(409, 'afk_ended', `This session has already ended (${stored.status})`);
+    return this.endAfk(s, 'stopped', 'The owner stopped it.', true);
+  }
+
+  /** Who takes the next turn in the session's room: the lead, or the first agent that can drive and is not resting. */
+  private afkDriver(s: AfkInternal): string | null {
+    const room = this.store.getRoom(s.roomId);
+    if (!room) return null;
+    const resting = new Set(s.restingAgents.map((r) => r.agentId));
+    if (room.agentIds.includes(s.leadId) && !resting.has(s.leadId) && this.record(s.leadId)) return s.leadId;
+    return room.agentIds.find((a) => this.canDrive(a) && !resting.has(a)) ?? null;
+  }
+
+  /**
+   * Gives the session's driver a turn in its room if nothing is queued there, and nothing is
+   * running unless the call comes from the end of that running turn.
+   */
+  private afkNudge(s: AfkInternal, triggerId: string, fromTurn = false): void {
+    if (s.status !== 'running') return;
+    const rt = this.runtime(s.roomId);
+    if ((rt.running && !fromTurn) || rt.queue.length) return;
+    const next = this.afkDriver(s);
+    if (next) this.enqueue(s.roomId, [{ agentId: next, triggerId }]);
+  }
+
+  /** Counts a turn that starts in the session's room or one of its teams. */
+  private afkCountTurn(roomId: string, agentId: string): void {
+    const s = this.afkFor(roomId);
+    if (!s) return;
+    s.turnsUsed++;
+    const t = s.turnsByAgent.find((x) => x.agentId === agentId);
+    if (t) t.turns++;
+    else s.turnsByAgent.push({ agentId, turns: 1 });
+    this.saveAfk(s);
+  }
+
+  private async afkFingerprint(s: AfkInternal): Promise<string> {
+    const rooms = this.afkRooms(s);
+    const files = await worktreeFingerprint(s.git).catch((e: Error) => `unreadable: ${e.message}`);
+    return fingerprintOf({
+      files,
+      tasks: rooms.map((r) => (this.store.getRoom(r) ? this.store.listTasks(r) : [])),
+      teams: s.teamIds.map((r) => this.store.getRoom(r)?.team?.status ?? 'deleted'),
+      approvals: this.store.listApprovals(null).filter((a) => rooms.includes(a.roomId)).map((a) => [a.id, a.status]),
+    });
+  }
+
+  /**
+   * After a turn in a session's room or team: usage limits, then (in the room) the stuck checks
+   * and handing the next turn to the lead.
+   */
+  private async afkAfterTurn(roomId: string, agentId: string, turn: QueuedTurn, final: Message): Promise<void> {
+    const s = this.afkFor(roomId);
+    if (!s) return;
+    const limit = final.status === 'failed' && final.error ? usageLimitOf(final.error) : null;
+    if (limit) this.afkRest(s, agentId, limit.until);
+    if (s.status !== 'running' || roomId !== s.roomId || turn.waiter || final.status === 'stopped') return;
+    if (final.status === 'failed' && !limit) s.failedInRow++;
+    else if (final.status === 'complete') s.failedInRow = 0;
+    const fp = await this.afkFingerprint(s).catch(() => null);
+    if (s.status !== 'running') return;
+    if (fp !== null && fp === s.fingerprint) s.unchangedInRow++;
+    else {
+      s.unchangedInRow = 0;
+      s.fingerprint = fp;
+    }
+    if (s.failedInRow >= STUCK_FAILED) {
+      this.endAfk(s, 'stuck', `${STUCK_FAILED} turns in a row failed in the session's room.`).catch((e: Error) => console.error(`AFK: ${e.message}`));
+      return;
+    }
+    if (s.unchangedInRow >= STUCK_UNCHANGED) {
+      this.endAfk(s, 'stuck', `${STUCK_UNCHANGED} turns in a row left the worktree, the tasks, the teams and the approvals unchanged.`).catch((e: Error) => console.error(`AFK: ${e.message}`));
+      return;
+    }
+    this.saveAfk(s);
+    // A failed turn is tried again on the same message; otherwise the lead answers the reply.
+    this.afkNudge(s, final.status === 'failed' ? turn.triggerId : final.id, true);
+  }
+
+  /** An agent reached its usage limit: it rests, and the others continue. */
+  private afkRest(s: AfkInternal, agentId: string, until: string | null): void {
+    const name = this.record(agentId)?.name ?? agentId;
+    const existing = s.restingAgents.find((r) => r.agentId === agentId);
+    if (existing) existing.until = until;
+    else s.restingAgents.push({ agentId, until });
+    for (const r of this.afkRooms(s)) {
+      const rt = this.runtimes.get(r);
+      if (!rt || !rt.queue.some((q) => q.agentId === agentId)) continue;
+      this.dropQueued(rt, (q) => q.agentId === agentId, 'The agent is resting at its usage limit');
+      this.postSystem(r, `${name} reached its usage limit, so its queued turns were dropped.`);
+    }
+    let timers = this.afkTimers.get(s.id);
+    if (!timers) this.afkTimers.set(s.id, (timers = new Map()));
+    const old = timers.get(agentId);
+    if (old) clearTimeout(old);
+    const delay = until ? Math.max(0, Date.parse(until) - Date.now()) : UNKNOWN_RESET_MS;
+    const timer = setTimeout(() => this.afkRejoin(s, agentId), Math.min(delay, 2_147_000_000));
+    timer.unref();
+    timers.set(agentId, timer);
+    this.postSystem(
+      s.roomId,
+      until
+        ? `${name} reached its usage limit and rests until ${until}. The other agents continue.`
+        : `${name} reached its usage limit and did not say when it resets. The hub tries it again in an hour. The other agents continue.`,
+    );
+    const room = this.store.getRoom(s.roomId);
+    const resting = new Set(s.restingAgents.map((r) => r.agentId));
+    const drivers = (room?.agentIds ?? []).filter((a) => this.canDrive(a));
+    if (drivers.every((a) => resting.has(a))) {
+      this.endAfk(s, 'limit', 'Every agent that can use the hub tools is resting at its usage limit.').catch((e: Error) => console.error(`AFK: ${e.message}`));
+      return;
+    }
+    this.saveAfk(s);
+  }
+
+  private afkRejoin(s: AfkInternal, agentId: string): void {
+    this.afkTimers.get(s.id)?.delete(agentId);
+    if (s.status !== 'running') return;
+    s.restingAgents = s.restingAgents.filter((r) => r.agentId !== agentId);
+    this.saveAfk(s);
+    const msg = this.postSystem(s.roomId, `${this.record(agentId)?.name ?? agentId} is back from its usage limit.`);
+    this.afkNudge(s, msg.id);
+  }
+
+  /** Whether an agent is resting in the session this room belongs to. */
+  private afkResting(roomId: string, agentId: string): boolean {
+    return !!this.afkFor(roomId)?.restingAgents.some((r) => r.agentId === agentId);
+  }
+
+  /** A team of a session paused: the lead gets a turn in the session's room to decide what to do. */
+  private afkTeamPaused(parentId: string, messageId: string): void {
+    const s = this.afkRunning.get(parentId);
+    if (s) this.afkNudge(s, messageId);
+  }
+
+  private async afkReportContext(s: AfkInternal): Promise<ReportContext> {
+    const rooms = this.afkRooms(s);
+    let work: ReportContext['work'] = null;
+    let workProblem: string | null = null;
+    try {
+      work = await sessionWork(s.git, s.baseCommit);
+    } catch (err) {
+      workProblem = (err as Error).message;
+    }
+    return {
+      name: (id) => this.store.getAgent(id)?.name ?? id,
+      teams: s.teamIds
+        .map((id) => this.store.getRoom(id))
+        .filter((r): r is Room => !!r?.team)
+        .map((r) => ({ id: r.id, name: r.name, status: r.team!.status, branch: r.team!.branch, starterId: r.team!.startedBy.id, starterName: r.team!.startedBy.name })),
+      pending: this.store.listApprovals('pending').filter((a) => rooms.includes(a.roomId) && a.createdAt >= s.startedAt),
+      lessons: s.lessonIds.map((id) => this.store.getNote(id)).filter((n): n is Note => !!n),
+      work,
+      workProblem,
+    };
+  }
+
+  /**
+   * Ends a session. Queued turns in its room are dropped (the running one is stopped only when
+   * the owner stops it); running turns in its teams finish. The worktree and branch are kept.
+   */
+  private async endAfk(s: AfkInternal, status: Exclude<AfkSession['status'], 'running'>, reason: string, abortRoomTurn = false): Promise<AfkSession> {
+    if (s.status !== 'running') return publicAfk(s);
+    s.status = status;
+    s.endReason = reason;
+    s.endedAt = nowIso();
+    if (this.afkRunning.get(s.roomId) === s) this.afkRunning.delete(s.roomId);
+    for (const t of this.afkTimers.get(s.id)?.values() ?? []) clearTimeout(t);
+    this.afkTimers.delete(s.id);
+    this.afkAwake.get(s.id)?.();
+    this.afkAwake.delete(s.id);
+    const rt = this.runtimes.get(s.roomId);
+    if (rt) {
+      this.dropQueued(rt, () => true, 'The AFK session ended');
+      if (abortRoomTurn) rt.running?.abort.abort();
+    }
+    if (this.store.getRoom(s.roomId)) this.store.setStreak(s.roomId, 0);
+    s.hubReport = buildHubReport(s, await this.afkReportContext(s));
+    this.saveAfk(s);
+    if (this.store.getRoom(s.roomId)) {
+      // The lead's words are its own message, never part of the hub's. Mentions in it start no turns.
+      if (s.leadReport !== null) {
+        const lead = this.store.getAgent(s.leadId);
+        this.insert(s.roomId, { kind: 'agent', id: s.leadId, name: lead?.name ?? s.leadId }, s.leadReport, null);
+      }
+      this.postSystem(s.roomId, reportSystemMessage(s, s.hubReport));
+    }
+    return publicAfk(s);
+  }
+
+  /** At startup: a session that was running when the hub stopped never resumes by itself. */
+  private async recoverAfk(): Promise<void> {
+    for (const s of this.store.listAfk<AfkInternal>()) {
+      if (s.status !== 'running') continue;
+      await this.endAfk(s, 'stopped', 'The hub restarted, and a session never resumes by itself.').catch(() => {});
+    }
+  }
+
+  /** The session and caller for an AFK tool; only agents in a turn in the session's room or teams. */
+  private afkCall(caller: Caller, roomId: unknown): { s: AfkInternal; roomId: string; agentId: string } {
+    if (caller.kind !== 'agent') throw new HubError(403, 'not_an_agent', 'Only agents taking a turn in an AFK session can use this tool');
+    const id = this.agentRoom(caller, roomId);
+    const s = this.afkFor(id);
+    if (!s) throw new HubError(409, 'not_in_afk', 'No AFK session is running in this room');
+    return { s, roomId: id, agentId: caller.agentId };
+  }
+
+  private afkLeadCall(caller: Caller, roomId: unknown): { s: AfkInternal; agentId: string } {
+    const c = this.afkCall(caller, roomId);
+    if (c.roomId !== c.s.roomId || caller.kind !== 'agent' || caller.roomId !== c.s.roomId || c.agentId !== c.s.leadId)
+      throw new HubError(403, 'not_the_lead', "Only the session's lead, in the session's room, can use this tool");
+    return c;
+  }
+
+  /** MCP finish_afk. */
+  async finishAfk(caller: Caller, body: Record<string, unknown>): Promise<AfkSession> {
+    const { s } = this.afkLeadCall(caller, body.roomId);
+    s.leadReport = textField(body.report, 'report', MAX_REPORT);
+    return this.endAfk(s, 'finished', 'The lead called finish_afk.');
+  }
+
+  /** MCP afk_note. */
+  afkNote(caller: Caller, body: Record<string, unknown>): { ok: true } {
+    const { s, roomId, agentId } = this.afkCall(caller, body.roomId);
+    const kind = body.kind;
+    if (kind !== 'question' && kind !== 'decision' && kind !== 'blocked') throw new HubError(400, 'invalid_request', "kind must be 'question', 'decision' or 'blocked'");
+    const text = textField(body.text, 'text', MAX_AFK_NOTE);
+    if (s.log.length >= MAX_AFK_NOTES) throw new HubError(409, 'afk_notes_full', `This session already has ${MAX_AFK_NOTES} notes`);
+    s.log.push({ kind, agentId, roomId, text, at: nowIso() });
+    this.saveAfk(s);
+    return { ok: true };
+  }
+
+  /** MCP record_lesson: a note with lesson true, by the lead. */
+  recordLesson(caller: Caller, body: Record<string, unknown>): Note {
+    const { s, agentId } = this.afkLeadCall(caller, body.roomId);
+    const text = textField(body.text, 'text', MAX_LESSON);
+    if (this.store.lessonChars(s.roomId) + text.length > MAX_LESSON_CHARS)
+      throw new HubError(409, 'lessons_full', `The room's lessons would be over ${MAX_LESSON_CHARS.toLocaleString('en-US')} characters. The owner can edit or clear them`);
+    const a = this.record(agentId);
+    const note: Note = { id: newId('note'), roomId: s.roomId, author: { kind: 'agent', id: agentId, name: a?.name ?? agentId }, text, createdAt: nowIso(), updatedAt: null, lesson: true };
+    this.store.insertNote(note);
+    s.lessonIds.push(note.id);
+    this.saveAfk(s);
+    this.emitEvent({ type: 'note.updated', note }, s.roomId);
+    return note;
+  }
+
+  /** MCP record_review: a local agent reviewed the Grok Bot code merged in this room. */
+  recordReview(caller: Caller, body: Record<string, unknown>): { ok: true } {
+    const { s, roomId, agentId } = this.afkCall(caller, body.roomId);
+    const a = this.record(agentId);
+    if (!a || a.provider === 'grokbot') throw new HubError(403, 'not_a_local_agent', 'Only a local agent, not a Grok Bot, can record a review');
+    const summary = textField(body.summary, 'summary', MAX_REVIEW);
+    const waiting = s.pendingReviews.filter((p) => p.roomId === roomId);
+    if (!waiting.length) throw new HubError(409, 'no_review_needed', 'No merged Grok Bot code is waiting for a review in this room');
+    const at = nowIso();
+    for (const p of waiting) s.reviews.push({ roomId, agentId, branch: p.branch, commit: p.commit, summary, at });
+    s.pendingReviews = s.pendingReviews.filter((p) => p.roomId !== roomId);
+    this.saveAfk(s);
+    this.postSystem(roomId, `${a.name} recorded a review of the merged Grok Bot code here. The session's allowed commands apply again from the next turn.`);
+    return { ok: true };
+  }
+
+  /** DELETE /api/rooms/:id/lessons. */
+  deleteLessons(roomId: string): void {
+    this.mustRoom(roomId);
+    for (const id of this.store.deleteLessons(roomId)) this.emitEvent({ type: 'note.deleted', roomId, noteId: id }, roomId);
+  }
+
+  /** During a session, an agent may have up to 10 pending approvals across its rooms; over that, the request is held for the report. */
+  private approvalSlot(agentId: string, roomId: string, title: string): void {
+    const s = this.afkFor(roomId);
+    const pending = this.store.listApprovals('pending').filter((a) => a.agentId === agentId);
+    if (!s) {
+      if (pending.some((a) => a.roomId === roomId))
+        throw new HubError(409, 'approval_pending', 'You already have a request waiting for the owner in this room. Wait for the decision');
+      return;
+    }
+    const rooms = this.afkRooms(s);
+    if (pending.filter((a) => rooms.includes(a.roomId)).length >= MAX_AFK_PENDING) {
+      s.held.push({ agentId, roomId, title, at: nowIso() });
+      this.saveAfk(s);
+      throw new HubError(409, 'approval_limit', `You already have ${MAX_AFK_PENDING} requests waiting for the owner in this session. This one is listed in the report; carry on with other work`);
+    }
   }
 
   // Turn tokens and approvals ------------------------------------------------------------------
@@ -823,7 +1347,15 @@ export class Hub extends EventEmitter {
    * An agent asks the owner to approve publishing. One pending approval per agent per room.
    * Asking ends the matter for that turn; the agent gets a turn after the decision.
    */
-  requestApproval(agentId: string, roomId: string, body: { title: unknown; details: unknown }, push: Approval['push'] = null, pushUrl: string | null = null): Approval {
+  requestApproval(
+    agentId: string,
+    roomId: string,
+    body: { title: unknown; details: unknown },
+    push: Approval['push'] = null,
+    pushUrl: string | null = null,
+    /** An AFK session's standing approval that approves this request at once. */
+    standing: string | null = null,
+  ): Approval {
     const room = this.mustRoom(roomId);
     const agent = this.record(agentId);
     if (!agent || !room.agentIds.includes(agentId)) throw new HubError(400, 'invalid_agent', `${agentId} is not in this room`);
@@ -831,11 +1363,14 @@ export class Hub extends EventEmitter {
     const details = typeof body.details === 'string' ? body.details : str(body.details, 'details');
     if (details.length > 20_000) throw new HubError(400, 'invalid_request', 'details is too long (at most 20,000 characters)');
     this.expireOldApprovals();
-    if (this.store.listApprovals('pending').some((a) => a.agentId === agentId && a.roomId === roomId))
-      throw new HubError(409, 'approval_pending', 'You already have a request waiting for the owner in this room. Wait for the decision');
-    const a: Approval = { id: newId('apr'), roomId, agentId, title, details, push, status: 'pending', note: null, createdAt: nowIso(), decidedAt: null };
+    if (!standing) this.approvalSlot(agentId, roomId, title);
+    const created = nowIso();
+    const a: Approval = standing
+      ? { id: newId('apr'), roomId, agentId, title, details, push, status: 'approved', note: `Approved in advance by the AFK session's standing approval ${standing}`, createdAt: created, decidedAt: created }
+      : { id: newId('apr'), roomId, agentId, title, details, push, status: 'pending', note: null, createdAt: created, decidedAt: null };
     this.store.insertApproval(a, pushUrl);
     this.emitApproval(a);
+    if (standing) return a;
     // The title is the agent's own text, so it stays out of the system message.
     this.postSystem(roomId, `${agent.name} asked the owner for an approval. The request is in the Approvals list.`);
     return a;
@@ -1232,6 +1767,9 @@ export class Hub extends EventEmitter {
   }
 
   roomFolder(room: Room): string {
+    // While an AFK session runs, the room works in the session's worktree.
+    const afk = room.team ? null : this.afkRunning.get(room.id);
+    if (afk) return afk.worktreePath;
     if (room.team) {
       const wt = this.store.getTeamInternal(room.id)?.worktreePath;
       if (wt) return wt;
@@ -1305,6 +1843,8 @@ export class Hub extends EventEmitter {
     }
     for (const t of teams) await this.deleteRoom(t.id);
     if (room.team) await this.removeTeamParts(room);
+    const afk = this.afkRunning.get(id);
+    if (afk) await this.endAfk(afk, 'stopped', 'The owner deleted the room.', true);
     this.stopRoom(id);
     this.runtimes.delete(id);
     this.store.deleteRoom(id);
@@ -1402,7 +1942,10 @@ export class Hub extends EventEmitter {
     const { targets, unknown } = resolveMentions(text, room.agentIds, null);
     this.reportUnknown(roomId, unknown);
     const hasMention = targets.length > 0 || unknown.length > 0;
-    const queue = hasMention ? targets : [room.agentIds[0]!];
+    // During an AFK session the owner's message is guidance; without a mention it goes to the lead.
+    const afk = this.afkRunning.get(roomId);
+    const first = afk ? this.afkDriver(afk) ?? room.agentIds[0]! : room.agentIds[0]!;
+    const queue = hasMention ? targets : [first];
     this.enqueue(roomId, queue.map((agentId) => ({ agentId, triggerId: msg.id })));
     return msg;
   }
@@ -1555,6 +2098,8 @@ export class Hub extends EventEmitter {
     const room = this.mustRoom(roomId);
     const byOwner = opts.expireApprovals ?? true; // false only at shutdown
     if (byOwner) {
+      const afk = this.afkRunning.get(roomId);
+      if (afk) this.endAfk(afk, 'stopped', 'The owner stopped the room.', true).catch((e: Error) => console.error(`AFK: ${e.message}`));
       this.expireApprovals((a) => a.roomId === roomId, 'The room was stopped');
       // Stopping a room stops the teams it started, and a team that has not finished stops for good.
       for (const t of this.store.listRooms()) if (t.team?.parentRoomId === roomId && !teamEnded(t)) this.stopRoom(t.id);
@@ -1592,12 +2137,21 @@ export class Hub extends EventEmitter {
       this.store.updateRoom(roomId, { paused: true });
       this.setTeam(roomId, { status: 'paused' });
       this.postSystem(roomId, `Paused after ${room.team.turnLimit} agent turns, the team's limit. Post a message here to continue.`);
-      this.postSystem(room.team.parentRoomId, `Team ${roomId} paused after its turn limit, without finishing. Open it and post a message there to continue.`);
+      const note = this.postSystem(room.team.parentRoomId, `Team ${roomId} paused after its turn limit, without finishing. Open it and post a message there to continue.`);
       // A paused team no longer counts toward the running teams, so a waiting one may start.
       this.activateTeams();
+      this.afkTeamPaused(room.team.parentRoomId, note.id);
       return;
     }
-    if (!room.team && this.store.getStreak(roomId) >= this.turnLimit) {
+    // Turns of an agent resting at its usage limit are dropped.
+    const resting = rt.queue.filter((q) => this.afkResting(roomId, q.agentId));
+    if (resting.length) {
+      this.dropQueued(rt, (q) => resting.includes(q), 'The agent is resting at its usage limit');
+      for (const id of new Set(resting.map((q) => q.agentId))) this.postSystem(roomId, `${this.record(id)?.name ?? id} is resting at its usage limit, so its turn was dropped.`);
+      if (!rt.queue.length) return;
+    }
+    // The 8-turn pause does not apply in an AFK session's room.
+    if (!room.team && !this.afkRunning.has(roomId) && this.store.getStreak(roomId) >= this.turnLimit) {
       this.dropQueued(rt, () => true, 'The room paused after too many agent turns in a row');
       this.store.updateRoom(roomId, { paused: true });
       this.emitRoom(roomId);
@@ -1651,6 +2205,7 @@ export class Hub extends EventEmitter {
         return;
       }
       this.store.setStreak(room.id, this.store.getStreak(room.id) + 1);
+      this.afkCountTurn(room.id, agent.id);
       const author: Author = { kind: 'agent', id: agent.id, name: agent.name };
       const reason = this.unavailableReason(agent) ?? this.webAccessProblem(current, agent);
       if (reason) {
@@ -1658,8 +2213,13 @@ export class Hub extends EventEmitter {
         turn.waiter?.onStart(failed);
         this.addUsage(room.id, agent.id, { inputTokens: null, outputTokens: null });
         turn.waiter?.onEnd(failed);
+        await this.afkAfterTurn(room.id, agent.id, turn, failed).catch((e: Error) => console.error(`AFK: ${e.message}`));
         return;
       }
+      // AFK mode: the session this turn belongs to, its allowed commands and lessons.
+      const afk = this.afkFor(room.id);
+      const reviewHold = !!afk?.pendingReviews.some((p) => p.roomId === room.id);
+      const allNotes = this.store.listNotes(room.id);
       const msg = this.insert(room.id, author, '', trigger.id, 'streaming');
       running.messageId = msg.id;
       turn.waiter?.onStart(msg);
@@ -1679,6 +2239,7 @@ export class Hub extends EventEmitter {
           const internal = current.team ? this.store.getTeamInternal(room.id) : null;
           // Null when the folders cannot be found: the driver then sends no repository details.
           if (internal?.worktreePath) teamGit = (await this.teamGit(current, internal).catch(() => null)) ?? { root: cwd, gitDir: '', commonDir: '' };
+          else if (afk && afk.roomId === room.id) teamGit = afk.git;
         }
         if (this.mcpUrl && MCP_PROVIDERS.has(agent.provider)) {
           turnToken = this.issueTurnToken(agent.id, room.id);
@@ -1694,7 +2255,9 @@ export class Hub extends EventEmitter {
           model: agent.model,
           instructions: agent.instructions,
           access: canEdit ? 'edit' : 'read',
-          projectPath: current.team && current.projectPath ? cwd : current.projectPath,
+          projectPath: (current.team || afk?.roomId === room.id) && current.projectPath ? cwd : current.projectPath,
+          allowedCommands: afk && !reviewHold ? afk.allowedCommands : [],
+          reviewHold,
           teamGit,
           roomId: room.id,
           roomName: current.name,
@@ -1710,7 +2273,21 @@ export class Hub extends EventEmitter {
             tools: !!turnToken,
             roomId: room.id,
             team: this.teamPromptInfo(current, agent.id),
-            notes: this.store.listNotes(room.id).slice(-PROMPT_NOTES),
+            notes: allNotes.filter((n) => !n.lesson).slice(-PROMPT_NOTES),
+            // Lessons are advice for local agents in this room; Grok Bots never receive them.
+            lessons: agent.provider === 'grokbot' ? [] : allNotes.filter((n) => n.lesson),
+            afk: afk
+              ? {
+                  goal: afk.goal,
+                  isLead: afk.leadId === agent.id && afk.roomId === room.id,
+                  leadId: afk.leadId,
+                  leadName: this.record(afk.leadId)?.name ?? afk.leadId,
+                  allowedCommands: afk.allowedCommands,
+                  commandsWithheld: reviewHold,
+                  publish: afk.publish,
+                  inTeam: afk.roomId !== room.id,
+                }
+              : undefined,
             webAccess: current.webAccess,
           }),
           webAccess: current.webAccess,
@@ -1767,6 +2344,8 @@ export class Hub extends EventEmitter {
       // A team never sits idle while "working": an unmentioned reply goes back to the lead, and a
       // lead that hands off to nobody pauses the team. Turns still count toward turnLimit.
       if (!turn.waiter && (final.status === 'complete' || final.status === 'failed')) this.teamIdleCheck(room.id, agent.id, final.id);
+      // AFK mode: usage limits, the stuck checks, and the lead's next turn.
+      await this.afkAfterTurn(room.id, agent.id, turn, final).catch((e: Error) => console.error(`AFK: ${e.message}`));
     } finally {
       release();
     }
@@ -1834,6 +2413,12 @@ export class Hub extends EventEmitter {
   /** Stops every running turn, for shutdown. */
   stopAll(): void {
     if (this.noticeTimer) clearInterval(this.noticeTimer);
+    // Running sessions stay recorded as running; the next start ends them as stopped.
+    for (const timers of this.afkTimers.values()) for (const t of timers.values()) clearTimeout(t);
+    this.afkTimers.clear();
+    for (const stop of this.afkAwake.values()) stop();
+    this.afkAwake.clear();
+    this.afkRunning.clear();
     for (const id of this.runtimes.keys()) {
       try {
         this.stopRoom(id, { expireApprovals: false });
