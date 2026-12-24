@@ -7,7 +7,9 @@ import { MockDriver } from './adapters/mock.js';
 import type { Detection, Driver } from './adapters/types.js';
 import { ClaudeAdapter, GeminiAdapter, GptAdapter, GrokAdapter } from './adapters/vendors.js';
 import { Store } from './db.js';
-import { startGateway, type GatewayHandle } from './grokbot/gateway.js';
+import { GrokBotConnectionManager } from './grokbot/connection.js';
+import type { GatewayHandle } from './grokbot/gateway.js';
+import type { NgrokCommand } from './grokbot/ngrok.js';
 import { GrokBotDriver } from './grokbot/driver.js';
 import { TurnTokens } from './grokbot/tokens.js';
 import { OwnerAuth } from './auth.js';
@@ -67,6 +69,15 @@ export interface AppOptions {
   allowNonGitHubRemotes?: boolean;
   /** How often to look for notices written by the server's commands. */
   noticePollMs?: number;
+  /** Grok Bot connection settings for tests: fake ngrok, its API ports, the address check. */
+  grokConnection?: {
+    ngrok?: NgrokCommand | (() => NgrokCommand | null);
+    apiPorts?: number[];
+    port?: number;
+    selfCheck?: (host: string, nonce: string) => Promise<void>;
+    startTimeoutMs?: number;
+    watchMs?: number;
+  };
   /** Built web app to serve. Default: ../web/dist next to server/, if it exists. null turns it off. */
   webDist?: string | null;
 }
@@ -77,7 +88,9 @@ export interface App {
   auth: OwnerAuth;
   server: Server;
   port: number;
-  gateway: GatewayHandle | null;
+  /** The gateway while it listens. */
+  readonly gateway: GatewayHandle | null;
+  connection: GrokBotConnectionManager;
   tokens: TurnTokens;
   close(): Promise<void>;
 }
@@ -128,6 +141,8 @@ export async function createApp(opts: AppOptions): Promise<App> {
   };
   if (opts.mockAgents) drivers.mock = new MockDriver(opts.mockChunkMs ?? 40, opts.mockSlowMs ?? 30_000);
 
+  // GATEWAY_TOKEN / GATEWAY_PUBLIC_HOST (or a config from the caller) win over the app's button.
+  const envSet = !!(env.GATEWAY_TOKEN || env.GATEWAY_PUBLIC_HOST);
   const gatewayCfg = opts.gateway ?? gatewayFromEnv(env);
   const hub = new Hub({
     store,
@@ -152,7 +167,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
   let port = opts.port;
   const mcp = createMcpHttpHandler(hub);
   const webDist = opts.webDist === undefined ? (env.WEB_DIST ? path.resolve(env.WEB_DIST) : path.resolve(SERVER_ROOT, '..', 'web', 'dist')) : opts.webDist;
-  const handler = createMainHandler({ hub, auth, version: packageVersion(), port: () => port, mcp: mcp.handle, webDist });
+  const handler = createMainHandler({ hub, auth, connection: () => connection, version: packageVersion(), port: () => port, mcp: mcp.handle, webDist });
   const server = createServer((req, res) => void handler(req, res));
   server.requestTimeout = 0; // ask_agent can wait up to 10 minutes
   const ws = attachWebSocket(server, hub, () => port, auth);
@@ -163,14 +178,31 @@ export async function createApp(opts: AppOptions): Promise<App> {
   port = (server.address() as AddressInfo).port;
   hub.setMcpUrl(`http://127.0.0.1:${port}/mcp`);
 
-  let gateway: GatewayHandle | null = null;
-  if (typeof gatewayCfg === 'string') {
-    if (env.GATEWAY_TOKEN || env.GATEWAY_PUBLIC_HOST) log(gatewayCfg);
-  } else {
-    gateway = await startGateway({ hub, tokens, ...gatewayCfg, limits: opts.gatewayLimits });
-    hub.setGateway(true);
-    for (const a of hub.listAgents()) if (a.provider === 'grokbot') hub.emit('event', { type: 'agent.updated', agent: a }, { roomId: null });
-  }
+  if (typeof gatewayCfg === 'string' && envSet && opts.gateway === undefined) log(gatewayCfg);
+  const fixed =
+    typeof gatewayCfg !== 'string' ? gatewayCfg : envSet && opts.gateway === undefined ? { invalid: gatewayCfg } : null;
+  const gc = opts.grokConnection ?? {};
+  const envPort = env.GATEWAY_PORT ? Number(env.GATEWAY_PORT) : 4318;
+  const connection = new GrokBotConnectionManager({
+    store,
+    secrets,
+    env,
+    gateway: { hub, tokens, limits: opts.gatewayLimits },
+    port: gc.port ?? (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : 4318),
+    fixed,
+    onGateway: (on, reason) => {
+      hub.setGateway(on, reason || undefined);
+      for (const a of hub.listAgents()) if (a.provider === 'grokbot') hub.emit('event', { type: 'agent.updated', agent: a }, { roomId: null });
+    },
+    onChange: (c) => hub.emit('event', { type: 'grokbot.connection', connection: c }, { roomId: null }),
+    notify: (text) => hub.addNotice('grokbot_connection', text),
+    ngrok: gc.ngrok,
+    apiPorts: gc.apiPorts,
+    selfCheck: gc.selfCheck,
+    startTimeoutMs: gc.startTimeoutMs,
+    watchMs: gc.watchMs,
+  });
+  await connection.init();
 
   return {
     hub,
@@ -178,7 +210,10 @@ export async function createApp(opts: AppOptions): Promise<App> {
     auth,
     server,
     port,
-    gateway,
+    get gateway() {
+      return connection.handle;
+    },
+    connection,
     tokens,
     async close() {
       clearInterval(expiry);
@@ -186,7 +221,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
       tokens.clear();
       ws.close();
       await mcp.close();
-      if (gateway) await gateway.close();
+      await connection.close();
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
       store.close();

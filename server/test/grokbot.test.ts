@@ -616,13 +616,13 @@ describe('Grok Bot availability', () => {
     const r = await t.api<Agent>('POST', '/api/agents', { name: 'Bot A', provider: 'grokbot', webhookUrl: 'https://example.com/hook', webhookKey: KEY_A });
     expect(r.status).toBe(201);
     expect(r.body.status).toBe('unavailable');
-    expect(r.body.statusReason).toBe('The Grok Bot gateway is off for this test');
+    expect(r.body.statusReason).toMatch(/Grok Bot connection is off. Turn it on/);
     expect(t.app.gateway).toBeNull();
     const room = await createRoom(t, { agentIds: [r.body.id] });
     await post(room.id, 'hello');
     await idle(t, room.id);
     const [m] = botMessages(await messages(t, room.id));
-    expect(m).toMatchObject({ status: 'failed', error: 'The Grok Bot gateway is off for this test' });
+    expect(m).toMatchObject({ status: 'failed', error: expect.stringMatching(/Grok Bot connection is off/) });
   });
 
   it('returns 503 when the credential store fails', async () => {
