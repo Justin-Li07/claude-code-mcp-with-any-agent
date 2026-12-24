@@ -374,12 +374,12 @@ describe('Connect Grok Bot: turn off and replace password', () => {
     expect(await screen.findByRole('button', { name: 'Connect Grok Bot' })).toBeInTheDocument();
   });
 
-  it('replace password has one confirmation saying every connector in Grok must be updated', async () => {
+  it('new password has one confirmation saying every connector in Grok must be updated', async () => {
     const { user, d } = setup(waiting);
-    await user.click(await screen.findByRole('button', { name: 'Replace password' }));
-    const dialog = screen.getByRole('alertdialog', { name: 'Replace the password?' });
+    await user.click(await screen.findByRole('button', { name: 'New password' }));
+    const dialog = screen.getByRole('alertdialog', { name: 'Make a new password?' });
     expect(dialog).toHaveTextContent(/Every connector in Grok that uses it must then be updated/);
-    await user.click(within(dialog).getByRole('button', { name: 'Replace password' }));
+    await user.click(within(dialog).getByRole('button', { name: 'New password' }));
     expect(d.calls).toEqual(['new-password']);
     expect(await screen.findByText('Waiting for Grok', { selector: '.gc-pill' })).toBeInTheDocument();
   });
@@ -405,7 +405,7 @@ describe('Connect Grok Bot: set by environment', () => {
     expect(await screen.findByText('Managed outside the app')).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: /turn on by itself/i })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Turn off' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Replace password' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'New password' })).toBeNull();
     // Copy still works: the hub returns the environment's password.
     await user.click(screen.getByRole('button', { name: 'Copy header value' }));
     await waitFor(() => expect(clipboard.text).toBe(PASSWORD));

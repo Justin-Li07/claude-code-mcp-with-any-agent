@@ -529,7 +529,7 @@ function EnvironmentNote() {
     <div className="gc-box gc-box-info">
       <p className="gc-strong">Managed outside the app</p>
       <p>
-        This connection was set up outside the app, so it cannot be turned on or off, or its password replaced, from here. Ask the person
+        This connection was set up outside the app, so it cannot be turned on or off, or given a new password, from here. Ask the person
         who set it up to change it.
       </p>
     </div>
@@ -578,7 +578,7 @@ function Manage({ s, controller }: { s: ConnectionViewState; controller: GrokCon
 
   return (
     <div className="gc-manage">
-      <p className="gc-strong">Turn off or replace the password</p>
+      <p className="gc-strong">Turn off, or make a new password</p>
       {confirm === 'off' ? (
         <Confirm
           title="Turn off the Grok Bot connection?"
@@ -601,9 +601,9 @@ function Manage({ s, controller }: { s: ConnectionViewState; controller: GrokCon
         </Confirm>
       ) : confirm === 'new-password' ? (
         <Confirm
-          title="Replace the password?"
-          confirmLabel="Replace password"
-          busyLabel="Replacing…"
+          title="Make a new password?"
+          confirmLabel="New password"
+          busyLabel="Making a new password…"
           busy={s.busy === 'new-password'}
           onCancel={() => close('new-password')}
           onConfirm={async () => {
@@ -620,14 +620,14 @@ function Manage({ s, controller }: { s: ConnectionViewState; controller: GrokCon
       ) : (
         <div className="tf-actions gc-actions-start">
           <button ref={pwRef} type="button" className="tf-btn" disabled={s.busy !== null} onClick={() => setConfirm('new-password')}>
-            Replace password
+            New password
           </button>
           <button ref={offRef} type="button" className="tf-btn tf-btn-danger" disabled={s.busy !== null} onClick={() => setConfirm('off')}>
             Turn off
           </button>
         </div>
       )}
-      <p className="gc-muted">Turning off stops every Grok Bot from reaching this app. Replacing the password means updating Grok too.</p>
+      <p className="gc-muted">Turning off stops every Grok Bot from reaching this app. A new password means updating Grok too.</p>
     </div>
   );
 }
