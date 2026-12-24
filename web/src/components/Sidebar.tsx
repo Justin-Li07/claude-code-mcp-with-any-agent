@@ -61,7 +61,11 @@ export function Sidebar({ app, route, onNewRoom, onNavigate, onSignOut }: Props)
   const renderNode = (n: RoomNode) => {
     const teams = n.children.map((c) => c.room);
     const active = teams.filter((t) => isTeamActive(t.team!.status)).length;
-    const needsYou = teams.some((t) => t.team!.status === 'paused');
+    const count = (st: string) => teams.filter((t) => t.team!.status === st).length;
+    const working = count('working');
+    const waiting = count('waiting');
+    const paused = count('paused');
+    const needsYou = paused > 0;
     const containsActive = teams.some((t) => t.id === activeId);
     // Open by default while a team still runs or is the open room; ended teams stay folded away.
     const teamsShown = search ? true : (teamsOpen[n.room.id] ?? (active > 0 || containsActive));
@@ -92,8 +96,9 @@ export function Sidebar({ app, route, onNewRoom, onNavigate, onSignOut }: Props)
                 {teamsShown ? '▾' : '▸'}
               </span>
               {teams.length} {teams.length === 1 ? 'team' : 'teams'}
-              {active > 0 && <span className="muted"> · {active} running</span>}
-              {needsYou && <span> · paused</span>}
+              {working > 0 && <span className="muted"> · {working} working</span>}
+              {waiting > 0 && <span className="muted"> · {waiting} waiting</span>}
+              {paused > 0 && <span> · {paused} paused</span>}
             </button>
             {teamsShown && <ul className="room-children">{teams.map(renderTeam)}</ul>}
           </>

@@ -85,8 +85,8 @@ export function TeamPanel({ room }: { room: Room & { team: Team } }) {
         </p>
       )}
       {help && <p className={`team-help ${t.status === 'paused' ? 'team-help-alert' : ''}`}>{help}</p>}
-      <details className="team-goal" open={t.status !== 'finished'}>
-        <summary>Goal</summary>
+      <details className="team-goal">
+        <summary>Goal, written by {t.startedBy.name}</summary>
         <AgentText label={`Written by ${t.startedBy.name}. Not checked by the app.`} text={t.goal} />
       </details>
       {t.summary && (

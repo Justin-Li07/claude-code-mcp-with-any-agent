@@ -126,7 +126,22 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
         </div>
         <div>
           <dt>Room</dt>
-          <dd>{room ? <a href={routeHash({ name: 'room', roomId: room.id })}>{room.name}</a> : <span className="muted">Deleted room</span>}</dd>
+          <dd>
+            {room ? (
+              <a href={routeHash({ name: 'room', roomId: room.id })} className={room.team ? 'sys-ref' : undefined}>
+                {room.team ? (
+                  <>
+                    <span className="sys-ref-kind">Team</span>
+                    <q className="sys-ref-name">{room.name}</q>
+                  </>
+                ) : (
+                  room.name
+                )}
+              </a>
+            ) : (
+              <span className="muted">Deleted room</span>
+            )}
+          </dd>
         </div>
         <div>
           <dt>Asked at</dt>

@@ -89,3 +89,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.team-tag-title {
+  margin-right: 8px;
+  vertical-align: middle;
+  font-size: 0.65rem;
+}

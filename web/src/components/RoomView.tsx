@@ -90,6 +90,11 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
       <header className="room-header">
         <div className="room-title-row">
           <h1 id="room-title" className="room-title">
+            {room.team && (
+              <span className="team-tag team-tag-title" title="A team room. Its name was written by an agent.">
+                Team
+              </span>
+            )}
             {room.name}
           </h1>
           <span className={`badge ${room.access === 'edit' ? 'badge-warn' : 'badge-muted'}`} title={room.access === 'edit' ? 'Agents can change files in this folder, and are set to keep changes inside it. They can read other files on this computer.' : 'Agents can look but are set not to change anything. They can read other files on this computer.'}>
@@ -161,7 +166,7 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
         }
       />
 
-      {room.paused && (
+      {room.paused && !room.team && (
         <div className="banner banner-info paused-banner" role="status">
           <strong>Paused.</strong> Agents took 8 turns in a row. Your next message resumes the room.
         </div>

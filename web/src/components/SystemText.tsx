@@ -46,6 +46,10 @@ export function SystemText({ text }: { text: string }) {
       continue;
     }
     const room = app?.rooms.find((r) => r.id === id);
+    // "Team room_x was stopped": the chip already says Team, so drop the hub's word before it.
+    if (room?.team && typeof parts[parts.length - 1] === 'string') {
+      parts[parts.length - 1] = (parts[parts.length - 1] as string).replace(/\bTeam $/, '');
+    }
     if (!room) {
       parts.push(
         <code key={at} className="sys-id" title={app ? 'This room no longer exists' : undefined}>

@@ -262,7 +262,13 @@ export class AppController {
   /** The hub said 401 not_signed_in. Stops the live feed; main.tsx also calls this from the API's onSignedOut. */
   signedOut() {
     this.socket.dispose();
-    this.store.update((s) => (s.auth === 'signedOut' ? s : { ...s, auth: 'signedOut' }));
+    this.queued = [];
+    // Nothing from the session stays in memory or on screen (such as the approval count in the tab title).
+    this.store.update((s) =>
+      s.auth === 'signedOut'
+        ? s
+        : { ...s, auth: 'signedOut', agents: [], rooms: [], approvals: [], approvalHistoryLoaded: false, notices: [], loaded: false },
+    );
   }
 
   dispose() {
@@ -276,8 +282,7 @@ export class AppController {
       await this.api.signOut();
     } finally {
       this.signedOut();
-      // Nothing from the session stays on screen.
-      this.store.update((s) => ({ ...s, agents: [], rooms: [], approvals: [], approvalHistoryLoaded: false, notices: [], loaded: false, signInFailed: null }));
+      this.store.update((s) => ({ ...s, signInFailed: null }));
     }
   }
 
