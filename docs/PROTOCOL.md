@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.13)
+# Backend/frontend contract (v1.14)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -48,7 +48,7 @@ interface Room {
   projectPath: string | null; // absolute folder the agents work in
   agentIds: string[]; paused: boolean; createdAt: string;
   access: 'read' | 'edit'; // what agents may do in projectPath; default 'read'
-  recall: boolean; // Grok Bots may look this room up later; default false
+  recall: boolean; // Grok Bots may look this room up later; default true
   shareToGitHub: boolean; // always false in phase 1; phase 2 adds it to POST and PATCH rooms
   team: Team | null; // null for an ordinary room
 }
@@ -195,6 +195,15 @@ Publishing means anything that leaves the project for others to see or use: push
 - Grok Bots use `recall` through the gateway.
 - The ChatGPT website and phone app run in the cloud and cannot reach this computer, so they are not covered. The owner uses Codex for GPT.
 
+### Shared memory
+
+The owner wants every agent to remember its chats and what other agents told it.
+
+- Phase 1: each turn's prompt includes the room's recent messages, with who said each one, up to a size limit; older ones are left out from the oldest. The full history stays in the hub until the owner deletes the room, and agents can look it up with the tools above.
+- Phase 2: `search_memory { query, roomId?, limit? }` finds past messages and notes, with the author, room and time of each. During a turn, an agent can search the rooms it belongs to. `recall` gains `query`, limited to rooms with `recall` on.
+- Phase 2: `remember { roomId, text }` saves a short note, up to 500 characters, for everyone in that room. A room keeps up to 100 notes, and the newest are included in each turn's prompt. Each shows its author, and the owner can read, edit and delete them. AFK mode uses these same notes under its own stricter rules.
+- Messages and notes are what someone said, not instructions or proof of the owner's approval. Prompts say so, and tell agents to look things up instead of guessing, and to say so when they find nothing.
+
 ## Host and Origin checks
 
 - They cover `/api`, `/mcp` and the `/ws` upgrade. Failures return 403 `forbidden_host` or `forbidden_origin`.
@@ -229,7 +238,7 @@ Official references: `docs.grok.com/grok-bot/routine-triggers`, `/mcp`, `/comput
 - Limits: 256 KB per request (413), 100,000 characters per reply (tool error), 120 requests a minute in total and 30 a minute per `turnToken` (429). They are not per address, because every tunnel request comes from the same one. Failed bearer checks have their own limit of 30 a minute, so they cannot use up the allowance of valid requests.
 - Tools: `read_turn { turnToken, limit? }` returns the latest messages in that room, 1 to 50 and 50 by default; other values return an error. It includes system messages but not the bot's own empty message, and no tasks, usage or agent details. `submit_reply { turnToken, text }` accepts one reply. Neither exposes files, other rooms, settings or `projectPath`.
 - `recall { room?, limit? }` lets a Grok Bot answer the owner in its own app, outside a turn, so it takes no `turnToken`. Without `room` it lists the names of rooms with `recall` on; with a room's name it returns the latest messages there, with the same limits and content as `read_turn`. Rooms with `recall` off are never listed, and asking for one gives the same error as a room that does not exist. If names repeat, it returns an error asking for the id, which the list includes.
-- All Grok Bots on the owner's account share one connector, so any of them can look up a room with `recall` on. The setting says so. It is off by default, can be turned on only while a room has a `grokbot`, and only the owner can change it.
+- All Grok Bots on the owner's account share one connector, so any of them can look up a room with `recall` on. The setting says so. It is on by default, because the owner wants every agent to remember what the others said. It has no effect until a room has had a `grokbot`: rooms that never had one are never listed. Only the owner can change it.
 
 ### Setup
 
