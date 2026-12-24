@@ -2,7 +2,7 @@ import { useEffect, useMemo } from 'react';
 import type { Api } from '../../api/client';
 import type { AppController } from '../../state/appController';
 import { GrokConnectionController, type GrokConnectionDeps } from './connectionController';
-import { GrokPairingController, type GrokPairingDeps } from './pairingController';
+import { GrokPairingController, localPairingMemory, type GrokPairingDeps } from './pairingController';
 
 /** Deps for the Grok Bot connection from the REST client and the app-wide live feed. */
 export function grokConnectionDeps(api: Api, app: AppController): GrokConnectionDeps {
@@ -80,7 +80,7 @@ export function grokPairingDeps(api: Api, app: AppController): GrokPairingDeps {
 }
 
 export function useGrokPairingController(api: Api, app: AppController, connection: GrokConnectionController): GrokPairingController {
-  const c = useMemo(() => new GrokPairingController(grokPairingDeps(api, app), connection), [api, app, connection]);
+  const c = useMemo(() => new GrokPairingController(grokPairingDeps(api, app), connection, Date.now, localPairingMemory()), [api, app, connection]);
   useEffect(() => {
     c.start();
     return () => c.stop();

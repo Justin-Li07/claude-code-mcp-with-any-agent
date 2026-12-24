@@ -24,6 +24,35 @@ export interface GrokPairingDeps {
   subscribe(cb: (e: PairingEvent) => void): () => void;
 }
 
+/** Where the ids of waiting bots are remembered (ids only). */
+export interface PairingMemory {
+  load(): string[];
+  save(ids: string[]): void;
+}
+
+/** Remembers ids in localStorage, shared by this origin's tabs. Ids are not secret; nothing else is kept. */
+export function localPairingMemory(key = 'tessera.grokbot.waiting'): PairingMemory {
+  const ls = () => (typeof localStorage === 'undefined' ? null : localStorage);
+  return {
+    load() {
+      try {
+        const v = JSON.parse(ls()?.getItem(key) ?? '[]');
+        return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && /^pending-[\w-]{1,80}$/.test(x)).slice(0, 10) : [];
+      } catch {
+        return [];
+      }
+    },
+    save(ids) {
+      try {
+        if (ids.length) ls()?.setItem(key, JSON.stringify(ids.slice(0, 10)));
+        else ls()?.removeItem(key);
+      } catch {
+        // Storage may be full or turned off: the note after a restart is then not shown.
+      }
+    },
+  };
+}
+
 /** Why the last message stopped working. */
 export type WindowEnd = 'used' | 'expired' | 'closed' | 'restart';
 
@@ -132,11 +161,38 @@ export class GrokPairingController {
     private readonly deps: GrokPairingDeps,
     private readonly connection: GrokConnectionController | null,
     private readonly now: () => number = Date.now,
-  ) {}
+    /**
+     * Which bots this app last saw waiting: ids only, never names, keys or pasted text. A restart of
+     * the app also ends the browser session (and signing in again loads the page), so this is how the
+     * page can say afterwards that waiting bots were dropped.
+     */
+    private readonly memory: PairingMemory | null = null,
+  ) {
+    if (memory) {
+      let last: string | null = null;
+      this.store.subscribe(() => {
+        const ids = this.store.get().pending.map((p) => p.id);
+        const key = ids.join(',');
+        if (key !== last) {
+          last = key;
+          memory.save(ids);
+        }
+      });
+    }
+  }
+
+  /** Ids remembered from before this page part started, to compare with on the first fetch. */
+  private remembered: string[] = [];
 
   start() {
     this.users++;
     if (this.users > 1) return;
+    const before = this.memory?.load() ?? [];
+    if (before.length && !this.store.get().pending.length) {
+      // Signed in again (perhaps after a restart): compare with what was waiting before.
+      this.remembered = before;
+      this.reconnecting = true;
+    }
     this.unsub = this.deps.subscribe((e) => this.onEvent(e));
     void this.refresh();
   }
@@ -155,14 +211,20 @@ export class GrokPairingController {
       this.reconnecting = false;
       this.store.update((s) => {
         const ids = new Set(pending.map((p) => p.id));
-        const lost = s.pending.filter((p) => !ids.has(p.id) && !this.acting.has(p.id));
+        const lost: { id: string; name: string | null }[] = [
+          ...s.pending.map((p) => ({ id: p.id, name: p.name as string | null })),
+          ...this.remembered.filter((id) => !s.pending.some((p) => p.id === id)).map((id) => ({ id, name: null })),
+        ].filter((p) => !ids.has(p.id) && !this.acting.has(p.id));
+        this.remembered = [];
         const windowLost = s.invite?.open && !invite.open && !this.expired(s.invite);
         const next: PairingViewState = { ...s, invite, pending, loadError: null };
         if (restart && lost.length) {
           next.dropped =
-            lost.length === 1
-              ? `The app restarted, so “${shortName(lost[0]!.name)}”, which was waiting to join, was dropped. Press Add Grok Bot and send the new message to it again.`
-              : 'The app restarted, so the bots that were waiting to join were dropped. Press Add Grok Bot and send the new message to each of them again.';
+            lost.length === 1 && lost[0]!.name !== null
+              ? `“${shortName(lost[0]!.name)}”, which was waiting to join, is no longer waiting. A restart of the app drops waiting bots. Press Add Grok Bot and send the new message to it again.`
+              : lost.length === 1
+                ? 'A Grok Bot that was waiting to join is no longer waiting. A restart of the app drops waiting bots. Press Add Grok Bot and send the new message to it again.'
+                : 'The bots that were waiting to join are no longer waiting. A restart of the app drops waiting bots. Press Add Grok Bot and send the new message to each of them again.';
         }
         if (s.message && !invite.open) {
           next.message = null;

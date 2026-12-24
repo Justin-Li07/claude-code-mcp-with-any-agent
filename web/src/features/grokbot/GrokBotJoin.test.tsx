@@ -4,7 +4,7 @@ import { ApiError } from '../../api/client';
 import type { Agent, GrokBotConnection, GrokBotInvite, PendingGrokBot, Room } from '../../api/types';
 import { GrokBotJoin, timeLeft } from './GrokBotJoin';
 import { GrokConnectionController, type ClipboardLike, type GrokConnectionDeps } from './connectionController';
-import { GrokPairingController, type GrokPairingDeps, type PairingEvent } from './pairingController';
+import { GrokPairingController, localPairingMemory, type GrokPairingDeps, type PairingEvent } from './pairingController';
 
 const KEY = 'whk_SECRETkey0123456789abcdefXYZ';
 const URL_ = 'https://hooks.grok.example/routines/abc123';
@@ -327,7 +327,24 @@ describe('Add Grok Bot by one message (contract v1.22)', () => {
     await screen.findByRole('listitem');
     f.setPending([]);
     f.push(null);
-    expect(await screen.findByText(/The app restarted, so “Research bot”, which was waiting to join, was dropped/)).toBeInTheDocument();
+    expect(await screen.findByText(/“Research bot”, which was waiting to join, is no longer waiting. A restart of the app drops waiting bots/)).toBeInTheDocument();
+  });
+
+  it('after signing in again on a new page (a restart ends the session), says a waiting bot was dropped', async () => {
+    const f = fakePairing();
+    const memory = localPairingMemory('test.waiting');
+    const first = new GrokPairingController(f.deps, null, Date.now, memory);
+    f.setPending([pend({ name: 'Secretive bot' })]);
+    first.start();
+    await waitFor(() => expect(memory.load()).toEqual(['pending-1']));
+    // Only the id is stored: no name.
+    expect(localStorage.getItem('test.waiting')).not.toContain('Secretive');
+    first.stop();
+    f.setPending([]);
+    const second = new GrokPairingController(f.deps, null, Date.now, memory);
+    render(<GrokBotJoin pairing={second} pendingOnly />);
+    expect(await screen.findByText(/A Grok Bot that was waiting to join is no longer waiting. A restart of the app drops waiting bots/)).toBeInTheDocument();
+    await waitFor(() => expect(localStorage.getItem('test.waiting')).toBeNull());
   });
 
   it('a bot that waited 24 hours is explained', async () => {

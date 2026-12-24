@@ -13,5 +13,5 @@ export {
 export { grokConnectionDeps, useGrokConnectionController } from './ConnectedGrokBot';
 export { ERROR_HELP, errorHelp, plainAgentReason, plainText, looksLikeServerUrl } from './help';
 export { GrokBotJoin, timeLeft, type GrokBotJoinProps } from './GrokBotJoin';
-export { GrokPairingController, pasteErrorText, missingText, type GrokPairingDeps, type PairingEvent, type PairingViewState } from './pairingController';
+export { GrokPairingController, localPairingMemory, pasteErrorText, missingText, type PairingMemory, type GrokPairingDeps, type PairingEvent, type PairingViewState } from './pairingController';
 export { grokPairingDeps, useGrokPairingController } from './ConnectedGrokBot';

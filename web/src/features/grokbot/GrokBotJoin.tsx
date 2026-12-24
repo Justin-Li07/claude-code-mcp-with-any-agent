@@ -76,7 +76,7 @@ export function GrokBotJoin(props: GrokBotJoinProps) {
             <p>
               Press <strong>Add Grok Bot</strong>. The app copies a short message. Paste it to your bot in a chat in Grok, and the bot
               asks to join here. Your bot needs the <strong>Agent hub</strong> connector in Grok first; the Grok Bot connection part
-              shows how, once.
+              shows how, once. Bots waiting to join are dropped if the app restarts.
             </p>
           ) : null}
           <div className="tf-actions gc-actions-start">
