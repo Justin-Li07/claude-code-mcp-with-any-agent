@@ -286,7 +286,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     const isControl = controls && path.startsWith('/__fake/');
     let status = 500;
     if (!isApi && !isControl && options.staticDir && (method === 'GET' || method === 'HEAD')) {
-      status = await serveStatic(options.staticDir, path, res);
+      status = await serveStatic(options.staticDir, path, res, contentSecurityPolicy(port));
       log(`${method} ${path} ${status}`);
       return;
     }
@@ -441,7 +441,25 @@ const MIME: Record<string, string> = {
 };
 
 /** Serve a file from `dir`, never outside it. Unknown paths get index.html (hash routes need no fallback, but it is harmless). */
-async function serveStatic(dir: string, path: string, res: ServerResponse): Promise<number> {
+/**
+ * The policy the built app runs under, the same as the hub's: no inline or eval'd scripts, no
+ * inline styles, nothing from other origins, connections only to this address, no frames.
+ */
+export function contentSecurityPolicy(port: number): string {
+  return [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "img-src 'self'",
+    `connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}`,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
+
+async function serveStatic(dir: string, path: string, res: ServerResponse, csp: string): Promise<number> {
   const root = resolve(dir);
   let rel: string;
   try {
@@ -457,7 +475,12 @@ async function serveStatic(dir: string, path: string, res: ServerResponse): Prom
   }
   try {
     const body = await readFile(file);
-    res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
+    res.writeHead(200, {
+      'Content-Type': MIME[extname(file)] ?? 'application/octet-stream',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': csp,
+      'Referrer-Policy': 'no-referrer',
+    });
     res.end(body);
     return 200;
   } catch {

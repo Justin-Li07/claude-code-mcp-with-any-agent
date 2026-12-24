@@ -56,8 +56,12 @@ export function SignedOutScreen({ failed, onCheckAgain }: { failed: AppState['si
           </div>
         )}
         <p>
-          Tessera opens only from a sign-in link made on this computer, so other programs cannot act as you. The hub opens one
-          in your browser when it starts.
+          Tessera opens only from a sign-in link made on this computer, so other programs cannot act as you. Closing or
+          restarting the app signs every browser out.
+        </p>
+        <p>
+          If you just started the app again, it has already opened a new sign-in link in your browser. Once that link is used,
+          this page signs in by itself.
         </p>
         <h2>To open a new link</h2>
         <ol className="signin-steps">
@@ -73,7 +77,7 @@ export function SignedOutScreen({ failed, onCheckAgain }: { failed: AppState['si
           </li>
         </ol>
         <p className="muted">A link works once, for 5 minutes.</p>
-        <p className="muted">If you already signed in in another tab, this page notices when you come back to it.</p>
+        <p className="muted">If you sign in in another tab, this page follows.</p>
         <button type="button" className="btn" onClick={() => void check()} disabled={checking}>
           {checking ? 'Checking…' : 'Check again'}
         </button>

@@ -28,9 +28,7 @@ export function GrokBotWaiting({ since, now }: { since: string; now?: () => numb
       </div>
       <div className="grokbot-wait-meta">
         <span>Waiting {formatElapsed(elapsed)}</span>
-        <span className="grokbot-bar" aria-hidden="true">
-          <span style={{ width: `${pct}%` }} />
-        </span>
+        <progress className="grokbot-bar" aria-hidden="true" max={100} value={Math.round(pct)} />
         <span>up to 10m</span>
       </div>
     </div>

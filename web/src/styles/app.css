@@ -403,6 +403,17 @@ kbd {
   letter-spacing: 0.02em;
   user-select: none;
 }
+.avatar-20 { width: 20px; height: 20px; font-size: 7.6px; }
+.avatar-22 { width: 22px; height: 22px; font-size: 8.36px; }
+.avatar-28 { width: 28px; height: 28px; font-size: 10.64px; }
+.avatar-32 { width: 32px; height: 32px; font-size: 12.16px; }
+.avatar-claude { background: var(--t-provider-claude); }
+.avatar-gemini { background: var(--t-provider-gemini); }
+.avatar-grok { background: var(--t-provider-grok); }
+.avatar-grokbot { background: var(--t-provider-grokbot); }
+.avatar-gpt { background: var(--t-provider-gpt); }
+.avatar-mock { background: var(--t-provider-mock); }
+.avatar-user { background: var(--t-provider-user); }
 .avatar-all {
   width: 22px;
   height: 22px;
@@ -836,15 +847,23 @@ kbd {
 .grokbot-bar {
   flex: 1;
   height: 4px;
+  border: 0;
   border-radius: 2px;
   background: var(--t-surface-3);
   overflow: hidden;
+  appearance: none;
+  -webkit-appearance: none;
+  color: var(--t-provider-grokbot);
 }
-.grokbot-bar span {
-  display: block;
-  height: 100%;
+.grokbot-bar::-webkit-progress-bar {
+  background: var(--t-surface-3);
+}
+.grokbot-bar::-webkit-progress-value {
   background: var(--t-provider-grokbot);
   transition: width 1s linear;
+}
+.grokbot-bar::-moz-progress-bar {
+  background: var(--t-provider-grokbot);
 }
 .jump-latest {
   position: sticky;

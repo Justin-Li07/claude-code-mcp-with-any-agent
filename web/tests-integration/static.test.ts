@@ -28,6 +28,19 @@ describe('fake hub serving the built app', () => {
     expect(health.status).toBe(200);
   });
 
+  it('serves the app under the strict policy, with no cookie', async () => {
+    const index = await fetch(server.url + '/');
+    const csp = index.headers.get('content-security-policy') ?? '';
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).toContain("style-src 'self'");
+    expect(csp).not.toContain('unsafe-inline');
+    expect(csp).not.toContain('unsafe-eval');
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("object-src 'none'");
+    expect(index.headers.get('set-cookie')).toBeNull();
+  });
+
   it('never serves files outside the folder', async () => {
     const res = await fetch(server.url + '/..%2f..%2fpackage.json');
     expect(res.status).toBe(404);
