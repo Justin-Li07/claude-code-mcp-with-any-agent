@@ -1,10 +1,12 @@
-// In-memory model of the hub for docs/PROTOCOL.md v1.6, phase 1 (no Teams).
+// In-memory model of the hub for docs/PROTOCOL.md: phase 1 (v1.6 plus fixes) and phase 2 (v1.18:
+// teams, approvals with diffs, sign-in, free keys, notes, notices, webAccess). No AFK mode.
 // It keeps the contract's rules for rooms, messages, turn-taking, stop, pause and Grok Bots,
 // with timings that tests can shorten. Nothing is stored on disk.
 
 import { randomBytes } from 'node:crypto';
-import type { Agent, HubEvent, Message, Provider, Room, Task, Usage } from '../src/api/types';
+import type { Agent, Approval, ApprovalDiff, ApprovalDiffFile, HubEvent, Message, Note, Notice, Provider, Room, Task, Usage } from '../src/api/types';
 import { buildSeed } from './seed';
+import { EXPIRED_SIGN_IN_CODE } from './seed2';
 import { chunkText, parseMentions, slugifyAgentId, validProjectPath, webhookHostOf } from './util';
 
 export interface HubOptions {
@@ -26,8 +28,16 @@ export interface HubOptions {
   seed?: boolean;
   /** Whether the Grok Bot gateway is "on". Default true. */
   gatewayOn?: boolean;
-  /** Log sink. Lines never contain keys, webhook URLs or turn tokens. */
+  /** Log sink. Lines never contain keys, webhook URLs, turn tokens, sign-in codes or session ids. */
   log?: (line: string) => void;
+  /** Phase 2: /api (except health and session) and /ws need the session cookie. Default false. */
+  requireSignIn?: boolean;
+  /** How long a sign-in code lasts. Default 5 minutes. */
+  signInCodeMs?: number;
+  /** Teams working at once; the rest wait. Default 4 (MAX_ACTIVE_TEAMS). */
+  maxActiveTeams?: number;
+  /** At most one recall_used notice per room in this time. Default 10 minutes. */
+  recallNoticeMs?: number;
 }
 
 export class HubError extends Error {
@@ -65,7 +75,10 @@ interface RoomRuntime {
 }
 
 const BUILTIN_PROVIDERS: Provider[] = ['claude', 'gemini', 'grok', 'grokbot', 'gpt'];
-const DIRECTIVE = /\[mock:(say|loop|slow|fail)(?:\s+([^\]]*))?\]/;
+const DIRECTIVE = /\[mock:(say|loop|slow|fail|remember|approval|share)(?:\s+([^\]]*))?\]/;
+const MAX_NOTES = 100;
+const MAX_NOTE_LENGTH = 500;
+const MAX_NOTICES = 50;
 
 export class FakeHub {
   readonly opts: Required<Omit<HubOptions, 'log'>> & { log: (line: string) => void };
@@ -88,6 +101,23 @@ export class FakeHub {
   private closed = false;
   /** Testing switch: the credential store is down. */
   credentialStoreDown = false;
+  // Phase 2
+  /** Agents with a free API key. Only the fact is kept: the fake throws the key away. */
+  private freeKeys = new Set<string>();
+  private approvals = new Map<string, Approval>();
+  private diffs = new Map<string, ApprovalDiff>();
+  private failOnApprove = new Set<string>();
+  /** room id -> notes, oldest first. */
+  private notes = new Map<string, Note[]>();
+  /** Newest first. */
+  private notices: Notice[] = [];
+  /** Team rooms whose worktree has uncommitted changes. */
+  private uncommitted = new Set<string>();
+  /** Sign-in code -> expiry time. Used codes are removed. Never logged. */
+  private signInCodes = new Map<string, number>();
+  /** Session ids from the cookie. Never logged. */
+  private sessions = new Set<string>();
+  private recallNoticeAt = new Map<string, number>();
   readonly startedAt = new Date().toISOString();
 
   constructor(options: HubOptions = {}) {
@@ -101,6 +131,10 @@ export class FakeHub {
       mockAgents: true,
       seed: true,
       gatewayOn: true,
+      requireSignIn: false,
+      signInCodeMs: 5 * 60_000,
+      maxActiveTeams: 4,
+      recallNoticeMs: 10 * 60_000,
       // Skip undefined values so unset environment variables keep the defaults.
       ...Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined)),
       log: options.log ?? ((line) => console.log(line)),
@@ -147,6 +181,22 @@ export class FakeHub {
     }
     for (const m of s.messages) this.messages.get(m.roomId)?.push(m);
     for (const t of s.tasks) this.tasks.set(t.id, t);
+    const p2 = s.phase2;
+    for (const a of p2.approvals) this.approvals.set(a.id, a);
+    for (const [id, d] of Object.entries(p2.diffs)) this.diffs.set(id, d);
+    for (const id of p2.failOnApprove) this.failOnApprove.add(id);
+    for (const n of p2.notes) {
+      if (!this.notes.has(n.roomId)) this.notes.set(n.roomId, []);
+      this.notes.get(n.roomId)!.push(n);
+    }
+    this.notices = p2.notices.slice();
+    for (const id of p2.uncommitted) this.uncommitted.add(id);
+    for (const id of p2.freeKeyAgents) if (this.agents.has(id)) this.freeKeys.add(id);
+    for (const [id, n] of Object.entries(p2.teamTurns)) {
+      const rt = this.runtime.get(id);
+      if (rt) rt.turnCount = n;
+    }
+    this.signInCodes.set(EXPIRED_SIGN_IN_CODE, Date.now() - 60_000);
   }
 
   private nextId(prefix: string) {
@@ -180,6 +230,7 @@ export class FakeHub {
       statusReason: unavailable ? statusReason : null,
       busyRoomIds,
       hasWebhookKey: a.provider === 'grokbot' && this.webhooks.has(id),
+      hasFreeApiKey: this.freeKeys.has(id),
     };
   }
 
@@ -210,6 +261,7 @@ export class FakeHub {
     } else if (hasHook) {
       throw new HubError(400, 'invalid_webhook', 'Webhook settings are for Grok Bot agents only');
     }
+    const freeKey = this.checkFreeKey(provider, body);
     const id = slugifyAgentId(name, provider, (x) => this.usedAgentIds.has(x));
     this.usedAgentIds.add(id);
     this.agents.set(id, {
@@ -228,6 +280,7 @@ export class FakeHub {
       },
     });
     if (provider === 'grokbot') this.webhooks.set(id, { url: body.webhookUrl as string, key: body.webhookKey as string });
+    if (freeKey) this.freeKeys.add(id);
     this.opts.log(`agent created: ${id} (${provider})`);
     this.emitAgent(id);
     return this.getAgent(id);
@@ -245,6 +298,7 @@ export class FakeHub {
     }
     if (body.model !== undefined) next.model = modelOf(body.model);
     if (body.instructions !== undefined) next.instructions = typeof body.instructions === 'string' ? body.instructions : '';
+    const freeKey = this.checkFreeKey(next.provider, body);
     let hook: { url: string; key: string } | null = null;
     if (body.webhookUrl !== undefined || body.webhookKey !== undefined) {
       if (next.provider !== 'grokbot') throw new HubError(400, 'invalid_webhook', 'Webhook settings are for Grok Bot agents only');
@@ -269,6 +323,7 @@ export class FakeHub {
     }
     s.agent = next;
     if (hook) this.webhooks.set(id, hook);
+    if (freeKey) this.freeKeys.add(id);
     this.opts.log(`agent updated: ${id}`);
     this.emitAgent(id);
     return this.getAgent(id);
@@ -296,6 +351,7 @@ export class FakeHub {
     }
     this.agents.delete(id);
     this.webhooks.delete(id);
+    this.freeKeys.delete(id);
     this.opts.log(`agent deleted: ${id}`);
     this.emit({ type: 'agent.deleted', agentId: id }, { kind: 'app' });
   }
@@ -351,7 +407,8 @@ export class FakeHub {
       paused: false,
       createdAt: new Date().toISOString(),
       access,
-      shareToGitHub: false,
+      shareToGitHub: body.shareToGitHub === undefined ? false : this.checkBool(body.shareToGitHub, 'shareToGitHub'),
+      webAccess: body.webAccess === undefined ? true : this.checkBool(body.webAccess, 'webAccess'),
       team: null,
     };
     this.rooms.set(id, room);
@@ -373,6 +430,8 @@ export class FakeHub {
     }
     if (body.agentIds !== undefined) next.agentIds = this.checkAgentIds(body.agentIds);
     if (body.access !== undefined) next.access = this.checkAccess(body.access);
+    if (body.shareToGitHub !== undefined) next.shareToGitHub = this.checkBool(body.shareToGitHub, 'shareToGitHub');
+    if (body.webAccess !== undefined) next.webAccess = this.checkBool(body.webAccess, 'webAccess');
     const removed = room.agentIds.filter((a) => !next.agentIds.includes(a));
     const rt = this.runtime.get(id)!;
     if (removed.length) {
@@ -386,16 +445,37 @@ export class FakeHub {
 
   deleteRoom(id: string) {
     this.room(id);
+    // Deleting a parent deletes its team rooms too, refused if any has uncommitted changes.
+    const ids = [...this.teamRoomsOf(id).map((r) => r.id), id];
+    const dirty = ids.find((x) => this.uncommitted.has(x));
+    if (dirty)
+      throw new HubError(409, 'uncommitted_changes', `The team worktree for ${this.rooms.get(dirty)?.name ?? dirty} has uncommitted changes, so nothing was deleted`);
+    for (const x of ids) this.deleteOneRoom(x);
+  }
+
+  private deleteOneRoom(id: string) {
     const rt = this.runtime.get(id)!;
     rt.queue = [];
     if (rt.running) this.cancelRunning(id, 'stopped');
+    this.expireApprovals([id]);
+    const room = this.rooms.get(id)!;
     this.rooms.delete(id);
     this.runtime.delete(id);
     this.messages.delete(id);
     this.usage.delete(id);
+    this.notes.delete(id);
     for (const [tid, t] of this.tasks) if (t.roomId === id) this.tasks.delete(tid);
     this.opts.log(`room deleted: ${id}`);
     this.emit({ type: 'room.deleted', roomId: id }, { kind: 'app', roomId: id });
+    // Helpers are deleted with their team's room, not when the team finishes.
+    for (const [aid, a] of [...this.agents]) {
+      if (a.agent.teamRoomId === id) {
+        this.agents.delete(aid);
+        this.freeKeys.delete(aid);
+        this.emit({ type: 'agent.deleted', agentId: aid }, { kind: 'app' });
+      }
+    }
+    if (room.team) this.promoteWaitingTeams();
   }
 
   // ---------------------------------------------------------------- messages
@@ -463,6 +543,11 @@ export class FakeHub {
     }
     const rt = this.runtime.get(roomId)!;
     rt.turnCount = 0;
+    // A message from the owner continues a team paused at its turn limit.
+    if (room.team && room.team.status === 'paused') {
+      room.team.status = this.workingTeamCount() < this.opts.maxActiveTeams ? 'working' : 'waiting';
+      this.emitRoomUpdated(room);
+    }
     if (room.paused) {
       room.paused = false;
       this.emitRoomUpdated(room);
@@ -522,6 +607,7 @@ export class FakeHub {
     const room = this.rooms.get(roomId);
     const rt = this.runtime.get(roomId);
     if (!room || !rt || rt.running || room.paused || rt.queue.length === 0) return;
+    if (room.team && room.team.status !== 'working') return; // waiting, paused, finished or stopped
     const head = rt.queue[0];
     const agent = this.agentView(head.agentId);
     if (!agent || !room.agentIds.includes(head.agentId)) {
@@ -585,7 +671,18 @@ export class FakeHub {
     };
     u.set(agentId, next);
     this.emitRoom(roomId, { type: 'usage.updated', usage: { ...next } });
-    if (rt.turnCount >= this.opts.pauseAfter) {
+    if (room.team) {
+      // A team's turnLimit replaces the 8-turn pause.
+      if (rt.turnCount >= room.team.turnLimit && room.team.status === 'working') {
+        rt.queue = [];
+        room.team.status = 'paused';
+        this.emitRoomUpdated(room);
+        this.system(roomId, `Paused after ${room.team.turnLimit} turns, the team turn limit. Send a message here to continue.`);
+        this.systemIfRoom(room.team.parentRoomId, `Team ${room.name} paused at its turn limit.`);
+        this.promoteWaitingTeams();
+        return;
+      }
+    } else if (rt.turnCount >= this.opts.pauseAfter) {
       rt.queue = [];
       room.paused = true;
       this.emitRoomUpdated(room);
@@ -600,6 +697,9 @@ export class FakeHub {
     const d = DIRECTIVE.exec(source);
     const room = this.rooms.get(roomId)!;
     if (d?.[1] === 'say') return { text: d[2] ?? '', mode: 'normal' };
+    if (d?.[1] === 'remember') return { text: this.agentRemember(roomId, agent, d[2] ?? ''), mode: 'normal' };
+    if (d?.[1] === 'approval') return { text: this.agentRequestApproval(roomId, agent, d[2] ?? ''), mode: 'normal' };
+    if (d?.[1] === 'share') return { text: this.agentShareBranch(roomId, agent, d[2] ?? ''), mode: 'normal' };
     if (d?.[1] === 'fail') return { text: 'Working on it', mode: 'fail' };
     if (d?.[1] === 'loop') {
       const other =
@@ -734,10 +834,19 @@ export class FakeHub {
   // ---------------------------------------------------------------- stop
 
   stopRoom(roomId: string) {
-    this.room(roomId);
+    const room = this.room(roomId);
     const rt = this.runtime.get(roomId)!;
     rt.queue = [];
     if (rt.running) this.cancelRunning(roomId, 'stopped');
+    // Approvals expire when the room is stopped; stopping a room also stops the teams it started.
+    this.expireApprovals([roomId]);
+    if (room.team && (room.team.status === 'working' || room.team.status === 'waiting' || room.team.status === 'paused')) {
+      room.team.status = 'stopped';
+      this.emitRoomUpdated(room);
+      this.systemIfRoom(room.team.parentRoomId, `Team ${room.name} stopped without finishing.`);
+      this.promoteWaitingTeams();
+    }
+    for (const t of this.teamRoomsOf(roomId)) this.stopRoom(t.id);
   }
 
   private cancelRunning(roomId: string, status: 'stopped') {
@@ -833,6 +942,436 @@ export class FakeHub {
   /** For tests: whether any turn is running or queued anywhere. */
   idle(): boolean {
     return [...this.runtime.values()].every((rt) => !rt.running && rt.queue.length === 0);
+  }
+
+  // ================================================================ phase 2
+
+  private checkBool(v: unknown, name: string): boolean {
+    if (typeof v !== 'boolean') throw new HubError(400, 'invalid_' + name, `${name} must be true or false`);
+    return v;
+  }
+
+  /** Returns true if the body carries a valid free key. The key itself is not kept anywhere. */
+  private checkFreeKey(provider: Provider, body: Record<string, unknown>): boolean {
+    if (body.apiKey === undefined) return false;
+    if (body.apiKeyIsFree !== true)
+      throw new HubError(400, 'key_not_marked_free', 'A key must be marked free (apiKeyIsFree: true). The hub treats every other key as paid.');
+    if (typeof body.apiKey !== 'string' || !body.apiKey.trim()) throw new HubError(400, 'invalid_api_key', 'The key cannot be empty');
+    if (provider === 'grokbot' || provider === 'mock')
+      throw new HubError(400, 'invalid_api_key', 'Free keys are for local command-line agents only');
+    if (this.credentialStoreDown) throw new HubError(503, 'credential_store_unavailable', 'The credential store is not available');
+    return true;
+  }
+
+  private systemIfRoom(roomId: string, text: string) {
+    if (this.rooms.has(roomId)) this.system(roomId, text);
+  }
+
+  // ---------------------------------------------------------------- sign-in
+
+  /** A new single-use code, valid for signInCodeMs. `notify`: as if made by the server/ command. */
+  createSignInCode(notify = false): string {
+    const code = randomBytes(24).toString('base64url');
+    this.signInCodes.set(code, Date.now() + this.opts.signInCodeMs);
+    if (notify) this.addNotice('sign_in_link_created', 'A new sign-in link was created from the terminal.');
+    return code;
+  }
+
+  /** POST /api/session. Returns a new session id. Unknown, used and expired codes all give the same error. */
+  exchangeSignInCode(code: unknown): string {
+    const expires = typeof code === 'string' ? this.signInCodes.get(code) : undefined;
+    if (typeof code === 'string') this.signInCodes.delete(code);
+    if (expires === undefined || expires < Date.now())
+      throw new HubError(401, 'invalid_code', 'This sign-in link is not valid. Open a new one from the hub.');
+    const session = randomBytes(32).toString('base64url');
+    this.sessions.add(session);
+    this.opts.log('signed in');
+    this.addNotice('sign_in', 'A browser signed in to the hub.');
+    return session;
+  }
+
+  hasSession(id: string | undefined): boolean {
+    return !!id && this.sessions.has(id);
+  }
+
+  signOutAll() {
+    this.sessions.clear();
+  }
+
+  // ---------------------------------------------------------------- notices
+
+  listNotices(): Notice[] {
+    return this.notices.map((n) => ({ ...n }));
+  }
+
+  addNotice(kind: Notice['kind'], text: string): Notice {
+    const n: Notice = { id: this.nextId('notice'), kind, text, createdAt: new Date().toISOString() };
+    this.notices.unshift(n);
+    this.notices.length = Math.min(this.notices.length, MAX_NOTICES);
+    this.emit({ type: 'notice', notice: { ...n } }, { kind: 'app' });
+    return n;
+  }
+
+  /**
+   * A Grok Bot used `recall` on this room outside a turn. Works only with recall on and a grokbot in
+   * the room; otherwise the same error as a missing room. Notices at most once per room per recallNoticeMs.
+   */
+  recallUsed(roomId: string): { notice: boolean } {
+    const room = this.rooms.get(roomId) as (Room & { recall?: boolean }) | undefined;
+    const hasBot = room?.agentIds.some((a) => this.agents.get(a)?.agent.provider === 'grokbot');
+    if (!room || room.recall === false || !hasBot) throw new HubError(404, 'not_found', 'No room with that name');
+    const last = this.recallNoticeAt.get(roomId);
+    if (last !== undefined && Date.now() - last < this.opts.recallNoticeMs) return { notice: false };
+    this.recallNoticeAt.set(roomId, Date.now());
+    this.addNotice('recall_used', `A Grok Bot used recall to read "${room.name}".`);
+    return { notice: true };
+  }
+
+  // ---------------------------------------------------------------- approvals
+
+  listApprovals(status: string | null): Approval[] {
+    const ok = ['pending', 'approved', 'rejected', 'expired', 'failed'];
+    if (status !== null && !ok.includes(status)) throw new HubError(400, 'invalid_status', 'Unknown approval status');
+    return [...this.approvals.values()]
+      .filter((a) => status === null || a.status === status)
+      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))
+      .map((a) => structuredClone(a));
+  }
+
+  approvalDiff(id: string): ApprovalDiff {
+    const a = this.approvals.get(id);
+    if (!a) throw new HubError(404, 'not_found', `No approval with id ${id}`);
+    const d = this.diffs.get(id);
+    if (!a.push || !d) throw new HubError(404, 'no_diff', 'This approval has no push, so there is no diff');
+    return structuredClone(d);
+  }
+
+  private emitApproval(a: Approval) {
+    this.emit({ type: 'approval.updated', approval: structuredClone(a) }, { kind: 'app', roomId: a.roomId });
+  }
+
+  decideApproval(id: string, body: Record<string, unknown>): Approval {
+    const a = this.approvals.get(id);
+    if (!a) throw new HubError(404, 'not_found', `No approval with id ${id}`);
+    if (body.decision !== 'approve' && body.decision !== 'reject')
+      throw new HubError(400, 'invalid_decision', 'decision must be "approve" or "reject"');
+    let note: string | null = null;
+    if (body.note !== undefined && body.note !== null) {
+      if (typeof body.note !== 'string' || body.note.length > 2000) throw new HubError(400, 'invalid_note', 'note must be text up to 2000 characters');
+      note = body.note.trim() || null;
+    }
+    if (a.status !== 'pending') throw new HubError(409, 'already_decided', `This approval is already ${a.status}`);
+    a.decidedAt = new Date().toISOString();
+    a.note = note;
+    let result: string;
+    if (body.decision === 'reject') {
+      a.status = 'rejected';
+      result = `The owner rejected: ${a.title}`;
+    } else if (a.push && this.failOnApprove.has(id)) {
+      a.status = 'failed';
+      result = `Push failed: \`${a.push.branch}\` on the remote has moved and would need a force-push, so nothing was pushed.`;
+    } else if (a.push) {
+      a.status = 'approved';
+      result = `Pushed commit \`${a.push.commit.slice(0, 12)}\` to \`${a.push.branch}\` on ${a.push.remote}.`;
+    } else {
+      a.status = 'approved';
+      result = `The owner approved: ${a.title}. The hub cannot check that what is published matches.`;
+    }
+    this.opts.log(`approval ${id} ${a.status}`);
+    this.emitApproval(a);
+    if (this.rooms.has(a.roomId)) {
+      // The agent gets a turn with the result and the owner's note.
+      const m = this.system(a.roomId, result + (note ? `\n\nOwner's note: ${note}` : ''));
+      const room = this.rooms.get(a.roomId)!;
+      if (room.agentIds.includes(a.agentId) && !room.paused) {
+        this.runtime.get(a.roomId)!.queue.push({ agentId: a.agentId, sourceId: m.id });
+        this.kick(a.roomId);
+      }
+    }
+    return structuredClone(a);
+  }
+
+  /** request_approval (and a Grok Bot's approvalRequest). One pending per agent per room. */
+  requestApproval(roomId: string, agentId: string, input: { title: string; details: string; push?: Approval['push']; diff?: Omit<ApprovalDiff, 'approvalId'> }): Approval {
+    this.room(roomId);
+    if (!this.agents.has(agentId)) throw new HubError(400, 'invalid_agent', `Unknown agent ${agentId}`);
+    const open = [...this.approvals.values()].find((a) => a.roomId === roomId && a.agentId === agentId && a.status === 'pending');
+    if (open) throw new HubError(409, 'approval_pending', 'This agent already has a pending approval in this room');
+    const title = (input.title || 'Publish something').slice(0, 200);
+    const a: Approval = {
+      id: this.nextId('appr'),
+      roomId,
+      agentId,
+      title,
+      details: input.details ?? '',
+      push: input.push ?? null,
+      status: 'pending',
+      note: null,
+      createdAt: new Date().toISOString(),
+      decidedAt: null,
+    };
+    this.approvals.set(a.id, a);
+    if (input.diff && a.push) this.diffs.set(a.id, { approvalId: a.id, ...input.diff });
+    this.emitApproval(a);
+    return structuredClone(a);
+  }
+
+  /** share_branch: commit the team worktree and ask to push it. */
+  shareBranch(roomId: string, agentId: string, message: string): Approval {
+    const room = this.room(roomId);
+    if (!room.team || !room.team.branch || room.access !== 'edit' || !room.shareToGitHub)
+      throw new HubError(400, 'share_not_allowed', 'share_branch needs a team room with its own branch, edit access and shareToGitHub on');
+    const files: ApprovalDiffFile[] = [
+      { path: 'src/feature.ts', oldPath: null, status: 'modified', additions: 12, deletions: 3, binary: false },
+      { path: 'src/feature.test.ts', oldPath: null, status: 'added', additions: 25, deletions: 0, binary: false },
+    ];
+    const commit = randomBytes(20).toString('hex');
+    const remote = 'https://github.com/owner/project.git';
+    const a = this.requestApproval(roomId, agentId, {
+      title: `Push \`${room.team.branch}\``,
+      details: message || 'Committed the team worktree.',
+      push: { remote, branch: room.team.branch, commit, files: files.map((f) => f.path) },
+      diff: {
+        remote,
+        branch: room.team.branch,
+        base: null,
+        commit,
+        files,
+        patch: files.map((f) => `diff --git a/${f.path} b/${f.path}\n--- a/${f.path}\n+++ b/${f.path}\n@@ -1 +1 @@\n-old\n+new\n`).join(''),
+        truncated: false,
+      },
+    });
+    this.system(roomId, `Committed ${files.length} files on \`${room.team.branch}\`: ${files.map((f) => '`' + f.path + '`').join(', ')}.`);
+    return a;
+  }
+
+  private expireApprovals(roomIds: string[]) {
+    for (const a of this.approvals.values()) {
+      if (a.status === 'pending' && roomIds.includes(a.roomId)) {
+        a.status = 'expired';
+        a.decidedAt = new Date().toISOString();
+        this.emitApproval(a);
+      }
+    }
+  }
+
+  private agentRequestApproval(roomId: string, agent: Agent, title: string): string {
+    try {
+      this.requestApproval(roomId, agent.id, { title: title || 'Publish the release', details: `${agent.name} asks to publish: ${title}` });
+      return `I asked the owner to approve: ${title}. I will wait for the decision.`;
+    } catch (e) {
+      return `I could not ask for approval: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
+  private agentShareBranch(roomId: string, agent: Agent, message: string): string {
+    try {
+      const a = this.shareBranch(roomId, agent.id, message);
+      return `I committed the work and asked the owner to approve pushing \`${a.push!.branch}\`.`;
+    } catch (e) {
+      return `I could not share the branch: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
+  // ---------------------------------------------------------------- notes
+
+  listNotes(roomId: string): Note[] {
+    this.room(roomId);
+    return (this.notes.get(roomId) ?? []).map((n) => structuredClone(n));
+  }
+
+  private findNote(id: string): Note {
+    for (const list of this.notes.values()) {
+      const n = list.find((x) => x.id === id);
+      if (n) return n;
+    }
+    throw new HubError(404, 'not_found', `No note with id ${id}`);
+  }
+
+  private checkNoteText(text: unknown): string {
+    const t = typeof text === 'string' ? text.trim() : '';
+    if (!t || t.length > MAX_NOTE_LENGTH) throw new HubError(400, 'invalid_text', `A note needs 1 to ${MAX_NOTE_LENGTH} characters`);
+    return t;
+  }
+
+  /** remember { roomId, text }. notes_full at 100; none is removed silently. */
+  remember(roomId: string, author: Note['author'], text: unknown): Note {
+    this.room(roomId);
+    const t = this.checkNoteText(text);
+    const list = this.notes.get(roomId) ?? [];
+    if (list.length >= MAX_NOTES) throw new HubError(409, 'notes_full', `This room already has ${MAX_NOTES} notes. The owner can delete some.`);
+    const n: Note = { id: this.nextId('note'), roomId, author, text: t, createdAt: new Date().toISOString(), updatedAt: null };
+    list.push(n);
+    this.notes.set(roomId, list);
+    this.emitRoom(roomId, { type: 'note.updated', note: { ...n, author: { ...n.author } } });
+    return structuredClone(n);
+  }
+
+  updateNote(id: string, body: Record<string, unknown>): Note {
+    const n = this.findNote(id);
+    n.text = this.checkNoteText(body.text);
+    n.updatedAt = new Date().toISOString();
+    this.emitRoom(n.roomId, { type: 'note.updated', note: structuredClone(n) });
+    return structuredClone(n);
+  }
+
+  deleteNote(id: string) {
+    const n = this.findNote(id);
+    this.notes.set(n.roomId, this.notes.get(n.roomId)!.filter((x) => x.id !== id));
+    this.emitRoom(n.roomId, { type: 'note.deleted', roomId: n.roomId, noteId: id });
+  }
+
+  private agentRemember(roomId: string, agent: Agent, text: string): string {
+    try {
+      this.remember(roomId, { kind: 'agent', id: agent.id, name: agent.name }, text);
+      return `Noted for everyone in this room: ${text}`;
+    } catch (e) {
+      return `I could not save the note (${e instanceof HubError ? e.code : 'error'}): ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
+  // ---------------------------------------------------------------- teams
+
+  private teamRoomsOf(parentId: string): Room[] {
+    return [...this.rooms.values()].filter((r) => r.team?.parentRoomId === parentId);
+  }
+
+  private workingTeamCount() {
+    return [...this.rooms.values()].filter((r) => r.team?.status === 'working').length;
+  }
+
+  private promoteWaitingTeams() {
+    for (const r of [...this.rooms.values()].sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))) {
+      if (this.workingTeamCount() >= this.opts.maxActiveTeams) return;
+      if (r.team?.status !== 'waiting') continue;
+      r.team.status = 'working';
+      this.emitRoomUpdated(r);
+      this.system(r.id, 'Team started working.');
+      this.kick(r.id);
+    }
+  }
+
+  /** start_team. Members: { agentId } or a new helper { name, provider, model?, instructions }. The first is the lead. */
+  startTeam(parentRoomId: string, body: Record<string, unknown>): Room {
+    const parent = this.room(parentRoomId);
+    if (parent.team) throw new HubError(400, 'team_in_team', 'A team cannot start teams');
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name || name.length > 80) throw new HubError(400, 'invalid_name', 'A name needs 1 to 80 characters');
+    const goal = typeof body.goal === 'string' ? body.goal.trim() : '';
+    if (!goal) throw new HubError(400, 'invalid_goal', 'A team needs a goal');
+    const members = Array.isArray(body.members) ? (body.members as Record<string, unknown>[]) : [];
+    if (members.length < 1 || members.length > 10) throw new HubError(400, 'invalid_members', 'A team has 1 to 10 members');
+    let turnLimit = 8;
+    if (body.turnLimit !== undefined) {
+      turnLimit = Number(body.turnLimit);
+      if (!Number.isInteger(turnLimit) || turnLimit < 1 || turnLimit > 50) throw new HubError(400, 'invalid_turn_limit', 'turnLimit is 1 to 50');
+    }
+    const id = this.nextId('team');
+    const helpers: StoredAgent[] = [];
+    const agentIds: string[] = [];
+    for (const [i, m] of members.entries()) {
+      if (typeof m.agentId === 'string') {
+        const a = this.agents.get(m.agentId);
+        if (!a) throw new HubError(400, 'invalid_agent', `Unknown agent ${m.agentId}`);
+        if (i === 0 && a.agent.provider === 'grokbot') throw new HubError(400, 'invalid_members', 'The lead must be a local agent');
+        if (!agentIds.includes(m.agentId)) agentIds.push(m.agentId);
+        continue;
+      }
+      const provider = m.provider as Provider;
+      if (!BUILTIN_PROVIDERS.includes(provider) || provider === 'grokbot')
+        throw new HubError(400, 'invalid_members', 'A helper must use a local provider, not grokbot');
+      const hname = typeof m.name === 'string' ? m.name.trim() : '';
+      if (!hname || hname.length > 80) throw new HubError(400, 'invalid_name', 'A helper needs a name of 1 to 80 characters');
+      const hid = slugifyAgentId(hname, provider, (x) => this.usedAgentIds.has(x) || helpers.some((h) => h.agent.id === x));
+      helpers.push({
+        agent: {
+          id: hid,
+          name: hname,
+          provider,
+          model: modelOf(m.model),
+          baseStatus: provider === 'gemini' ? 'unavailable' : 'ready',
+          statusReason: provider === 'gemini' ? 'Gemini CLI is not installed' : null,
+          instructions: typeof m.instructions === 'string' ? m.instructions : '',
+          webhookHost: null,
+          hasWebhookKey: false,
+          teamRoomId: id,
+          hasFreeApiKey: false,
+        },
+      });
+      agentIds.push(hid);
+    }
+    const startedById = typeof body.startedBy === 'string' && this.agents.has(body.startedBy) ? body.startedBy : parent.agentIds[0] ?? agentIds[0];
+    for (const h of helpers) {
+      this.usedAgentIds.add(h.agent.id);
+      this.agents.set(h.agent.id, h);
+    }
+    const slug = slugifyAgentId(name, 'team', () => false);
+    const room: Room = {
+      id,
+      name,
+      projectPath: parent.projectPath,
+      agentIds,
+      paused: false,
+      createdAt: new Date().toISOString(),
+      access: parent.access,
+      shareToGitHub: parent.shareToGitHub,
+      webAccess: parent.webAccess ?? true,
+      team: {
+        parentRoomId,
+        goal,
+        startedBy: { id: startedById, name: this.agents.get(startedById)?.agent.name ?? startedById },
+        branch: parent.projectPath && parent.access === 'edit' ? `team/${slug}-${randomBytes(3).toString('hex')}` : null,
+        turnLimit,
+        status: this.workingTeamCount() < this.opts.maxActiveTeams ? 'working' : 'waiting',
+        summary: null,
+      },
+    };
+    this.rooms.set(id, room);
+    this.messages.set(id, []);
+    this.runtime.set(id, { queue: [], running: null, turnCount: 0 });
+    this.usage.set(id, new Map());
+    for (const h of helpers) this.emitAgent(h.agent.id);
+    this.emitRoomUpdated(room);
+    this.opts.log(`team started: ${id}`);
+    if (room.team!.branch) this.system(id, 'This team works in its own worktree. Uncommitted work in the project is not included.');
+    const g = this.system(id, `Goal: ${goal}`);
+    this.runtime.get(id)!.queue.push({ agentId: agentIds[0], sourceId: g.id });
+    this.kick(id);
+    return structuredClone(room);
+  }
+
+  /** finish_team: post the summary in the parent as the lead, and give the starter a turn there. */
+  finishTeam(roomId: string, body: Record<string, unknown>): Room {
+    const room = this.room(roomId);
+    if (!room.team) throw new HubError(400, 'not_a_team', 'This room is not a team');
+    if (room.team.status === 'finished' || room.team.status === 'stopped') throw new HubError(409, 'team_ended', 'This team has already ended');
+    const summary = typeof body.summary === 'string' ? body.summary.trim() : '';
+    if (!summary) throw new HubError(400, 'invalid_summary', 'A summary is needed');
+    const rt = this.runtime.get(roomId)!;
+    rt.queue = [];
+    if (rt.running) this.cancelRunning(roomId, 'stopped');
+    room.team.status = 'finished';
+    room.team.summary = summary;
+    this.emitRoomUpdated(room);
+    const parent = this.rooms.get(room.team.parentRoomId);
+    const leadId = room.agentIds[0];
+    if (parent) {
+      const lead = this.agents.get(leadId)?.agent;
+      const m = this.addMessage(parent.id, { kind: 'agent', id: leadId, name: lead?.name ?? leadId }, `**Team ${room.name} finished.** ${summary}`, 'complete');
+      const starter = room.team.startedBy.id;
+      if (parent.agentIds.includes(starter) && !parent.paused) {
+        this.runtime.get(parent.id)!.queue.push({ agentId: starter, sourceId: m.id });
+        this.kick(parent.id);
+      }
+    }
+    this.promoteWaitingTeams();
+    return structuredClone(room);
+  }
+
+  setUncommitted(roomId: string, dirty: boolean) {
+    this.room(roomId);
+    if (dirty) this.uncommitted.add(roomId);
+    else this.uncommitted.delete(roomId);
   }
 
   /** Stop every turn and timer. */

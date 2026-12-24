@@ -1,4 +1,5 @@
 import type { Agent, Message, Provider, Room, Task, Usage } from '../src/api/types';
+import { buildPhase2Seed, type Phase2Seed } from './seed2';
 
 /** Everything the fake hub starts with. Webhook keys are kept apart from agents. */
 export interface SeedData {
@@ -12,6 +13,8 @@ export interface SeedData {
   usage: Record<string, Usage[]>;
   /** Turn counts per room, for the 8-turn pause. */
   turnCounts: Record<string, number>;
+  /** Teams, approvals, notes, notices and the rest of phase 2. */
+  phase2: Phase2Seed;
 }
 
 export interface SeedOptions {
@@ -93,6 +96,7 @@ export function buildSeed(opts: SeedOptions = {}): SeedData {
       createdAt: tick(30),
       access: 'read',
       shareToGitHub: false,
+      webAccess: true,
       team: null,
       ...extra,
     };
@@ -248,5 +252,18 @@ export function buildSeed(opts: SeedOptions = {}): SeedData {
     );
   }
 
-  return { agents, webhooks, rooms, messages, tasks, usage, turnCounts };
+  const phase2 = buildPhase2Seed({
+    now,
+    tick,
+    room,
+    msg,
+    makeAgent: agent,
+    addAgent: (a) => {
+      agents.push(a);
+      names[a.id] = a.name;
+    },
+    hasMocks: opts.mockAgents !== false,
+  });
+
+  return { agents, webhooks, rooms, messages, tasks, usage, turnCounts, phase2 };
 }
