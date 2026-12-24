@@ -6,7 +6,7 @@ import { ApiError } from '../../api/client';
 import { agent, room } from '../../test/fakes';
 import { ApprovalCard } from './ApprovalCard';
 import { ApprovalsBar } from './ApprovalsBar';
-import { DiffView } from './DiffView';
+import { DiffView, MAX_DIFF_LINES } from './DiffView';
 
 function approval(over: Partial<Approval> = {}): Approval {
   return {
@@ -134,5 +134,14 @@ describe('ApprovalsBar', () => {
   it('is hidden when nothing waits', () => {
     const { container } = render(<ApprovalsBar pending={[]} agents={[]} rooms={[]} />);
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe('DiffView line cap', () => {
+  it('draws at most MAX_DIFF_LINES lines and warns that the rest is not shown', () => {
+    const patch = Array.from({ length: MAX_DIFF_LINES + 500 }, (_, i) => `+line ${i}`).join('\n');
+    const { container } = render(<DiffView diff={diff({ patch })} />);
+    expect(container.querySelectorAll('.diff-patch > span.diff-add')).toHaveLength(MAX_DIFF_LINES);
+    expect(screen.getByRole('alert')).toHaveTextContent(/Some changes are not shown/);
   });
 });

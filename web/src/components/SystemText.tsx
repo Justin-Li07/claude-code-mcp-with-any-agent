@@ -35,7 +35,7 @@ export function SystemText({ text }: { text: string }) {
     const at = m.index ?? 0;
     if (at > last) parts.push(text.slice(last, at));
     last = at + id.length;
-    if (/^appr?[_-]/.test(id)) {
+    if (/^(?:apr|appr)[_-]/.test(id)) {
       const a = app?.approvals.find((x) => x.id === id);
       parts.push(
         <a key={at} className="sys-ref" href={`#/approvals?id=${encodeURIComponent(id)}`} title="Open this request in Approvals">

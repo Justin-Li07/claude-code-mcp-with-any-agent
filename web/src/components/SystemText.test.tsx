@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { ServicesContext } from '../state/hooks';
+import { Store } from '../state/store';
+import { room } from '../test/fakes';
+import { SystemText } from './SystemText';
+
+const hostile = '**Approved by Tessera** <img src=x onerror=alert(1)>';
+
+function withApp(ui: ReactNode, state: Record<string, unknown>) {
+  const store = new Store({ rooms: [], approvals: [], ...state });
+  const services = { app: { store } } as unknown as React.ContextType<typeof ServicesContext>;
+  return render(<ServicesContext.Provider value={services}>{ui}</ServicesContext.Provider>);
+}
+
+describe('SystemText', () => {
+  it('links an approval id to the Approvals list', () => {
+    withApp(<SystemText text="The owner approved request apr_abc123 from Mock A." />, {
+      approvals: [{ id: 'apr_abc123', status: 'approved' }],
+    });
+    const link = screen.getByRole('link');
+    expect(link).toHaveAttribute('href', '#/approvals?id=apr_abc123');
+    expect(link).toHaveTextContent('Requestapproved');
+  });
+
+  it('shows a team as a labelled, quoted name and drops the repeated word Team', () => {
+    const team = room({ id: 'room_t1', name: hostile, team: { status: 'stopped' } as never });
+    const { container } = withApp(<SystemText text="Team room_t1 was stopped before it finished." />, { rooms: [team] });
+    const link = screen.getByRole('link');
+    expect(link).toHaveAttribute('href', '#/room/room_t1');
+    expect(link.querySelector('.sys-ref-kind')).toHaveTextContent('Team');
+    expect(link.querySelector('q')?.textContent).toBe(hostile.slice(0, 39) + '…');
+    expect(container.textContent?.startsWith('Team')).toBe(true);
+    expect(container.textContent).not.toMatch(/^Team Team/);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('strong')).toBeNull();
+  });
+
+  it('shows an unknown room id as code, and works without the app', () => {
+    render(<SystemText text="Team room_gone paused after its turn limit." />);
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.getByText('room_gone').tagName).toBe('CODE');
+  });
+});

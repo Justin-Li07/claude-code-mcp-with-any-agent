@@ -62,3 +62,21 @@ describe('AppController event batching (the stall when many rooms were created a
     expect(app.store.get().rooms[0].name).toBe('Local');
   });
 });
+
+describe('AppController sign-out', () => {
+  it('a 4401 close signs out, clears the session data and does not reconnect', async () => {
+    const { app, ws } = await startApp();
+    expect(app.store.get().rooms.length).toBe(1);
+    const sockets = FakeWebSocket.instances.length;
+    vi.useFakeTimers();
+    ws.serverClose(4401);
+    const s = app.store.get();
+    expect(s.auth).toBe('signedOut');
+    expect(s.rooms).toEqual([]);
+    expect(s.approvals).toEqual([]);
+    expect(s.agents).toEqual([]);
+    vi.advanceTimersByTime(60_000);
+    expect(FakeWebSocket.instances.length).toBe(sockets);
+  });
+});
+
