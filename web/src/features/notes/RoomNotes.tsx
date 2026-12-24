@@ -109,7 +109,8 @@ function NoteItem({ note: n, controller }: { note: Note; controller: RoomControl
         </span>
         <time className="muted" dateTime={n.updatedAt ?? n.createdAt}>
           {when(n.updatedAt ?? n.createdAt)}
-          {n.updatedAt && ' · edited'}
+          {/* Only the owner can edit a note, so edited text is the owner's. */}
+          {n.updatedAt && (byAgent ? ' · edited by you' : ' · edited')}
         </time>
       </div>
       {mode === 'edit' ? (

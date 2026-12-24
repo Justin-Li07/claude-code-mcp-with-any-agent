@@ -61,6 +61,14 @@ const app = await createApp({
   maxActiveTeams: Number(process.env.MAX_ACTIVE_TEAMS ?? 2),
   log: (l) => console.log('[hub]', l),
 });
+// MOCK_WEB_PROVIDERS=1: Gemini and Grok run on the mock driver, so the web-research refusal (which
+// the hub checks after availability) can be seen without those CLIs. Test copy only.
+if (process.env.MOCK_WEB_PROVIDERS === '1') {
+  const drivers = app.hub.drivers;
+  drivers.gemini = drivers.mock;
+  drivers.grok = drivers.mock;
+  await app.hub.detect();
+}
 console.log(`Real hub (test copy) on http://127.0.0.1:${app.port}/  data: ${dataDir}`);
 console.log(`Control on http://127.0.0.1:${controlPort}/`);
 

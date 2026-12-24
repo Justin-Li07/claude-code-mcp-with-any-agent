@@ -367,7 +367,7 @@ export function RoomForm(props: RoomFormProps) {
             </p>
             {!webAccess && silencedByNoWeb.length > 0 ? (
               <p className="tf-warn" role="alert">
-                With web research off, {silencedByNoWeb.map((a) => a.name).join(', ')} cannot reply in this room. Their turns fail with a reason saying so.
+                With web research off, {silencedByNoWeb.map((a) => a.name).join(', ')} cannot reply in this room. {silencedByNoWeb.length === 1 ? 'Its turns fail' : 'Their turns fail'} with a reason saying so.
               </p>
             ) : null}
           </fieldset>
