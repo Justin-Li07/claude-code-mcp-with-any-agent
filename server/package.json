@@ -1,6 +1,6 @@
 {
   "name": "agent-hub-server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Local hub where Claude, Gemini, Grok and GPT agents share one chat room.",
   "type": "module",

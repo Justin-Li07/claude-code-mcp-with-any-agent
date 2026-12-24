@@ -5,8 +5,13 @@ import { createInterface } from 'node:readline/promises';
  * Agents run commands without a terminal, so this makes misuse harder (not impossible), and each
  * use shows a notice in the app.
  */
+/** Whether both input and output are an interactive terminal (a window the owner opened). */
+export function hasTerminal(): boolean {
+  return !!process.stdin.isTTY && !!process.stdout.isTTY;
+}
+
 export async function confirmAtTerminal(what: string, word: string): Promise<boolean> {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+  if (!hasTerminal()) {
     console.error(`This command needs an interactive terminal, so that only you can ${what}. Run it yourself in a terminal.`);
     return false;
   }

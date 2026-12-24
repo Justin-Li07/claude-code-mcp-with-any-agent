@@ -192,13 +192,32 @@ function toApproval(r: ApprovalRow): Approval {
 }
 
 /** SQLite storage. All calls are synchronous. */
+/**
+ * Schema version, kept in SQLite's user_version. Version 1 databases have none (0); 2 is phase 2.
+ * Changes are additive, so a version 1 build can still open a version 2 database.
+ */
+export const SCHEMA_VERSION = 2;
+
 export class Store {
   private db: Database.Database;
+
+  /** Where the database was copied before its structure changed, if it was this time. */
+  readonly backupPath: string | null = null;
 
   constructor(file: string) {
     this.db = new Database(file);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('foreign_keys = ON');
+    // Databases made by version 1 have tables but no schema version. Copy the whole database
+    // before adding anything, so an upgrade can always be undone by restoring the copy.
+    const version = this.db.pragma('user_version', { simple: true }) as number;
+    const hasTables = !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rooms'").get();
+    if (hasTables && version < SCHEMA_VERSION && file !== ':memory:') {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const backup = `${file}.before-schema-${SCHEMA_VERSION}-${stamp}.bak`;
+      this.db.prepare('VACUUM INTO ?').run(backup);
+      this.backupPath = backup;
+    }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS rooms (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -308,7 +327,10 @@ export class Store {
         PRIMARY KEY (room_id, agent_id)
       );
     `);
-    this.migrate();
+    this.db.transaction(() => {
+      this.migrate();
+      if ((this.db.pragma('user_version', { simple: true }) as number) < SCHEMA_VERSION) this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
+    })();
   }
 
   /** Adds columns that databases made by earlier builds lack. */

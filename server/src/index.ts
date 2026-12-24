@@ -18,6 +18,7 @@ if (allowLocalWebhooks)
   console.warn('WARNING: TEST_ALLOW_LOCAL_WEBHOOKS=1 and MOCK_AGENTS=1: Grok Bot webhooks at http://127.0.0.1:<port> are accepted. Use this for tests only.');
 else if (process.env.TEST_ALLOW_LOCAL_WEBHOOKS === '1')
   console.warn('TEST_ALLOW_LOCAL_WEBHOOKS=1 is ignored without MOCK_AGENTS=1.');
+if (app.store.backupPath) console.log(`The database was upgraded. A copy from before the upgrade is at ${app.store.backupPath}`);
 console.log(`Agent hub listening on http://127.0.0.1:${app.port}`);
 if (existsSync(path.join(SERVER_ROOT, '..', 'web', 'dist', 'index.html')) || process.env.WEB_DIST) console.log(`Web app: http://127.0.0.1:${app.port}/`);
 console.log(`MCP (Streamable HTTP): http://127.0.0.1:${app.port}/mcp`);

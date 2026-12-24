@@ -14,7 +14,8 @@ export class SecretStoreError extends Error {}
 export const SECRET_SERVICE = 'agent-hub';
 
 export class KeyringStore implements SecretStore {
-  constructor(private readonly service = SECRET_SERVICE) {}
+  /** HUB_KEYRING_SERVICE is for upgrade tests only, so they never touch the owner's entries. */
+  constructor(private readonly service = process.env.HUB_KEYRING_SERVICE || SECRET_SERVICE) {}
 
   private async entry(account: string) {
     try {
