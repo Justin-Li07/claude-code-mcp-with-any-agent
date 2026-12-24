@@ -1,8 +1,8 @@
-# Backend/frontend contract (v1.9)
+# Backend/frontend contract (v1.10)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
-Build order: phase 1 is everything except the Teams section; phase 2 is Teams. Phase 1 is frozen at v1.6: only fixes for contradictions or security from here.
+Build order: phase 1 is everything except the Teams section; phase 2 is Teams; phase 3 is AFK mode. Phase 1 is frozen at v1.6: only fixes for contradictions or security from here.
 This file is the source of truth. The backend owns it; propose changes to the backend before relying on them.
 
 ## Layout
@@ -289,6 +289,50 @@ Phase 2 closes a gap: without it, an agent able to run network commands on this 
 - The lead is told to use `share_branch`, and wait for approval, before asking a Grok Bot for code work. `shareToGitHub` only lets a team ask; it never replaces approval. Without it, Grok Bots can still discuss and review text, and see the usual warning about code that is not up to date.
 - Bringing a team branch into the project's main branch is always the owner's decision.
 - Deleting a team room removes its worktree only if it has no uncommitted changes; otherwise nothing is deleted and it returns 409 `uncommitted_changes`. The branch is kept. Deleting a parent room deletes its team rooms too, and is refused the same way if any of them has uncommitted changes.
+
+## AFK mode (phase 3)
+
+The owner types `/afk <goal>` in a room, or presses the AFK button, and the agents work on that goal without them until it is done or a limit is reached.
+
+```ts
+interface AfkSession {
+  id: string; roomId: string; goal: string;
+  endsAt: string; maxTurns: number; turnsUsed: number;
+  allowedCommands: string[]; // e.g. "npm test"
+  publish: 'hold' | 'team-branches';
+  status: 'running' | 'finished' | 'stopped' | 'limit' | 'stuck';
+  report: string | null; startedAt: string; endedAt: string | null;
+}
+```
+
+- `POST /api/rooms/:id/afk` takes `{ goal, hours?, maxTurns?, allowedCommands?, publish? }`. `GET /api/rooms/:id/afk` returns the sessions, newest first. `POST /api/afk/:id/stop` ends one. The event is `afk.updated`, on both sockets.
+- `/afk` opens a short confirmation showing the settings, filled in with the room's last choices. Only the owner, signed in with the owner key, can start a session or change its limits. Agents and MCP clients cannot, and `/afk` in their messages is plain text.
+
+### What agents can do
+
+- Work through the goal without asking: plan, split it into tasks, start teams, edit, run the allowed commands, test, review and fix. The room needs `edit` access.
+- The 8-turn pause and the limit on team starts do not apply. The session's own limits do, and turns in its teams count toward them.
+- Work happens on a separate branch in its own worktree, like a team's, so the owner's files and main branch are untouched. A project that is not a Git repository cannot use AFK mode.
+- `allowedCommands` are passed to each CLI through its documented allow rules. Modes that skip all permission checks are still never used. A blocked command is noted in the report, and the agents try another way.
+- When something needs the owner, agents record the question, make a reasonable choice if it is easy to undo, and carry on with other work.
+
+### Debate
+
+- For a plan or a decision that matters, the lead asks at least one agent from a different provider to challenge it before acting, and one that did not write the code to review it before calling it done. A debate lasts at most 3 rounds; then the lead decides and records why.
+- After each task the lead records what worked and what did not in the session's notes, which later turns and later sessions in that room receive. Notes are advice: they cannot change access, limits, permissions or these rules.
+
+### Publishing
+
+- `hold`, the default: nothing leaves the computer. Requests wait in the approvals list for the owner's return, and agents move on.
+- `team-branches`: the owner approves in advance `share_branch` pushes to `team/...` branches only, so Grok Bots can get the code. The secret check still applies. This needs `shareToGitHub`.
+- Merging to the main branch, deploying, releasing, posting, messaging people, spending money and deleting data outside the worktree always wait for the owner.
+
+### When it ends
+
+- Limits: 8 hours by default and 24 at most; 100 turns by default and 1,000 at most. The hub also stops when the goal is done, when the owner presses stop, or as `stuck` after 5 turns in a row that fail or change nothing.
+- If a provider reports its usage limit, that agent rests until it resets and the others continue. The hub never switches an agent from a subscription to a paid API key.
+- The hub keeps the computer awake during a session if it can. After a restart, a session does not resume by itself.
+- The report says what was done, what was tested and the results, decisions and why, questions and approvals waiting, and turns used by each agent.
 
 ## Mock agents
 
