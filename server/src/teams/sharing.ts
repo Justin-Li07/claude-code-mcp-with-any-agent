@@ -9,16 +9,18 @@
  * - `mergeBotBranch` fetches a `grokbot/...` branch, checks its hash and merges it.
  *
  * No approval logic lives here; the caller decides when each step may run.
- * Git always runs with an argument array, no shell, and hooks disabled. No
- * function changes Git config, or touches anything but the team worktree, its
- * branch and the given remote branch. URLs in results and errors never carry
+ * Git always runs with an argument array, no shell, and hooks disabled, against
+ * the team's recorded Git folders (`TeamGitDirs`), never a repository found
+ * from files in the worktree. The remote's URL is read only from the project's
+ * own config file. No function changes Git config, or touches anything but the
+ * team worktree, its branch and the given remote branch. URLs in results and errors never carry
  * credentials, and secret findings never include the secret.
  */
 import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { gitInvocation } from './worktrees.js';
+import { findUnsafeGitConfig, gitInvocation, teamGitDirsProblem, unsafeConfigMessage, type TeamGitDirs } from './worktrees.js';
 
 // ---------------------------------------------------------------------------
 // Errors and public types
@@ -27,6 +29,8 @@ export type TeamSharingErrorCode =
   | 'invalid_argument'
   | 'not_a_directory'
   | 'not_a_team_worktree'
+  | 'worktree_redirected'
+  | 'unsafe_git_config'
   | 'wrong_branch'
   | 'remote_changed'
   | 'url_rewritten'
@@ -87,8 +91,8 @@ export interface CommitResult {
 }
 
 export interface RemoteTarget {
-  /** Any folder in the team worktree (or the repository). */
-  repoPath: string;
+  /** The team's recorded Git folders. */
+  git: TeamGitDirs;
   /** Name of a configured remote, such as `origin`. Its URL is used directly. */
   remote: string;
   /**
@@ -145,8 +149,8 @@ export interface PushResult {
 }
 
 export interface MergeTarget {
-  /** Any folder in the team worktree. */
-  worktreePath: string;
+  /** The team's recorded Git folders. */
+  git: TeamGitDirs;
   remote: string;
   /** `grokbot/...` branch on the remote. */
   branch: string;
@@ -210,11 +214,11 @@ interface RunResult {
   stderr: string;
 }
 
-async function run(cwd: string, args: string[], options: RunOptions = {}): Promise<RunResult> {
-  const invocation = await gitInvocation(args, options.env);
+async function run(t: TeamGitDirs, args: string[], options: RunOptions = {}): Promise<RunResult> {
+  const invocation = await gitInvocation(args, options.env, t);
   return new Promise((resolve, reject) => {
     const child = spawn('git', invocation.args, {
-      cwd,
+      cwd: t.root,
       env: invocation.env,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -249,8 +253,8 @@ async function run(cwd: string, args: string[], options: RunOptions = {}): Promi
   });
 }
 
-async function git(cwd: string, args: string[], options: RunOptions = {}): Promise<string> {
-  const result = await run(cwd, args, options);
+async function git(t: TeamGitDirs, args: string[], options: RunOptions = {}): Promise<string> {
+  const result = await run(t, args, options);
   if (result.code !== 0) {
     throw new TeamSharingError('git_failed', `git ${args[0] ?? ''} failed: ${result.stderr.trim()}`, {
       stderr: redactCredentials(result.stderr.trim()),
@@ -273,7 +277,7 @@ function requireSha(value: unknown, label: string): string {
   return value;
 }
 
-async function requireBranch(cwd: string, value: unknown, prefix: 'team/' | 'grokbot/'): Promise<string> {
+async function requireBranch(cwd: TeamGitDirs, value: unknown, prefix: 'team/' | 'grokbot/'): Promise<string> {
   if (typeof value !== 'string' || !value.startsWith(prefix) || value.length <= prefix.length) {
     throw new TeamSharingError('invalid_argument', `The branch must start with ${prefix}.`);
   }
@@ -284,14 +288,30 @@ async function requireBranch(cwd: string, value: unknown, prefix: 'team/' | 'gro
   return value;
 }
 
-async function requireDirectory(p: string): Promise<string> {
-  const absolute = path.resolve(p);
+/**
+ * Checks the team's recorded folders before any Git command: the worktree exists, its `.git`
+ * file still points at the recorded Git folder, and the repository's own config sets nothing
+ * that would run a program or send data elsewhere.
+ */
+async function requireTeamGit(t: TeamGitDirs): Promise<TeamGitDirs> {
+  if (!t || typeof t.root !== 'string' || typeof t.gitDir !== 'string' || typeof t.commonDir !== 'string') {
+    throw new TeamSharingError('invalid_argument', 'The team\'s Git folders are missing.');
+  }
+  const absolute = path.resolve(t.root);
+  let isDir = false;
   try {
-    if ((await fs.stat(absolute)).isDirectory()) return absolute;
+    isDir = (await fs.stat(absolute)).isDirectory();
   } catch {
     // fall through
   }
-  throw new TeamSharingError('not_a_directory', `Not a folder: ${absolute}`);
+  if (!isDir) throw new TeamSharingError('not_a_directory', `Not a folder: ${absolute}`);
+  const problem = await teamGitDirsProblem(t);
+  if (problem) {
+    throw new TeamSharingError('worktree_redirected', `${problem} Nothing was committed or pushed; restore the file or delete the team.`);
+  }
+  const unsafe = await findUnsafeGitConfig(t.root, t);
+  if (unsafe.length > 0) throw new TeamSharingError('unsafe_git_config', unsafeConfigMessage(unsafe), { settings: unsafe });
+  return t;
 }
 
 /** True for github.com URLs over HTTPS or SSH. */
@@ -308,11 +328,11 @@ export function isGitHubUrl(url: string): boolean {
 }
 
 /**
- * Refuses a URL that url.<base>.insteadOf or pushInsteadOf in the repository's or worktree's
- * own Git config (including files they include) would rewrite, since Git applies those even to
- * a URL given on the command line. The owner's global and system settings are theirs and apply.
+ * Refuses a URL that url.<base>.insteadOf or pushInsteadOf from any level of Git config
+ * (system, global, the repository's, the worktree's, or files they include) would rewrite,
+ * since Git applies those even to a URL given on the command line.
  */
-async function requireNoUrlRewrite(cwd: string, url: string): Promise<void> {
+async function requireNoUrlRewrite(cwd: TeamGitDirs, url: string): Promise<void> {
   const result = await run(cwd, ['config', '--show-scope', '--get-regexp', '^url\\..*\\.(insteadof|pushinsteadof)$']);
   if (result.code !== 0 && result.code !== 1) {
     throw new TeamSharingError('git_failed', `git config failed: ${result.stderr.trim()}`);
@@ -321,36 +341,40 @@ async function requireNoUrlRewrite(cwd: string, url: string): Promise<void> {
     const m = /^(\S+)\s+url\..*\.(?:insteadof|pushinsteadof)\s(.*)$/i.exec(line);
     if (!m) continue;
     const [, scope, prefix] = m;
-    if (scope === 'global' || scope === 'system') continue;
     if (prefix && url.startsWith(prefix)) {
+      const where = scope === 'global' ? 'Your global Git config' : scope === 'system' ? 'The system Git config' : "The project's Git config";
       throw new TeamSharingError(
         'url_rewritten',
-        `The repository's Git config rewrites ${redactCredentials(url)} (url...insteadOf or pushInsteadOf), so the hub will not fetch from or push to it. Remove that setting from the project's Git config.`,
+        `${where} rewrites ${redactCredentials(url)} (url...insteadOf or pushInsteadOf), so the hub will not fetch from or push to it. Remove that setting, or set the remote to the URL it is rewritten to.`,
       );
     }
   }
 }
 
 /** The current URL of a configured remote, checked as the hub will use it. */
-export async function currentRemoteUrl(repoPath: string, remote: string, requireGitHub = true): Promise<string> {
-  const dir = await requireDirectory(repoPath);
+export async function currentRemoteUrl(t: TeamGitDirs, remote: string, requireGitHub = true): Promise<string> {
+  const dir = await requireTeamGit(t);
   const url = await resolveRemoteUrl(dir, remote, requireGitHub);
   await requireNoUrlRewrite(dir, url);
   return url;
 }
 
-/** Resolves a configured remote's URL, ignoring push URLs and push settings. */
-async function resolveRemoteUrl(cwd: string, remote: unknown, requireGitHub: boolean): Promise<string> {
+/**
+ * Resolves a remote's URL from the project's own config file only (`<commonDir>/config`, without
+ * its includes), ignoring worktree config, push URLs and push settings.
+ */
+async function resolveRemoteUrl(cwd: TeamGitDirs, remote: unknown, requireGitHub: boolean): Promise<string> {
   if (typeof remote !== 'string' || !REMOTE_NAME_PATTERN.test(remote)) {
     throw new TeamSharingError('invalid_argument', 'remote must be the name of a configured remote, such as origin.');
   }
   // The URL as configured. `git remote get-url` would already apply insteadOf rewriting.
-  const result = await run(cwd, ['config', '--get', `remote.${remote}.url`]);
+  const result = await run(cwd, ['config', '--file', path.join(cwd.commonDir, 'config'), '--get', `remote.${remote}.url`]);
   const url = lines(result.stdout.toString('utf8'))[0];
   if (result.code !== 0 || !url) {
     throw new TeamSharingError('remote_not_found', `There is no remote named ${remote}.`);
   }
-  if (url.startsWith('-') || /[\0\r\n]/.test(url)) {
+  // `<helper>::<address>` would run a remote helper program.
+  if (url.startsWith('-') || /[\0\r\n]/.test(url) || /^[A-Za-z][A-Za-z0-9+.-]*::/.test(url)) {
     throw new TeamSharingError('invalid_argument', 'The remote URL is not usable.');
   }
   if (requireGitHub && !isGitHubUrl(url)) {
@@ -363,24 +387,21 @@ async function resolveRemoteUrl(cwd: string, remote: unknown, requireGitHub: boo
 // Worktree helpers
 
 interface TeamWorktreeInfo {
+  t: TeamGitDirs;
   root: string;
   branch: string;
   head: string;
   objectFormat: string;
 }
 
-async function requireTeamWorktree(dir: string, expectedBranch?: string): Promise<TeamWorktreeInfo> {
-  const out = await run(dir, [
-    'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir', '--show-object-format',
-  ]);
-  const [root, gitDir, commonDir, objectFormat] = lines(out.stdout.toString('utf8'));
-  if (out.code !== 0 || !root || !gitDir || !commonDir || !objectFormat) {
-    throw new TeamSharingError('not_a_team_worktree', 'The folder is not inside a Git worktree.');
+async function requireTeamWorktree(t: TeamGitDirs, expectedBranch?: string): Promise<TeamWorktreeInfo> {
+  const out = await run(t, ['rev-parse', '--show-object-format']);
+  const [objectFormat] = lines(out.stdout.toString('utf8'));
+  if (out.code !== 0 || !objectFormat) {
+    throw new TeamSharingError('not_a_team_worktree', 'The team\'s Git folder is not a Git worktree.');
   }
-  if (path.resolve(gitDir).toLowerCase() === path.resolve(commonDir).toLowerCase()) {
-    throw new TeamSharingError('not_a_team_worktree', 'The folder is the main checkout, not a team worktree.');
-  }
-  const branchResult = await run(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const root = t.root;
+  const branchResult = await run(t, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
   const branch = lines(branchResult.stdout.toString('utf8'))[0];
   if (expectedBranch !== undefined) {
     if (branchResult.code !== 0 || !branch) {
@@ -393,8 +414,8 @@ async function requireTeamWorktree(dir: string, expectedBranch?: string): Promis
   if (branchResult.code !== 0 || !branch || !branch.startsWith('team/')) {
     throw new TeamSharingError('not_a_team_worktree', 'The worktree is not on a team/... branch.');
   }
-  const head = lines(await git(root, ['rev-parse', '--verify', 'HEAD^{commit}']))[0] ?? '';
-  return { root: path.resolve(root), branch, head, objectFormat };
+  const head = lines(await git(t, ['rev-parse', '--verify', 'HEAD^{commit}']))[0] ?? '';
+  return { t, root: path.resolve(root), branch, head, objectFormat };
 }
 
 interface Identity {
@@ -403,7 +424,7 @@ interface Identity {
 }
 
 /** The owner's Git identity from Git config. Never invented. */
-async function ownerIdentity(cwd: string): Promise<Identity> {
+async function ownerIdentity(cwd: TeamGitDirs): Promise<Identity> {
   const read = async (key: string): Promise<string> => {
     const result = await run(cwd, ['config', '--get', key]);
     return result.code === 0 ? lines(result.stdout.toString('utf8'))[0]?.trim() ?? '' : '';
@@ -542,7 +563,7 @@ export function scanFile(file: string, content: Buffer | null): string[] {
 }
 
 /** Reads blobs with one `git cat-file --batch`. */
-async function readBlobs(cwd: string, blobs: string[]): Promise<Map<string, Buffer | null>> {
+async function readBlobs(cwd: TeamGitDirs, blobs: string[]): Promise<Map<string, Buffer | null>> {
   const result = new Map<string, Buffer | null>();
   const unique = [...new Set(blobs)];
   if (unique.length === 0) return result;
@@ -567,7 +588,7 @@ async function readBlobs(cwd: string, blobs: string[]): Promise<Map<string, Buff
   return result;
 }
 
-async function scanEntries(cwd: string, entries: RawEntry[], commit?: string): Promise<SecretFinding[]> {
+async function scanEntries(cwd: TeamGitDirs, entries: RawEntry[], commit?: string): Promise<SecretFinding[]> {
   const present = entries.filter((e) => e.status !== 'deleted' && e.newMode !== '160000' && SHA_PATTERN.test(e.newBlob));
   const blobs = await readBlobs(cwd, present.map((e) => e.newBlob));
   const findings: SecretFinding[] = [];
@@ -595,18 +616,18 @@ async function stageSnapshot(wt: TeamWorktreeInfo): Promise<StagedSnapshot> {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'team-share-'));
   const cleanup = () => fs.rm(tempDir, { recursive: true, force: true });
   try {
-    const realIndex = lines(await git(wt.root, ['rev-parse', '--path-format=absolute', '--git-path', 'index']))[0] ?? '';
+    const realIndex = lines(await git(wt.t, ['rev-parse', '--path-format=absolute', '--git-path', 'index']))[0] ?? '';
     const tempIndex = path.join(tempDir, 'index');
     try {
       await fs.copyFile(realIndex, tempIndex);
     } catch {
       // No index yet: start from HEAD.
-      await git(wt.root, ['read-tree', 'HEAD'], { env: { GIT_INDEX_FILE: tempIndex } });
+      await git(wt.t, ['read-tree', 'HEAD'], { env: { GIT_INDEX_FILE: tempIndex } });
     }
     const env = { GIT_INDEX_FILE: tempIndex };
-    await git(wt.root, ['add', '--all', '--', ':/'], { env });
-    const tree = lines(await git(wt.root, ['write-tree'], { env }))[0] ?? '';
-    const raw = await run(wt.root, ['diff-index', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', 'HEAD', '--'], { env });
+    await git(wt.t, ['add', '--all', '--', ':/'], { env });
+    const tree = lines(await git(wt.t, ['write-tree'], { env }))[0] ?? '';
+    const raw = await run(wt.t, ['diff-index', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', 'HEAD', '--'], { env });
     if (raw.code !== 0) throw new TeamSharingError('git_failed', `git diff-index failed: ${raw.stderr.trim()}`);
     return { tree, entries: parseRaw(raw.stdout), cleanup };
   } catch (error) {
@@ -616,11 +637,11 @@ async function stageSnapshot(wt: TeamWorktreeInfo): Promise<StagedSnapshot> {
 }
 
 /** Checks the changes a commit of this team worktree would really contain. */
-export async function scanForSecrets(worktreePath: string): Promise<SecretFinding[]> {
-  const wt = await requireTeamWorktree(await requireDirectory(worktreePath));
+export async function scanForSecrets(t: TeamGitDirs): Promise<SecretFinding[]> {
+  const wt = await requireTeamWorktree(await requireTeamGit(t));
   const snapshot = await stageSnapshot(wt);
   try {
-    return await scanEntries(wt.root, snapshot.entries);
+    return await scanEntries(wt.t, snapshot.entries);
   } finally {
     await snapshot.cleanup();
   }
@@ -630,21 +651,21 @@ export async function scanForSecrets(worktreePath: string): Promise<SecretFindin
  * Commits every non-ignored change in a team worktree with the owner's Git
  * identity. Commits nothing if the secret check finds anything.
  */
-export async function commitTeamWorktree(options: { worktreePath: string; message: string; /** The team's own branch; any other refuses. */ branch?: string }): Promise<CommitResult> {
+export async function commitTeamWorktree(options: { git: TeamGitDirs; message: string; /** The team's own branch; any other refuses. */ branch?: string }): Promise<CommitResult> {
   const message = options.message;
   if (typeof message !== 'string' || message.trim() === '' || message.length > MAX_MESSAGE_LENGTH || message.includes('\0')) {
     throw new TeamSharingError('invalid_argument', `The commit message must be 1 to ${MAX_MESSAGE_LENGTH} characters.`);
   }
-  const wt = await requireTeamWorktree(await requireDirectory(options.worktreePath), options.branch);
-  const identity = await ownerIdentity(wt.root);
+  const wt = await requireTeamWorktree(await requireTeamGit(options.git), options.branch);
+  const identity = await ownerIdentity(wt.t);
 
   const snapshot = await stageSnapshot(wt);
   try {
-    const headTree = lines(await git(wt.root, ['rev-parse', `${wt.head}^{tree}`]))[0];
+    const headTree = lines(await git(wt.t, ['rev-parse', `${wt.head}^{tree}`]))[0];
     if (snapshot.entries.length === 0 || snapshot.tree === headTree) {
       throw new TeamSharingError('nothing_to_commit', 'There are no changes to commit.');
     }
-    const findings = await scanEntries(wt.root, snapshot.entries);
+    const findings = await scanEntries(wt.t, snapshot.entries);
     if (findings.length > 0) {
       throw new TeamSharingError(
         'secrets_found',
@@ -655,7 +676,7 @@ export async function commitTeamWorktree(options: { worktreePath: string; messag
 
     // The exact tree that was checked becomes the commit. No hooks, no signing prompts.
     const commit = lines(
-      await git(wt.root, ['commit-tree', '--no-gpg-sign', '-p', wt.head, '-F', '-', snapshot.tree], {
+      await git(wt.t, ['commit-tree', '--no-gpg-sign', '-p', wt.head, '-F', '-', snapshot.tree], {
         env: identityEnv(identity),
         input: message.endsWith('\n') ? message : `${message}\n`,
       }),
@@ -663,14 +684,14 @@ export async function commitTeamWorktree(options: { worktreePath: string; messag
     requireSha(commit, 'The new commit');
 
     // Moves the branch only if it still points where it did, so concurrent changes are not lost.
-    const update = await run(wt.root, ['update-ref', '-m', 'share_branch: commit', `refs/heads/${wt.branch}`, commit, wt.head], {
+    const update = await run(wt.t, ['update-ref', '-m', 'share_branch: commit', `refs/heads/${wt.branch}`, commit, wt.head], {
       env: identityEnv(identity),
     });
     if (update.code !== 0) {
       throw new TeamSharingError('branch_moved', 'The team branch changed while committing; nothing was committed. Try again.');
     }
     // Bring the real index up to the new commit; working files are not touched.
-    await git(wt.root, ['reset', '--quiet', '--mixed', commit, '--']);
+    await git(wt.t, ['reset', '--quiet', '--mixed', commit, '--']);
 
     const changes = snapshot.entries.map((e) => ({ path: e.path, status: e.status }));
     return { commit, parent: wt.head, branch: wt.branch, files: changes.map((c) => c.path), changes };
@@ -690,7 +711,7 @@ interface RemoteState {
   localTips: string[];
 }
 
-async function readRemoteState(cwd: string, url: string): Promise<RemoteState> {
+async function readRemoteState(cwd: TeamGitDirs, url: string): Promise<RemoteState> {
   const result = await run(cwd, ['ls-remote', '--quiet', '--', url, 'HEAD', 'refs/heads/*'], { timeoutMs: NETWORK_TIMEOUT_MS });
   if (result.code !== 0) {
     throw new TeamSharingError('fetch_failed', `Could not read the remote ${url}: ${result.stderr.trim()}`, {
@@ -719,18 +740,18 @@ async function readRemoteState(cwd: string, url: string): Promise<RemoteState> {
   return { url, heads, defaultHead, localTips };
 }
 
-async function hasCommit(cwd: string, sha: string): Promise<boolean> {
+async function hasCommit(cwd: TeamGitDirs, sha: string): Promise<boolean> {
   return (await run(cwd, ['cat-file', '-e', `${sha}^{commit}`])).code === 0;
 }
 
-async function requireCommit(cwd: string, sha: string): Promise<void> {
+async function requireCommit(cwd: TeamGitDirs, sha: string): Promise<void> {
   if (!(await hasCommit(cwd, sha))) {
     throw new TeamSharingError('commit_not_found', `The commit ${sha} is not in this repository.`);
   }
 }
 
 /** Fetches a remote branch's objects without creating or moving any local ref. */
-async function fetchObjects(cwd: string, url: string, branch: string): Promise<void> {
+async function fetchObjects(cwd: TeamGitDirs, url: string, branch: string): Promise<void> {
   const result = await run(
     cwd,
     [
@@ -747,7 +768,7 @@ async function fetchObjects(cwd: string, url: string, branch: string): Promise<v
   }
 }
 
-async function isAncestor(cwd: string, ancestor: string, descendant: string): Promise<boolean> {
+async function isAncestor(cwd: TeamGitDirs, ancestor: string, descendant: string): Promise<boolean> {
   const result = await run(cwd, ['merge-base', '--is-ancestor', ancestor, descendant]);
   if (result.code === 0) return true;
   if (result.code === 1) return false;
@@ -755,7 +776,7 @@ async function isAncestor(cwd: string, ancestor: string, descendant: string): Pr
 }
 
 interface PushPlan {
-  wtRoot: string;
+  wtRoot: TeamGitDirs;
   objectFormat: string;
   url: string;
   remoteTip: string | null;
@@ -766,13 +787,13 @@ interface PushPlan {
 }
 
 async function planPush(target: RemoteTarget): Promise<PushPlan> {
-  const dir = await requireDirectory(target.repoPath);
+  const root = await requireTeamGit(target.git);
   const commit = requireSha(target.commit, 'commit');
-  const branch = await requireBranch(dir, target.branch, 'team/');
-  const info = await run(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--show-object-format']);
-  const [root, objectFormat] = lines(info.stdout.toString('utf8'));
-  if (info.code !== 0 || !root || !objectFormat) {
-    throw new TeamSharingError('not_a_team_worktree', 'The folder is not inside a Git repository.');
+  const branch = await requireBranch(root, target.branch, 'team/');
+  const info = await run(root, ['rev-parse', '--show-object-format']);
+  const [objectFormat] = lines(info.stdout.toString('utf8'));
+  if (info.code !== 0 || !objectFormat) {
+    throw new TeamSharingError('not_a_team_worktree', 'The team\'s Git folder is not a Git repository.');
   }
   await requireCommit(root, commit);
   const current = await resolveRemoteUrl(root, target.remote, target.requireGitHub ?? true);
@@ -866,7 +887,7 @@ export async function diffAgainstRemote(target: RemoteTarget): Promise<RemoteDif
 // pushTeamCommit
 
 /** Checks every commit that a push would send for likely secrets. */
-async function scanCommitsToPush(cwd: string, commit: string, excludeTips: string[]): Promise<{ count: number; findings: SecretFinding[] }> {
+async function scanCommitsToPush(cwd: TeamGitDirs, commit: string, excludeTips: string[]): Promise<{ count: number; findings: SecretFinding[] }> {
   const input = [commit, '--not', ...excludeTips].map((r) => `${r}\n`).join('');
   const list = lines(await git(cwd, ['rev-list', '--stdin'], { input }));
   if (list.length > MAX_SCANNED_COMMITS) {
@@ -990,7 +1011,7 @@ function sortForReview(files: MergedFile[]): MergedFile[] {
   return [...files].sort((a, b) => rank(a) - rank(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
-async function changedFiles(cwd: string, from: string, to: string): Promise<MergedFile[]> {
+async function changedFiles(cwd: TeamGitDirs, from: string, to: string): Promise<MergedFile[]> {
   const raw = await run(cwd, ['diff-tree', '-r', '--raw', '-z', '--no-abbrev', '--no-renames', from, to, '--']);
   if (raw.code !== 0) throw new TeamSharingError('git_failed', `git diff-tree failed: ${raw.stderr.trim()}`);
   return sortForReview(
@@ -1005,38 +1026,38 @@ async function changedFiles(cwd: string, from: string, to: string): Promise<Merg
  */
 export async function mergeBotBranch(target: MergeTarget): Promise<MergeResult> {
   const commit = requireSha(target.commit, 'commit');
-  const wt = await requireTeamWorktree(await requireDirectory(target.worktreePath));
-  const branch = await requireBranch(wt.root, target.branch, 'grokbot/');
-  const url = await resolveRemoteUrl(wt.root, target.remote, target.requireGitHub ?? true);
-  await requireNoUrlRewrite(wt.root, url);
+  const wt = await requireTeamWorktree(await requireTeamGit(target.git));
+  const branch = await requireBranch(wt.t, target.branch, 'grokbot/');
+  const url = await resolveRemoteUrl(wt.t, target.remote, target.requireGitHub ?? true);
+  await requireNoUrlRewrite(wt.t, url);
   const remoteUrl = redactCredentials(url);
 
-  const status = await git(wt.root, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=no']);
+  const status = await git(wt.t, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=no', '--ignore-submodules=all']);
   if (status !== '') {
     throw new TeamSharingError('uncommitted_changes', 'The team worktree has uncommitted changes; share or discard them before merging.');
   }
-  const identity = await ownerIdentity(wt.root);
+  const identity = await ownerIdentity(wt.t);
 
-  const state = await readRemoteState(wt.root, url);
+  const state = await readRemoteState(wt.t, url);
   const tip = state.heads.get(branch);
   if (tip === undefined) throw new TeamSharingError('branch_not_found', `The remote has no branch ${branch}.`);
   if (tip !== commit) {
     throw new TeamSharingError('branch_moved', `${branch} now points at ${tip}, not ${commit}; nothing was merged.`, { actual: tip });
   }
-  if (!(await hasCommit(wt.root, commit))) await fetchObjects(wt.root, url, branch);
-  if (!(await hasCommit(wt.root, commit))) {
+  if (!(await hasCommit(wt.t, commit))) await fetchObjects(wt.t, url, branch);
+  if (!(await hasCommit(wt.t, commit))) {
     throw new TeamSharingError('branch_moved', `${branch} moved while fetching; ${commit} was not received. Nothing was merged.`);
   }
 
   const before = wt.head;
-  if (await isAncestor(wt.root, commit, before)) {
+  if (await isAncestor(wt.t, commit, before)) {
     return { merged: false, fastForward: false, before, after: before, remoteUrl, files: [] };
   }
-  const fastForward = await isAncestor(wt.root, before, commit);
+  const fastForward = await isAncestor(wt.t, before, commit);
 
   const message = `Merge ${branch} (${commit})`;
   const result = await run(
-    wt.root,
+    wt.t,
     [
       '-c', 'rerere.enabled=false',
       '-c', 'merge.autoStash=false',
@@ -1049,12 +1070,12 @@ export async function mergeBotBranch(target: MergeTarget): Promise<MergeResult> 
 
   if (result.code !== 0) {
     const conflicts = lines(
-      (await run(wt.root, ['diff', '--name-only', '--diff-filter=U', '--no-color'])).stdout.toString('utf8'),
+      (await run(wt.t, ['diff', '--name-only', '--diff-filter=U', '--no-color'])).stdout.toString('utf8'),
     );
-    const inMerge = (await run(wt.root, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])).code === 0;
-    if (inMerge) await git(wt.root, ['merge', '--abort']);
-    const headNow = lines(await git(wt.root, ['rev-parse', 'HEAD']))[0];
-    const clean = (await git(wt.root, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=no'])) === '';
+    const inMerge = (await run(wt.t, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])).code === 0;
+    if (inMerge) await git(wt.t, ['merge', '--abort']);
+    const headNow = lines(await git(wt.t, ['rev-parse', 'HEAD']))[0];
+    const clean = (await git(wt.t, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=no', '--ignore-submodules=all'])) === '';
     if (headNow !== before || !clean) {
       throw new TeamSharingError(
         'merge_failed',
@@ -1072,6 +1093,6 @@ export async function mergeBotBranch(target: MergeTarget): Promise<MergeResult> 
     });
   }
 
-  const after = lines(await git(wt.root, ['rev-parse', 'HEAD']))[0] ?? '';
-  return { merged: true, fastForward, before, after, remoteUrl, files: await changedFiles(wt.root, before, after) };
+  const after = lines(await git(wt.t, ['rev-parse', 'HEAD']))[0] ?? '';
+  return { merged: true, fastForward, before, after, remoteUrl, files: await changedFiles(wt.t, before, after) };
 }

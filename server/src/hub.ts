@@ -16,7 +16,7 @@ import { checkWebhookUrl } from './webhook-url.js';
 import type { TeamPromptInfo } from './prompt.js';
 import { teamRemote } from './teams/remote.js';
 import { commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, pushTeamCommit, redactCredentials, TeamSharingError } from './teams/sharing.js';
-import { createTeamWorktree, getTeamWorktreeStatus, inspectProject, isTeamWorktreeError, removeTeamWorktree } from './teams/worktrees.js';
+import { createTeamWorktree, findTeamGitDirs, getTeamWorktreeStatus, inspectProject, isTeamWorktreeError, removeTeamWorktree, type TeamGitDirs } from './teams/worktrees.js';
 
 export const DEFAULT_TURN_LIMIT = 8;
 const AUTH_FAILURE_MS = 2 * 60_000;
@@ -457,7 +457,7 @@ export class Hub extends EventEmitter {
 
     const id = newId('room');
     const shortId = id.slice(-6).toLowerCase();
-    let worktree: { path: string; root: string; branch: string; baseCommit: string; uncommittedInParent: boolean } | null = null;
+    let worktree: { path: string; root: string; branch: string; baseCommit: string; uncommittedInParent: boolean; git: TeamGitDirs } | null = null;
     if (parent.projectPath && parent.access === 'edit') {
       const info = await inspectProject(parent.projectPath).catch(() => null);
       if (info?.isRepo && info.hasCommits) {
@@ -482,7 +482,7 @@ export class Hub extends EventEmitter {
     const starter = caller.kind === 'agent' ? this.record(caller.agentId) : null;
     const startedBy = starter ? { id: starter.id, name: starter.name } : { id: null, name: this.mcpAuthor(clientName).name };
     let remoteName: string | null = null;
-    if (worktree) remoteName = (await teamRemote(worktree.path, this.allowNonGitHubRemotes))?.name ?? null;
+    if (worktree) remoteName = (await teamRemote(worktree.git.commonDir, this.allowNonGitHubRemotes))?.name ?? null;
     const room: Room = {
       id,
       name,
@@ -508,6 +508,8 @@ export class Hub extends EventEmitter {
       worktreeRoot: worktree?.root ?? null,
       baseCommit: worktree?.baseCommit ?? null,
       remoteName,
+      gitDir: worktree?.git.gitDir ?? null,
+      commonDir: worktree?.git.commonDir ?? null,
     });
     if (!room.projectPath) mkdirSync(this.roomFolder(room), { recursive: true });
     this.store.setTeamsSinceOwner(parentId, this.store.getTeamsSinceOwner(parentId) + 1);
@@ -592,13 +594,37 @@ export class Hub extends EventEmitter {
     return this.mustRoom(roomId);
   }
 
+  /**
+   * The Git folders every hub Git command for this team runs against. Recorded when the team was
+   * made; for a team made before that, found once from the project's repository (never from files
+   * in the worktree) and stored.
+   */
+  private async teamGit(room: Room, internal: TeamInternal): Promise<TeamGitDirs> {
+    const worktreesDir = path.join(this.dataDir, 'worktrees');
+    const root =
+      internal.worktreeRoot ??
+      (internal.worktreePath ? path.join(worktreesDir, path.relative(worktreesDir, internal.worktreePath).split(/[\\/]/)[0] ?? '') : null);
+    if (!root) throw new HubError(409, 'no_worktree', 'This team has no worktree');
+    if (internal.gitDir && internal.commonDir) return { root, gitDir: internal.gitDir, commonDir: internal.commonDir };
+    const found = room.projectPath ? await findTeamGitDirs(room.projectPath, root).catch(() => null) : null;
+    if (!found)
+      throw new HubError(
+        409,
+        'not_a_team_worktree',
+        `This team was made before the hub recorded its Git folders, and its worktree ${root} is no longer registered in the project's repository, so the hub will not run Git for it. Delete the team; its branch is kept.`,
+      );
+    this.store.setTeamInternal({ ...internal, worktreeRoot: internal.worktreeRoot ?? root, gitDir: found.gitDir, commonDir: found.commonDir });
+    return found;
+  }
+
   /** Removes a team's worktree (when clean) and helpers, before its room is deleted. */
   private async removeTeamParts(room: Room): Promise<void> {
     const internal = this.store.getTeamInternal(room.id);
     if (internal?.worktreePath && room.projectPath && existsSync(internal.worktreePath)) {
       try {
-        await removeTeamWorktree({ projectPath: room.projectPath, path: internal.worktreePath, worktreesDir: path.join(this.dataDir, 'worktrees') });
+        await removeTeamWorktree({ git: await this.teamGit(room, internal), worktreesDir: path.join(this.dataDir, 'worktrees') });
       } catch (err) {
+        if (err instanceof HubError) throw err;
         if (isTeamWorktreeError(err) && err.code === 'uncommitted_changes') throw new HubError(409, 'uncommitted_changes', err.message);
         throw new HubError(409, isTeamWorktreeError(err) ? err.code : 'remove_failed', (err as Error).message);
       }
@@ -635,9 +661,10 @@ export class Hub extends EventEmitter {
     if (!teamBranch) throw new HubError(409, 'not_a_team_worktree', 'This team has no branch of its own');
     let commit;
     let pushUrl: string;
+    const git = await this.teamGit(room, internal);
     try {
-      pushUrl = await currentRemoteUrl(internal.worktreePath!, internal.remoteName!, !this.allowNonGitHubRemotes);
-      commit = await commitTeamWorktree({ worktreePath: internal.worktreePath!, message, branch: teamBranch });
+      pushUrl = await currentRemoteUrl(git, internal.remoteName!, !this.allowNonGitHubRemotes);
+      commit = await commitTeamWorktree({ git, message, branch: teamBranch });
     } catch (err) {
       if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
       throw err;
@@ -657,8 +684,10 @@ export class Hub extends EventEmitter {
     if (!a.push || !internal?.worktreePath || !internal.remoteName) throw new Error('The team or its worktree no longer exists');
     const url = this.store.getApprovalPushUrl(a.id);
     if (!url) throw new Error('This request has no recorded remote URL. Nothing was pushed; ask for a new approval');
+    const room = this.store.getRoom(a.roomId);
+    if (!room) throw new Error('The team or its worktree no longer exists');
     try {
-      await pushTeamCommit({ repoPath: internal.worktreePath, remote: internal.remoteName, url, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
+      await pushTeamCommit({ git: await this.teamGit(room, internal), remote: internal.remoteName, url, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
     } catch (err) {
       throw new Error((err as Error).message);
     }
@@ -667,9 +696,12 @@ export class Hub extends EventEmitter {
   private async teamPushDiff(a: Approval): Promise<ApprovalDiff> {
     const internal = this.store.getTeamInternal(a.roomId);
     if (!a.push || !internal?.worktreePath || !internal.remoteName) throw new HubError(404, 'no_diff', 'The team or its worktree no longer exists');
+    const room = this.store.getRoom(a.roomId);
+    if (!room) throw new HubError(404, 'no_diff', 'The team or its worktree no longer exists');
+    const git = await this.teamGit(room, internal);
     let d;
     try {
-      d = await diffAgainstRemote({ repoPath: internal.worktreePath, remote: internal.remoteName, url: this.store.getApprovalPushUrl(a.id) ?? undefined, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
+      d = await diffAgainstRemote({ git, remote: internal.remoteName, url: this.store.getApprovalPushUrl(a.id) ?? undefined, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
     } catch (err) {
       if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
       throw err;
@@ -702,9 +734,10 @@ export class Hub extends EventEmitter {
     const commit = str(body.commit, 'commit', { max: 64 }).trim().toLowerCase();
     if (!branch.startsWith('grokbot/')) throw new HubError(400, 'invalid_request', 'branch must be a grokbot/... branch');
     if (!/^[0-9a-f]{40}$/.test(commit)) throw new HubError(400, 'invalid_request', 'commit must be the full 40-character hash the bot named');
+    const git = await this.teamGit(room, internal);
     let r;
     try {
-      r = await mergeBotBranchGit({ worktreePath: internal.worktreePath!, remote: internal.remoteName!, branch, commit, requireGitHub: !this.allowNonGitHubRemotes });
+      r = await mergeBotBranchGit({ git, remote: internal.remoteName!, branch, commit, requireGitHub: !this.allowNonGitHubRemotes });
     } catch (err) {
       if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
       throw err;
@@ -1238,9 +1271,11 @@ export class Hub extends EventEmitter {
     // A parent takes its team rooms with it. Refuse if any worktree has uncommitted work.
     const teams = this.store.listRooms().filter((r) => r.team?.parentRoomId === id);
     for (const r of [room, ...teams]) {
-      const wt = r.team ? this.store.getTeamInternal(r.id)?.worktreePath : null;
-      if (!wt || !existsSync(wt)) continue;
-      const st = await getTeamWorktreeStatus(wt).catch(() => null);
+      const internal = r.team ? this.store.getTeamInternal(r.id) : null;
+      const wt = internal?.worktreePath;
+      if (!internal || !wt || !existsSync(wt)) continue;
+      const git = await this.teamGit(r, internal).catch(() => null);
+      const st = git ? await getTeamWorktreeStatus(git).catch(() => null) : null;
       if (st && !st.clean)
         throw new HubError(409, 'uncommitted_changes', `Team "${r.name}" has uncommitted changes in its worktree ${wt}. Commit or remove them first; nothing was deleted`);
     }
@@ -1607,10 +1642,14 @@ export class Hub extends EventEmitter {
       try {
         const driver = this.drivers[agent.provider]!;
         let webhook: { url: string; key: string } | undefined;
+        let teamGit: TeamGitDirs | undefined;
         if (agent.provider === 'grokbot') {
           const key = await this.secrets.get(agent.id).catch(() => null);
           if (!key || !agent.webhookUrl) throw new AdapterError('The webhook key or URL for this Grok Bot is missing');
           webhook = { url: agent.webhookUrl, key };
+          const internal = current.team ? this.store.getTeamInternal(room.id) : null;
+          // Null when the folders cannot be found: the driver then sends no repository details.
+          if (internal?.worktreePath) teamGit = (await this.teamGit(current, internal).catch(() => null)) ?? { root: cwd, gitDir: '', commonDir: '' };
         }
         if (this.mcpUrl && MCP_PROVIDERS.has(agent.provider)) {
           turnToken = this.issueTurnToken(agent.id, room.id);
@@ -1627,6 +1666,7 @@ export class Hub extends EventEmitter {
           instructions: agent.instructions,
           access: canEdit ? 'edit' : 'read',
           projectPath: current.team && current.projectPath ? cwd : current.projectPath,
+          teamGit,
           roomId: room.id,
           roomName: current.name,
           messageId: msg.id,

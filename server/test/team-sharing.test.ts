@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   TeamSharingError,
   commitTeamWorktree,
+  currentRemoteUrl,
   diffAgainstRemote,
   isGitHubUrl,
   mergeBotBranch,
@@ -15,7 +16,7 @@ import {
   scanFile,
   scanForSecrets,
 } from '../src/teams/sharing.js';
-import { createTeamWorktree } from '../src/teams/worktrees.js';
+import { createTeamWorktree, type TeamGitDirs } from '../src/teams/worktrees.js';
 
 // Git on Windows is slow to start; each test runs many Git commands.
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
@@ -92,6 +93,7 @@ async function expectCode(promise: Promise<unknown>, code: string): Promise<Team
 }
 
 interface Fixture {
+  git: TeamGitDirs;
   dir: string;
   repo: string;
   bare: string;
@@ -122,7 +124,7 @@ async function setup(options: { identity?: boolean } = {}): Promise<Fixture> {
   git(repo, 'push', '--quiet', 'origin', 'main');
 
   const team = await createTeamWorktree({ projectPath: repo, teamName: 'Share', shortId: 's1', worktreesDir: path.join(dir, 'worktrees') });
-  return { dir, repo, bare, wt: team.path, branch: team.branch, base: team.baseCommit };
+  return { git: team.git, dir, repo, bare, wt: team.path, branch: team.branch, base: team.baseCommit };
 }
 
 /** A separate clone acting as a Grok Bot that pushes its own branch. */
@@ -229,7 +231,7 @@ describe('scanForSecrets and commitTeamWorktree', () => {
     const fx = await setup();
     await write(path.join(fx.wt, '.env'), `TOKEN=${FAKE_GITHUB_TOKEN}\n`); // ignored: never committed
     await write(path.join(fx.wt, 'node_modules', 'x', 'key.pem'), FAKE_PRIVATE_KEY); // ignored
-    expect(await scanForSecrets(fx.wt)).toEqual([]);
+    expect(await scanForSecrets(fx.git)).toEqual([]);
 
     await write(path.join(fx.wt, 'src', 'config.ts'), `export const t = "${FAKE_GITHUB_TOKEN}";\n`);
     await write(path.join(fx.wt, 'certs', 'server.pem'), 'not really a key\n');
@@ -237,7 +239,7 @@ describe('scanForSecrets and commitTeamWorktree', () => {
     await write(path.join(fx.wt, 'node_modules', 'forced.js'), `module.exports = "${FAKE_AWS_KEY}";\n`);
     git(fx.wt, 'add', '-f', 'node_modules/forced.js');
 
-    const findings = await scanForSecrets(fx.wt);
+    const findings = await scanForSecrets(fx.git);
     expect(findings.map((f) => f.file).sort()).toEqual(['certs/server.pem', 'node_modules/forced.js', 'src/config.ts']);
     expect(JSON.stringify(findings)).not.toContain(FAKE_GITHUB_TOKEN);
     expect(JSON.stringify(findings)).not.toContain(FAKE_AWS_KEY);
@@ -258,14 +260,14 @@ describe('scanForSecrets and commitTeamWorktree', () => {
     git(fx.wt, 'add', 'c.txt');
     await fs.rm(path.join(fx.wt, 'c.txt'));
 
-    expect(await scanForSecrets(fx.wt)).toEqual([{ file: 'b.txt', reasons: ['AWS access key (line 1)'] }]);
+    expect(await scanForSecrets(fx.git)).toEqual([{ file: 'b.txt', reasons: ['AWS access key (line 1)'] }]);
   });
 
   it('commits nothing when the scan finds a secret', async () => {
     const fx = await setup();
     await write(path.join(fx.wt, 'src', 'new.ts'), 'export const ok = true;\n');
     await write(path.join(fx.wt, 'src', 'keys.ts'), `export const k = "${FAKE_OPENAI_KEY}";\n`);
-    const error = await expectCode(commitTeamWorktree({ worktreePath: fx.wt, message: 'add things' }), 'secrets_found');
+    const error = await expectCode(commitTeamWorktree({ git: fx.git, message: 'add things' }), 'secrets_found');
     expect(error.message).toContain('src/keys.ts');
     expect(error.message).not.toContain(FAKE_OPENAI_KEY);
     expect((error.details.findings as { file: string }[]).map((f) => f.file)).toEqual(['src/keys.ts']);
@@ -287,7 +289,7 @@ describe('scanForSecrets and commitTeamWorktree', () => {
     await write(path.join(fx.wt, '.env'), 'SECRET=1\n');
     await write(path.join(fx.wt, 'node_modules', 'dep.js'), '');
 
-    const result = await commitTeamWorktree({ worktreePath: fx.wt, message: '--amend: Update app\n\nBody line' });
+    const result = await commitTeamWorktree({ git: fx.git, message: '--amend: Update app\n\nBody line' });
     expect(result.commit).toMatch(/^[0-9a-f]{40}$/);
     expect(result.parent).toBe(fx.base);
     expect(result.branch).toBe(fx.branch);
@@ -312,17 +314,18 @@ describe('scanForSecrets and commitTeamWorktree', () => {
   it('refuses without an owner identity, with nothing to commit, and outside a team worktree', async () => {
     const fx = await setup({ identity: false });
     await write(path.join(fx.wt, 'a.txt'), 'a\n');
-    const error = await expectCode(commitTeamWorktree({ worktreePath: fx.wt, message: 'm' }), 'no_identity');
+    const error = await expectCode(commitTeamWorktree({ git: fx.git, message: 'm' }), 'no_identity');
     expect(error.message).toContain('user.email');
     expect(head(fx.wt)).toBe(fx.base);
 
     const fx2 = await setup();
-    await expectCode(commitTeamWorktree({ worktreePath: fx2.wt, message: 'm' }), 'nothing_to_commit');
-    await expectCode(commitTeamWorktree({ worktreePath: fx2.wt, message: '   ' }), 'invalid_argument');
-    await expectCode(commitTeamWorktree({ worktreePath: fx2.repo, message: 'm' }), 'not_a_team_worktree');
+    await expectCode(commitTeamWorktree({ git: fx2.git, message: 'm' }), 'nothing_to_commit');
+    await expectCode(commitTeamWorktree({ git: fx2.git, message: '   ' }), 'invalid_argument');
+    // The main checkout given as the team's worktree: its .git is a folder, not the recorded pointer.
+    await expectCode(commitTeamWorktree({ git: { ...fx2.git, root: fx2.repo }, message: 'm' }), 'worktree_redirected');
     git(fx2.wt, 'checkout', '--quiet', '-b', 'other');
     await write(path.join(fx2.wt, 'a.txt'), 'a\n');
-    await expectCode(commitTeamWorktree({ worktreePath: fx2.wt, message: 'm' }), 'not_a_team_worktree');
+    await expectCode(commitTeamWorktree({ git: fx2.git, message: 'm' }), 'not_a_team_worktree');
   });
 });
 
@@ -331,9 +334,9 @@ describe('diffAgainstRemote and pushTeamCommit', () => {
     const fx = await setup();
     await write(path.join(fx.wt, 'src', 'app.ts'), 'export const a = 2;\nexport const b = 3;\n');
     await write(path.join(fx.wt, 'logo.bin'), Buffer.from([0, 1, 2, 3, 0, 255]));
-    const { commit } = await commitTeamWorktree({ worktreePath: fx.wt, message: 'change' });
+    const { commit } = await commitTeamWorktree({ git: fx.git, message: 'change' });
 
-    const before = await diffAgainstRemote({ repoPath: fx.wt, remote: 'origin', branch: fx.branch, commit, requireGitHub: false });
+    const before = await diffAgainstRemote({ git: fx.git, remote: 'origin', branch: fx.branch, commit, requireGitHub: false });
     expect(before.baseSource).toBe('remote_default_branch');
     expect(before.base).toBe(fx.base);
     expect(before.fastForward).toBe(true);
@@ -346,8 +349,8 @@ describe('diffAgainstRemote and pushTeamCommit', () => {
     expect(before.patch).toContain('+export const b = 3;');
     expect(before.patchTruncated).toBe(false);
 
-    await pushTeamCommit({ repoPath: fx.wt, remote: 'origin', branch: fx.branch, commit, requireGitHub: false });
-    const after = await diffAgainstRemote({ repoPath: fx.wt, remote: 'origin', branch: fx.branch, commit, requireGitHub: false });
+    await pushTeamCommit({ git: fx.git, remote: 'origin', branch: fx.branch, commit, requireGitHub: false });
+    const after = await diffAgainstRemote({ git: fx.git, remote: 'origin', branch: fx.branch, commit, requireGitHub: false });
     expect(after.baseSource).toBe('remote_branch');
     expect(after.files).toEqual([]);
   });
@@ -357,7 +360,7 @@ describe('diffAgainstRemote and pushTeamCommit', () => {
     const empty = path.join(fx.dir, 'empty.git');
     git(fx.dir, 'init', '--quiet', '--bare', empty);
     git(fx.repo, 'remote', 'add', 'empty', empty);
-    const diff = await diffAgainstRemote({ repoPath: fx.wt, remote: 'empty', branch: fx.branch, commit: fx.base, requireGitHub: false });
+    const diff = await diffAgainstRemote({ git: fx.git, remote: 'empty', branch: fx.branch, commit: fx.base, requireGitHub: false });
     expect(diff.baseSource).toBe('none');
     expect(diff.base).toBe(null);
     expect(diff.files.map((f) => f.path).sort()).toEqual(['.gitignore', 'README.md', 'src/app.ts']);
@@ -379,11 +382,11 @@ describe('diffAgainstRemote and pushTeamCommit', () => {
     const configBefore = await fs.readFile(path.join(fx.repo, '.git', 'config'), 'utf8');
 
     await write(path.join(fx.wt, 'a.txt'), 'a\n');
-    const first = await commitTeamWorktree({ worktreePath: fx.wt, message: 'first' });
+    const first = await commitTeamWorktree({ git: fx.git, message: 'first' });
     await write(path.join(fx.wt, 'b.txt'), 'b\n');
-    const second = await commitTeamWorktree({ worktreePath: fx.wt, message: 'second' });
+    const second = await commitTeamWorktree({ git: fx.git, message: 'second' });
 
-    const result = await pushTeamCommit({ repoPath: fx.wt, remote: 'origin', branch: fx.branch, commit: first.commit, requireGitHub: false });
+    const result = await pushTeamCommit({ git: fx.git, remote: 'origin', branch: fx.branch, commit: first.commit, requireGitHub: false });
     expect(result).toMatchObject({ pushed: true, created: true, commit: first.commit, scannedCommits: 1 });
     // Only the approved commit, never the later one.
     expect(remoteHead(fx.bare, fx.branch)).toBe(first.commit);
@@ -393,9 +396,9 @@ describe('diffAgainstRemote and pushTeamCommit', () => {
     expect(existsSync(marker)).toBe(false);
     expect(await fs.readFile(path.join(fx.repo, '.git', 'config'), 'utf8')).toBe(configBefore);
 
-    const again = await pushTeamCommit({ repoPath: fx.wt, remote: 'origin', branch: fx.branch, commit: first.commit, requireGitHub: false });
+    const again = await pushTeamCommit({ git: fx.git, remote: 'origin', branch: fx.branch, commit: first.commit, requireGitHub: false });
     expect(again.pushed).toBe(false);
-    const next = await pushTeamCommit({ repoPath: fx.wt, remote: 'origin', branch: fx.branch, commit: second.commit, requireGitHub: false });
+    const next = await pushTeamCommit({ git: fx.git, remote: 'origin', branch: fx.branch, commit: second.commit, requireGitHub: false });
     expect(next).toMatchObject({ pushed: true, created: false, scannedCommits: 1 });
     expect(remoteHead(fx.bare, fx.branch)).toBe(second.commit);
   });
@@ -403,16 +406,16 @@ describe('diffAgainstRemote and pushTeamCommit', () => {
   it('refuses a push that would need a force-push', async () => {
     const fx = await setup();
     await write(path.join(fx.wt, 'a.txt'), 'a\n');
-    const mine = await commitTeamWorktree({ worktreePath: fx.wt, message: 'mine' });
+    const mine = await commitTeamWorktree({ git: fx.git, message: 'mine' });
     const theirs = await botPush(fx, fx.branch, { 'other.txt': 'other\n' });
     await expectCode(
-      pushTeamCommit({ repoPath: fx.wt, remote: 'origin', branch: fx.branch, commit: mine.commit, requireGitHub: false }),
+      pushTeamCommit({ git: fx.git, remote: 'origin', branch: fx.branch, commit: mine.commit, requireGitHub: false }),
       'would_need_force',
     );
     expect(remoteHead(fx.bare, fx.branch)).toBe(theirs);
     // A push of an older commit than the remote has is refused the same way.
     await expectCode(
-      pushTeamCommit({ repoPath: fx.wt, remote: 'origin', branch: fx.branch, commit: fx.base, requireGitHub: false }),
+      pushTeamCommit({ git: fx.git, remote: 'origin', branch: fx.branch, commit: fx.base, requireGitHub: false }),
       'would_need_force',
     );
   });
@@ -429,7 +432,7 @@ describe('diffAgainstRemote and pushTeamCommit', () => {
     const tip = head(fx.wt);
 
     const error = await expectCode(
-      pushTeamCommit({ repoPath: fx.wt, remote: 'origin', branch: fx.branch, commit: tip, requireGitHub: false }),
+      pushTeamCommit({ git: fx.git, remote: 'origin', branch: fx.branch, commit: tip, requireGitHub: false }),
       'secrets_found',
     );
     expect(error.details.findings).toEqual([{ file: 'leak.ts', commit: leaky, reasons: ['GitHub token (line 1)'] }]);
@@ -439,7 +442,7 @@ describe('diffAgainstRemote and pushTeamCommit', () => {
 
   it('validates the remote, branch and commit', async () => {
     const fx = await setup();
-    const t = { repoPath: fx.wt, remote: 'origin', branch: fx.branch, commit: fx.base };
+    const t = { git: fx.git, remote: 'origin', branch: fx.branch, commit: fx.base };
     await expectCode(pushTeamCommit(t), 'not_github');
     await expectCode(pushTeamCommit({ ...t, remote: '--upload-pack=evil', requireGitHub: false }), 'invalid_argument');
     await expectCode(pushTeamCommit({ ...t, remote: 'nope', requireGitHub: false }), 'remote_not_found');
@@ -454,12 +457,70 @@ describe('diffAgainstRemote and pushTeamCommit', () => {
     const fx = await setup();
     git(fx.repo, 'remote', 'add', 'withcreds', 'https://someone:s3cr3tTok@127.0.0.1:9/o/r.git');
     const error = await expectCode(
-      diffAgainstRemote({ repoPath: fx.wt, remote: 'withcreds', branch: fx.branch, commit: fx.base, requireGitHub: false }),
+      diffAgainstRemote({ git: fx.git, remote: 'withcreds', branch: fx.branch, commit: fx.base, requireGitHub: false }),
       'fetch_failed',
     );
     expect(error.message).not.toContain('s3cr3tTok');
     expect(JSON.stringify(error.details)).not.toContain('s3cr3tTok');
     expect(error.message).toContain('https://127.0.0.1:9/o/r.git');
+  });
+});
+
+describe('settings planted in the repository config', () => {
+  const planted: [string, string][] = [
+    ['credential.helper', '!evil'],
+    ['credential.https://github.com.helper', '!evil'],
+    ['core.sshCommand', 'evil'],
+    ['core.askPass', 'evil'],
+    ['core.gitProxy', 'evil'],
+    ['core.alternateRefsCommand', 'evil'],
+    ['filter.x.clean', 'evil'],
+    ['filter.x.smudge', 'evil'],
+    ['filter.x.process', 'evil'],
+    ['diff.external', 'evil'],
+    ['diff.x.textconv', 'evil'],
+    ['merge.x.driver', 'evil'],
+    ['gpg.program', 'evil'],
+    ['gpg.ssh.program', 'evil'],
+    ['protocol.ext.allow', 'always'],
+    ['http.proxy', 'http://127.0.0.1:9'],
+    ['http.https://github.com.proxy', 'http://127.0.0.1:9'],
+    ['http.sslVerify', 'false'],
+    ['http.extraHeader', 'X: y'],
+    ['remote.origin.uploadpack', 'evil'],
+    ['remote.origin.receivepack', 'evil'],
+    ['remote.origin.proxy', 'http://127.0.0.1:9'],
+    ['remote.origin.vcs', 'evil'],
+    ['submodule.x.update', '!evil'],
+  ];
+
+  it('refuses each one from the project config, and accepts the same in global config', async () => {
+    const fx = await setup();
+    const globalFile = process.env.GIT_CONFIG_GLOBAL!;
+    for (const [key, value] of planted) {
+      git(fx.repo, 'config', key, value);
+      const error = await expectCode(currentRemoteUrl(fx.git, 'origin', false), 'unsafe_git_config');
+      expect(error.message.toLowerCase()).toContain(key.toLowerCase());
+      await expectCode(commitTeamWorktree({ git: fx.git, message: 'm' }), 'unsafe_git_config');
+      git(fx.repo, 'config', '--unset', key);
+      // The owner's global settings are kept.
+      git(fx.repo, 'config', '--file', globalFile, key, value);
+      expect(await currentRemoteUrl(fx.git, 'origin', false)).toBe(fx.bare);
+      git(fx.repo, 'config', '--file', globalFile, '--unset', key);
+    }
+    // A remote helper URL is never used.
+    git(fx.repo, 'remote', 'set-url', 'origin', 'ext::sh -c evil');
+    await expectCode(currentRemoteUrl(fx.git, 'origin', false), 'invalid_argument');
+  });
+
+  it('refuses a URL rewrite from global config as well as the project config', async () => {
+    const fx = await setup();
+    const globalFile = process.env.GIT_CONFIG_GLOBAL!;
+    git(fx.repo, 'config', '--file', globalFile, 'url.https://elsewhere.example/.insteadOf', fx.bare);
+    const error = await expectCode(currentRemoteUrl(fx.git, 'origin', false), 'url_rewritten');
+    expect(error.message).toMatch(/^Your global Git config rewrites/);
+    git(fx.repo, 'config', '--file', globalFile, '--unset', 'url.https://elsewhere.example/.insteadOf');
+    expect(await currentRemoteUrl(fx.git, 'origin', false)).toBe(fx.bare);
   });
 });
 
@@ -469,7 +530,7 @@ describe('mergeBotBranch', () => {
     const marker = path.join(fx.dir, 'hooks-ran.txt');
     // The team has its own commit, so this is a real merge commit.
     await write(path.join(fx.wt, 'team.txt'), 'team\n');
-    await commitTeamWorktree({ worktreePath: fx.wt, message: 'team work' });
+    await commitTeamWorktree({ git: fx.git, message: 'team work' });
     const before = head(fx.wt);
     await installHooks(fx.repo, marker);
 
@@ -483,7 +544,7 @@ describe('mergeBotBranch', () => {
       'README.md': 'changed by bot\n',
     });
 
-    const result = await mergeBotBranch({ worktreePath: fx.wt, remote: 'origin', branch, commit, requireGitHub: false });
+    const result = await mergeBotBranch({ git: fx.git, remote: 'origin', branch, commit, requireGitHub: false });
     expect(result).toMatchObject({ merged: true, fastForward: false, before });
     expect(result.files.map((f) => [f.path, f.category])).toEqual([
       ['scripts/setup.sh', 'script'],
@@ -502,7 +563,7 @@ describe('mergeBotBranch', () => {
     expect(git(fx.repo, 'symbolic-ref', '--short', 'HEAD').trim()).toBe('main');
 
     // Merging the same commit again changes nothing.
-    const again = await mergeBotBranch({ worktreePath: fx.wt, remote: 'origin', branch, commit, requireGitHub: false });
+    const again = await mergeBotBranch({ git: fx.git, remote: 'origin', branch, commit, requireGitHub: false });
     expect(again).toMatchObject({ merged: false, files: [] });
   });
 
@@ -510,7 +571,7 @@ describe('mergeBotBranch', () => {
     const fx = await setup();
     const branch = 'grokbot/bot-1/ff';
     const commit = await botPush(fx, branch, { 'x.txt': 'x\n' });
-    const result = await mergeBotBranch({ worktreePath: fx.wt, remote: 'origin', branch, commit, requireGitHub: false });
+    const result = await mergeBotBranch({ git: fx.git, remote: 'origin', branch, commit, requireGitHub: false });
     expect(result).toMatchObject({ merged: true, fastForward: true, after: commit });
     expect(result.files).toEqual([{ path: 'x.txt', status: 'added', category: null }]);
   });
@@ -522,13 +583,13 @@ describe('mergeBotBranch', () => {
     const second = await botPush(fx, branch, { 'y.txt': 'y\n' }, branch);
     expect(first).not.toBe(second);
     const error = await expectCode(
-      mergeBotBranch({ worktreePath: fx.wt, remote: 'origin', branch, commit: first, requireGitHub: false }),
+      mergeBotBranch({ git: fx.git, remote: 'origin', branch, commit: first, requireGitHub: false }),
       'branch_moved',
     );
     expect(error.details.actual).toBe(second);
     expect(head(fx.wt)).toBe(fx.base);
     await expectCode(
-      mergeBotBranch({ worktreePath: fx.wt, remote: 'origin', branch: 'grokbot/bot-1/none', commit: first, requireGitHub: false }),
+      mergeBotBranch({ git: fx.git, remote: 'origin', branch: 'grokbot/bot-1/none', commit: first, requireGitHub: false }),
       'branch_not_found',
     );
   });
@@ -537,13 +598,13 @@ describe('mergeBotBranch', () => {
     const fx = await setup();
     await write(path.join(fx.wt, 'README.md'), 'team version\n');
     await write(path.join(fx.wt, '.env'), 'KEEP=1\n');
-    await commitTeamWorktree({ worktreePath: fx.wt, message: 'team readme' });
+    await commitTeamWorktree({ git: fx.git, message: 'team readme' });
     const before = head(fx.wt);
 
     const branch = 'grokbot/bot-1/conflict';
     const commit = await botPush(fx, branch, { 'README.md': 'bot version\n', 'new.txt': 'n\n' });
     const error = await expectCode(
-      mergeBotBranch({ worktreePath: fx.wt, remote: 'origin', branch, commit, requireGitHub: false }),
+      mergeBotBranch({ git: fx.git, remote: 'origin', branch, commit, requireGitHub: false }),
       'merge_conflict',
     );
     expect(error.details.conflicts).toEqual(['README.md']);
@@ -568,7 +629,7 @@ describe('mergeBotBranch', () => {
     git(bot, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
     const commit = head(bot);
 
-    await expectCode(mergeBotBranch({ worktreePath: fx.wt, remote: 'origin', branch, commit, requireGitHub: false }), 'merge_failed');
+    await expectCode(mergeBotBranch({ git: fx.git, remote: 'origin', branch, commit, requireGitHub: false }), 'merge_failed');
     expect(head(fx.wt)).toBe(fx.base);
     expect(await fs.readFile(path.join(fx.wt, '.env'), 'utf8')).toBe('MINE=1\n');
   });
@@ -577,12 +638,12 @@ describe('mergeBotBranch', () => {
     const fx = await setup();
     const branch = 'grokbot/bot-1/x';
     const commit = await botPush(fx, branch, { 'x.txt': 'x\n' });
-    const t = { worktreePath: fx.wt, remote: 'origin', branch, commit, requireGitHub: false };
+    const t = { git: fx.git, remote: 'origin', branch, commit, requireGitHub: false };
     await expectCode(mergeBotBranch({ ...t, requireGitHub: true }), 'not_github');
     await expectCode(mergeBotBranch({ ...t, branch: 'team/x' }), 'invalid_argument');
     await expectCode(mergeBotBranch({ ...t, branch: 'grokbot/a..b' }), 'invalid_argument');
     await expectCode(mergeBotBranch({ ...t, commit: 'main' }), 'invalid_argument');
-    await expectCode(mergeBotBranch({ ...t, worktreePath: fx.repo }), 'not_a_team_worktree');
+    await expectCode(mergeBotBranch({ ...t, git: { ...fx.git, root: fx.repo } }), 'worktree_redirected');
     await write(path.join(fx.wt, 'wip.txt'), 'wip\n');
     await expectCode(mergeBotBranch(t), 'uncommitted_changes');
     expect(head(fx.wt)).toBe(fx.base);
