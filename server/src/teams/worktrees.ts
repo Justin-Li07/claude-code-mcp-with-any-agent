@@ -97,6 +97,8 @@ export interface CreateTeamWorktreeOptions {
   shortId: string;
   /** Folder that holds team worktrees. Created if missing. Should be outside the repository. */
   worktreesDir: string;
+  /** Start from this full commit hash (which must exist in the repository) instead of the project's current commit. */
+  baseCommit?: string;
 }
 
 export interface TeamWorktree {
@@ -731,7 +733,13 @@ export async function createTeamWorktree(options: CreateTeamWorktreeOptions): Pr
   if (!project.hasCommits || project.commit === null) {
     throw new TeamWorktreeError('no_commits', 'The repository has no commits yet, so there is nothing to base a team branch on.');
   }
-  const baseCommit = project.commit;
+  let baseCommit = project.commit;
+  if (options.baseCommit !== undefined) {
+    if (!SHA_PATTERN.test(options.baseCommit)) throw new TeamWorktreeError('invalid_name', 'baseCommit must be a full commit hash.', { baseCommit: options.baseCommit });
+    const found = await runGit(project.root, ['cat-file', '-e', `${options.baseCommit}^{commit}`]);
+    if (found.code !== 0) throw new TeamWorktreeError('invalid_name', 'baseCommit is not a commit in this repository.', { baseCommit: options.baseCommit });
+    baseCommit = options.baseCommit;
+  }
 
   const check = await runGit(project.root, ['check-ref-format', '--branch', branch]);
   if (check.code !== 0) {
@@ -786,7 +794,7 @@ export async function createTeamWorktree(options: CreateTeamWorktreeOptions): Pr
       root,
       branch,
       baseCommit,
-      uncommittedInParent: project.uncommittedChanges,
+      uncommittedInParent: options.baseCommit === undefined && project.uncommittedChanges,
       git: dirs,
     };
   });
@@ -988,4 +996,64 @@ export async function removeTeamWorktree(options: RemoveTeamWorktreeOptions): Pr
 
     return { root: real, branch: entry.branch, deletedIgnored: status.ignored };
   });
+}
+
+/** The commit a team worktree is on, read through its recorded folders after the safety checks. */
+export async function teamHead(dirs: TeamGitDirs): Promise<string> {
+  await requireSafeTeamGit(dirs);
+  const head = await headCommit(dirs.root, dirs);
+  if (head === null) throw new TeamWorktreeError('no_commits', 'The worktree has no commits.', { path: dirs.root });
+  return head;
+}
+
+export interface SessionWork {
+  /** Newest first, at most MAX_LISTED_COMMITS. */
+  commits: { hash: string; author: string; subject: string }[];
+  commitCount: number;
+  /** Files changed since the base, committed or not, including untracked files. */
+  files: string[];
+  head: string;
+}
+
+/** What an AFK session changed in its worktree since `baseCommit`, through the recorded folders. */
+export async function sessionWork(dirs: TeamGitDirs, baseCommit: string): Promise<SessionWork> {
+  if (!SHA_PATTERN.test(baseCommit)) throw new TeamWorktreeError('invalid_name', 'baseCommit must be a full commit hash.', { baseCommit });
+  await requireSafeTeamGit(dirs);
+  const head = await headCommit(dirs.root, dirs);
+  if (head === null) throw new TeamWorktreeError('no_commits', 'The worktree has no commits.', { path: dirs.root });
+  const range = `${baseCommit}..HEAD`;
+  const count = await runGit(dirs.root, ['rev-list', '--count', range, '--'], dirs);
+  const commitCount = count.code === 0 ? Number.parseInt(firstLine(count.stdout).trim(), 10) || 0 : 0;
+  const commits: SessionWork['commits'] = [];
+  const log = await runGit(dirs.root, ['log', `--max-count=${MAX_LISTED_COMMITS}`, '--format=%H%x00%an%x00%s%x00', range, '--'], dirs);
+  if (log.code === 0) {
+    const f = log.stdout.split('\0');
+    for (let i = 0; i + 2 < f.length; i += 3) {
+      const hash = (f[i] ?? '').trim();
+      if (SHA_PATTERN.test(hash)) commits.push({ hash, author: f[i + 1] ?? '', subject: f[i + 2] ?? '' });
+    }
+  }
+  const files = new Set<string>();
+  const diff = await runGit(dirs.root, ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=all', baseCommit, '--'], dirs);
+  if (diff.code === 0) for (const p of diff.stdout.split('\0')) if (p) files.add(p);
+  const status = await readStatus(dirs.root, false, dirs);
+  for (const p of status.untracked) files.add(p);
+  return { commits, commitCount, files: [...files].sort(), head };
+}
+
+/** A fingerprint of the worktree's files and commit, for noticing turns that change nothing. */
+export async function worktreeFingerprint(dirs: TeamGitDirs): Promise<string> {
+  await requireSafeTeamGit(dirs);
+  const head = await headCommit(dirs.root, dirs);
+  const status = await readStatus(dirs.root, false, dirs);
+  const parts: string[] = [head ?? ''];
+  for (const p of [...status.uncommitted, ...status.untracked].sort()) {
+    try {
+      const st = await fs.stat(path.join(dirs.root, p));
+      parts.push(`${p}\0${st.size}\0${st.mtimeMs}`);
+    } catch {
+      parts.push(`${p}\0gone`);
+    }
+  }
+  return parts.join('\n');
 }

@@ -125,9 +125,25 @@ export interface AfkSession {
   restingAgents: { agentId: string; until: string | null }[];
   status: 'running' | 'finished' | 'stopped' | 'limit' | 'stuck';
   endReason: string | null;
-  report: string | null;
+  /** Exactly what the lead wrote with finish_afk; untrusted Markdown. */
+  leadReport: string | null;
+  /** Null until the session ends. */
+  hubReport: AfkHubReport | null;
   startedAt: string;
   endedAt: string | null;
+}
+
+export type AfkReportKind = 'ending' | 'work' | 'teams' | 'approvals' | 'questions' | 'decisions' | 'blocked' | 'reviews' | 'lessons' | 'turns';
+
+export interface AfkReportEntry {
+  /** Plain text written only by the hub: never agent text, agent names or ids, or agent-chosen branch names. */
+  text: string;
+  /** Every piece of agent-supplied text; text may be '' when the entry only names the agent. */
+  quote: { agentId: string | null; agentName: string; text: string } | null;
+}
+
+export interface AfkHubReport {
+  sections: { kind: AfkReportKind; entries: AfkReportEntry[] }[];
 }
 
 /** One search_memory or recall result. */
