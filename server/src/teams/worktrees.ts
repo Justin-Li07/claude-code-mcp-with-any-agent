@@ -177,7 +177,15 @@ interface GitResult {
   stderr: string;
 }
 
-async function runGit(cwd: string, args: string[]): Promise<GitResult> {
+/**
+ * The arguments and environment every Git command in the Teams modules uses:
+ * hooks disabled, no prompts, no variables that redirect Git elsewhere, and
+ * English messages. For use by other modules in `server/src/teams/` only.
+ */
+export async function gitInvocation(
+  args: string[],
+  extraEnv: Record<string, string> = {},
+): Promise<{ args: string[]; env: NodeJS.ProcessEnv }> {
   const hooks = await getNoHooksDir();
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const name of Object.keys(env)) {
@@ -189,14 +197,22 @@ async function runGit(cwd: string, args: string[]): Promise<GitResult> {
   // English messages, so failures can be recognised.
   env.LC_ALL = 'C';
   env.LANGUAGE = 'C';
+  Object.assign(env, extraEnv);
 
-  const fullArgs = [
-    '-c', `core.hooksPath=${hooks}`,
-    '-c', 'core.fsmonitor=false',
-    '-c', 'core.longpaths=true',
-    '-c', 'core.quotepath=false',
-    ...args,
-  ];
+  return {
+    args: [
+      '-c', `core.hooksPath=${hooks}`,
+      '-c', 'core.fsmonitor=false',
+      '-c', 'core.longpaths=true',
+      '-c', 'core.quotepath=false',
+      ...args,
+    ],
+    env,
+  };
+}
+
+async function runGit(cwd: string, args: string[]): Promise<GitResult> {
+  const { args: fullArgs, env } = await gitInvocation(args);
 
   return new Promise((resolve, reject) => {
     execFile(
