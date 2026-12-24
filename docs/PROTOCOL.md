@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.10)
+# Backend/frontend contract (v1.10.1)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -123,6 +123,7 @@ If the room does not exist, the server accepts the socket and closes it with cod
 - The hub makes the `id` from the name: remove accents, lowercase, turn each run of other characters into `-`, trim `-`, and cut to 40 characters. If nothing is left, use the provider name. Add `-2`, `-3` and so on if it is taken. `all` is reserved.
 - An id never changes, even when the agent is renamed, so the interface shows the id people type after `@`. Deleted ids are remembered and never reused. Names may repeat.
 - 400 errors: `invalid_name` (empty or over 80 characters), `invalid_provider`, `invalid_webhook` (missing, not HTTPS, a private address, or used with another provider).
+- `model: null` means the provider's default. In POST and PATCH, an empty or blank string is treated as `null`. Leaving `model` out of a PATCH keeps the current one.
 - An agent may work in several rooms at once, except a `grokbot`.
 - `webhookUrl` and `webhookKey` are for `grokbot` only, and both are required to create one. They are write-only, because the URL may itself grant access; the API returns only its host and whether a key is stored.
 - Keys are stored under the service name `agent-hub` with the agent id as the account. If the store is missing or fails, creating or changing the key returns 503 `credential_store_unavailable`, and an existing bot is `unavailable` with a plain reason.
