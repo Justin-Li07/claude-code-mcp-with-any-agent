@@ -85,9 +85,11 @@ describe('AFK sessions on the fake hub', () => {
     const all = await h.api.approvals();
     const standing = all.find((a) => a.roomId === r.id && a.push === null && a.title.startsWith('AFK session: push'))!;
     expect(standing.status).toBe('approved');
-    const covered = all.filter((a) => a.roomId === r.id && a.push && a.note?.includes(standing.id));
+    const covered = all.filter((a) => a.roomId === r.id && a.push && a.coveredBy === standing.id);
     expect(covered).toHaveLength(1);
-    expect(covered[0].status).toBe('approved');
+    // v1.21: created pushing, with the real hub's note, then approved once the push is confirmed.
+    expect(covered[0].note).toBe(`Approved in advance by the AFK session's standing approval ${standing.id}`);
+    await waitFor(async () => (await h.api.approvals()).find((a) => a.id === covered[0].id)?.status === 'approved', 4000, 'covered push confirmed');
     // A lesson was recorded, separate from the 100 notes.
     const notes = await h.api.notes(r.id);
     expect(notes.filter((n) => n.lesson)).toHaveLength(1);
@@ -156,7 +158,7 @@ describe('AFK sessions on the fake hub', () => {
     const all = await h.api.approvals();
     const standing = all.filter((a) => a.standing);
     expect(standing.map((a) => a.id)).toEqual(['appr-afk-standing']);
-    expect(all.filter((a) => a.coveredBy === 'appr-afk-standing')).toHaveLength(2);
+    expect(all.filter((a) => a.coveredBy === 'appr-afk-standing').map((a) => a.status)).toEqual(['failed', 'approved', 'approved']);
     expect(all.filter((a) => !a.standing).every((a) => typeof a.standing === 'boolean')).toBe(true);
     // An agent's request with the same title is ordinary.
     const fake = h.server.hub.requestApproval('scratchpad', 'grok', { title: "AFK session: push this session's team/... branches", details: '' });

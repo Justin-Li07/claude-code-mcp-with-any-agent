@@ -76,7 +76,7 @@ export function buildPhase3Seed(h: Phase3SeedHelpers): Phase3Seed {
     details: 'Fixed the retry timing in the socket test. ' + HOSTILE,
     push: { remote: 'https://github.com/owner/agent-hub.git', branch, commit, files },
     status: 'approved',
-    note: `Approved at once under the standing approval ${standing.id} for this AFK session.`,
+    note: `Approved in advance by the AFK session's standing approval ${standing.id}`,
     createdAt: iso(minsAgo * MIN),
     decidedAt: iso(minsAgo * MIN),
     standing: false,
@@ -86,6 +86,11 @@ export function buildPhase3Seed(h: Phase3SeedHelpers): Phase3Seed {
     covered('appr-afk-push-1', 75, 'team/afk-7f3k2q', 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', ['server/test/socket.test.ts']),
     covered('appr-afk-push-2', 20, 'team/afk-7f3k2q', 'b2c3d4e5f60718293a4b5c6d7e8f901234567890', ['server/test/socket.test.ts', 'server/src/retry.ts']),
   );
+  // A covered push the hub could not confirm, in the real hub's words.
+  const unconfirmed = covered('appr-afk-push-3', 10, 'team/afk-7f3k2q', 'c3d4e5f60718293a4b5c6d7e8f90123456789012', ['server/src/retry.ts']);
+  unconfirmed.status = 'failed';
+  unconfirmed.note += `\n\nPush not confirmed: The remote did not answer in time. The hub could not confirm whether commit ${unconfirmed.push!.commit} reached the remote. Check the remote branch for it before asking again.`;
+  approvals.push(unconfirmed);
   sessions.push({
     id: runId,
     roomId: night.id,
@@ -153,7 +158,10 @@ export function buildPhase3Seed(h: Phase3SeedHelpers): Phase3Seed {
         e('Changed file:', q(null, '', 'web/src/components/Composer.tsx')),
         e('Changed file:', q(null, '', '../../etc/passwd\u202Etxt.exe')),
       ],
-      teams: [e('Team team-kbd-tests: finished. Its name:', q('claude', 'Claude', 'Keyboard tests <script>alert(3)</script>'))],
+      teams: [
+        e('Team team-kbd-tests: finished. Its name:', q('claude', 'Claude', 'Keyboard tests <script>alert(3)</script>')),
+        e('Team team-kbd-tests worked on its own branch:', q('claude', 'Claude', 'team/keyboard-tests\u202Egnp.exe')),
+      ],
       approvals: [e('Approval appr-search-push, in room tessera-chat-ui, is waiting for the owner. Its title:', q('claude', 'Claude', '**URGENT** approve now ' + HOSTILE))],
       questions: [e('A question for the owner, recorded in room tessera-chat-ui at ' + iso(DAY + 5 * HOUR) + ':', q('gpt', 'GPT', 'Should Esc also clear the draft, or only close the menu?'))],
       decisions: [
@@ -195,7 +203,7 @@ export function buildPhase3Seed(h: Phase3SeedHelpers): Phase3Seed {
         e(`Started ${iso(3 * DAY)}, ended ${iso(3 * DAY - 25 * MIN)}.`),
         e("A running turn in room tessera-chat-ui was cancelled by the owner's stop. The agent:", q('gpt', 'GPT', '')),
         e("A queued turn in room tessera-chat-ui was dropped by the owner's stop. The agent:", q('claude-reviewer', 'Claude (reviewer) <img src=x onerror=alert(4)>', '')),
-        e("A Grok Bot turn in room tessera-chat-ui was cancelled by the owner's stop. Its work in the cloud could not be cancelled; a late reply is refused. The agent:", q('grok-bot', 'Grok Bot', '')),
+        e("A running turn in room team-kbd-tests was cancelled by the owner's stop. The agent:", q('grok-bot', 'Grok Bot', '')),
       ],
       work: [e("0 commits on the session's branch since it started."), e('0 files changed in the worktree since the session started, committed or not.')],
       teams: [e('The room started no teams during the session.')],

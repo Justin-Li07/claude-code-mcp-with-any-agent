@@ -155,7 +155,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     q: URLSearchParams,
     res: ServerResponse,
     req: IncomingMessage,
-  ) => [number, unknown?];
+  ) => [number, unknown?] | Promise<[number, unknown?]>;
   const routes: [string, RegExp, Handler][] = [
     ['GET', /^\/api\/health$/, () => [200, { ok: true, version: 'fake-1.6.0' }]],
     ['GET', /^\/api\/agents$/, () => [200, hub.listAgents()]],
@@ -192,7 +192,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
       },
     ],
     ['GET', /^\/api\/approvals$/, (_m, _b, q) => [200, hub.listApprovals(q.get('status'))]],
-    ['POST', /^\/api\/approvals\/([^/]+)$/, (m, b) => [200, hub.decideApproval(dec(m[1]), b)]],
+    ['POST', /^\/api\/approvals\/([^/]+)$/, async (m, b) => [200, await hub.decideApproval(dec(m[1]), b)]],
     ['GET', /^\/api\/approvals\/([^/]+)\/diff$/, (m) => [200, hub.approvalDiff(dec(m[1]))]],
     ['GET', /^\/api\/rooms\/([^/]+)\/notes$/, (m) => [200, hub.listNotes(dec(m[1]))]],
     ['PATCH', /^\/api\/notes\/([^/]+)$/, (m, b) => [200, hub.updateNote(dec(m[1]), b)]],
@@ -237,7 +237,8 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     // Phase 3: what the session's agents would do through MCP tools, and endings that take long to reach.
     ['POST', /^\/__fake\/afk-note$/, (_m, b) => [200, hub.afkNote(String(b.roomId ?? ''), String(b.agentId ?? ''), b.kind, b.text)]],
     ['POST', /^\/__fake\/record-lesson$/, (_m, b) => [200, hub.recordLesson(String(b.roomId ?? ''), b.agentId === undefined ? undefined : String(b.agentId), b.text)]],
-    ['POST', /^\/__fake\/record-review$/, (_m, b) => [200, hub.recordReview(String(b.roomId ?? ''), String(b.agentId ?? ''), b.summary)]],
+    ['POST', /^\/__fake\/fail-push$/, (_m, b) => [200, hub.failPush(String(b.approvalId ?? ''), b.how === 'unconfirmed' ? 'unconfirmed' : 'failed')]],
+    ['POST', /^\/__fake\/record-review$/, (_m, b) => [200, hub.recordReview(String(b.roomId ?? ''), String(b.agentId ?? ''), b.summary, b.commit)]],
     ['POST', /^\/__fake\/finish-afk$/, (_m, b) => [200, hub.finishAfk(String(b.roomId ?? ''), b.agentId === undefined ? undefined : String(b.agentId), b.report)]],
     ['POST', /^\/__fake\/afk-rest$/, (_m, b) => (hub.restAgent(String(b.roomId ?? ''), String(b.agentId ?? ''), typeof b.until === 'string' ? b.until : null), [204])],
     ['POST', /^\/__fake\/afk-end$/, (_m, b) => [200, hub.endAfkForTest(String(b.roomId ?? ''), b.status, b.reason)]],
@@ -331,7 +332,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
         if (injected) throw injected;
       }
       const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req);
-      const [st, out] = matched[0](matched[1], body, url.searchParams, res, req);
+      const [st, out] = await matched[0](matched[1], body, url.searchParams, res, req);
       status = st;
       send(res, st, out);
     } catch (err) {

@@ -42,6 +42,16 @@ export interface HubOptions {
   afkTurnGapMs?: number;
   /** Phase 3: the scripted lead calls finish_afk after this many of its turns. Default 6. */
   afkFinishAfter?: number;
+  /** v1.21: how long a push stays `pushing` before the hub confirms it (or not). Default 1.5 s. */
+  pushMs?: number;
+}
+
+/** The fake's reason for a push that failed (the real hub passes Git's own words). */
+const PUSH_FAILED_REASON = 'the remote branch has moved, and the hub never force-pushes.';
+
+/** The real hub's words when it cannot tell whether a push landed. */
+function pushUnconfirmedReason(commit: string): string {
+  return `The remote did not answer in time. The hub could not confirm whether commit ${commit} reached the remote. Check the remote branch for it before asking again.`;
 }
 
 export class HubError extends Error {
@@ -108,7 +118,8 @@ export class FakeHub {
   // Phase 2
   private approvals = new Map<string, Approval>();
   private diffs = new Map<string, ApprovalDiff>();
-  private failOnApprove = new Set<string>();
+  /** Pushes that will not be confirmed: by approval id, or '*' for the next push of any kind. */
+  private failOnApprove = new Map<string, 'failed' | 'unconfirmed'>();
   /** room id -> notes, oldest first. */
   private notes = new Map<string, Note[]>();
   /** Newest first. */
@@ -142,6 +153,7 @@ export class FakeHub {
       recallNoticeMs: 10 * 60_000,
       afkTurnGapMs: 2_000,
       afkFinishAfter: 6,
+      pushMs: 1_500,
       // Skip undefined values so unset environment variables keep the defaults.
       ...Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined)),
       log: options.log ?? ((line) => console.log(line)),
@@ -191,7 +203,7 @@ export class FakeHub {
     const p2 = s.phase2;
     for (const a of p2.approvals) this.approvals.set(a.id, a);
     for (const [id, d] of Object.entries(p2.diffs)) this.diffs.set(id, d);
-    for (const id of p2.failOnApprove) this.failOnApprove.add(id);
+    for (const id of p2.failOnApprove) this.failOnApprove.set(id, 'failed');
     for (const n of p2.notes) {
       if (!this.notes.has(n.roomId)) this.notes.set(n.roomId, []);
       this.notes.get(n.roomId)!.push(n);
@@ -1105,7 +1117,7 @@ export class FakeHub {
   // ---------------------------------------------------------------- approvals
 
   listApprovals(status: string | null): Approval[] {
-    const ok = ['pending', 'approved', 'rejected', 'expired', 'failed'];
+    const ok = ['pending', 'pushing', 'approved', 'rejected', 'expired', 'failed'];
     if (status !== null && !ok.includes(status)) throw new HubError(400, 'invalid_status', 'Unknown approval status');
     return [...this.approvals.values()]
       .filter((a) => status === null || a.status === status)
@@ -1125,7 +1137,12 @@ export class FakeHub {
     this.emit({ type: 'approval.updated', approval: structuredClone(a) }, { kind: 'app', roomId: a.roomId });
   }
 
-  decideApproval(id: string, body: Record<string, unknown>): Approval {
+  /**
+   * As on the real hub (v1.21): approving a push makes it `pushing` at once (sent as approval.updated),
+   * and the answer comes only after the push: `approved` once confirmed, or `failed` with the reason
+   * after the owner's note. Approvals that are not pushes go straight to `approved`.
+   */
+  async decideApproval(id: string, body: Record<string, unknown>): Promise<Approval> {
     const a = this.approvals.get(id);
     if (!a) throw new HubError(404, 'not_found', `No approval with id ${id}`);
     if (body.decision !== 'approve' && body.decision !== 'reject')
@@ -1138,34 +1155,74 @@ export class FakeHub {
     if (a.status !== 'pending') throw new HubError(409, 'already_decided', `This approval is already ${a.status}`);
     a.decidedAt = new Date().toISOString();
     a.note = note;
-    let result: string;
-    // As on the real hub: ids and names the hub knows, never the agent's own text.
-    const from = this.agents.get(a.agentId)?.agent.name ?? a.agentId;
-    if (body.decision === 'reject') {
-      a.status = 'rejected';
-      result = `The owner rejected request ${a.id} from ${from}.`;
-    } else if (a.push && this.failOnApprove.has(id)) {
-      a.status = 'failed';
-      result = `The owner approved request ${a.id} from ${from}, but the push failed: the remote branch has moved and would need a force-push, so nothing was pushed.`;
-    } else if (a.push) {
-      a.status = 'approved';
-      result = `The owner approved request ${a.id} from ${from}.\nThe hub pushed commit ${a.push.commit} to the branch of team ${a.roomId}.`;
-    } else {
-      a.status = 'approved';
-      result = `The owner approved request ${a.id} from ${from}. The hub cannot check that what is published matches.`;
-    }
+    a.status = body.decision === 'reject' ? 'rejected' : a.push ? 'pushing' : 'approved';
     this.opts.log(`approval ${id} ${a.status}`);
     this.emitApproval(a);
-    if (this.rooms.has(a.roomId)) {
-      // The agent gets a turn with the result and the owner's note.
-      const m = this.system(a.roomId, result + (note ? `\n\nOwner's note: ${note}` : ''));
-      const room = this.rooms.get(a.roomId)!;
-      if (room.agentIds.includes(a.agentId) && !room.paused) {
-        this.runtime.get(a.roomId)!.queue.push({ agentId: a.agentId, sourceId: m.id });
-        this.kick(a.roomId);
-      }
+    let failure: string | null = null;
+    let unconfirmed = false;
+    if (a.status === 'pushing') {
+      await this.pause(this.opts.pushMs);
+      const how = this.takePushFailure(id);
+      if (how) {
+        unconfirmed = how === 'unconfirmed';
+        failure = unconfirmed ? pushUnconfirmedReason(a.push!.commit) : PUSH_FAILED_REASON;
+        a.status = 'failed';
+        a.note = `${note ? `${note}\n\n` : ''}${unconfirmed ? 'Push not confirmed' : 'Push failed'}: ${failure}`;
+      } else a.status = 'approved';
+      this.opts.log(`approval ${id} ${a.status}`);
+      this.emitApproval(a);
     }
+    this.afterDecision(a, failure, unconfirmed);
     return structuredClone(a);
+  }
+
+  /** The real hub's words after a decision, and the agent's turn with them. */
+  private afterDecision(a: Approval, failure: string | null, unconfirmed: boolean) {
+    const room = this.rooms.get(a.roomId);
+    if (!room) return;
+    const verb = a.status === 'approved' || a.status === 'failed' ? 'approved' : 'rejected';
+    const tail = a.status !== 'failed' ? '' : unconfirmed ? ', but the hub could not confirm whether the push reached the remote' : ', but the push failed';
+    const lines = [`The owner ${verb} request ${a.id} from ${this.sysName(a.agentId)}${tail}.`];
+    if (a.push && a.status === 'approved') lines.push(`The hub pushed commit ${a.push.commit} to the branch of team ${a.roomId}.`);
+    if (failure) lines.push(`Reason: ${failure}`);
+    const note = failure ? null : a.note;
+    if (note) lines.push(`The owner's note: ${note}`);
+    const m = this.system(a.roomId, lines.join(' '));
+    if (room.agentIds.includes(a.agentId) && !room.paused) {
+      this.runtime.get(a.roomId)!.queue.push({ agentId: a.agentId, sourceId: m.id });
+      this.kick(a.roomId);
+    }
+  }
+
+  /** As the real hub names an agent in system messages: a helper's name quoted and labelled. */
+  private sysName(agentId: string): string {
+    const a = this.agents.get(agentId)?.agent;
+    if (!a) return agentId;
+    return a.teamRoomId ? `the helper named \u201C${a.name.replace(/[\u201C\u201D"]/g, "'")}\u201D` : a.name;
+  }
+
+  private takePushFailure(id: string): 'failed' | 'unconfirmed' | null {
+    const how = this.failOnApprove.get(id) ?? this.failOnApprove.get('*') ?? null;
+    this.failOnApprove.delete(id);
+    if (!this.failOnApprove.has(id)) this.failOnApprove.delete('*');
+    return how;
+  }
+
+  /** /__fake/fail-push: the next push of `approvalId` (or of any request, '*') is not confirmed. */
+  failPush(approvalId: string, how: 'failed' | 'unconfirmed') {
+    this.failOnApprove.set(approvalId || '*', how);
+    return { ok: true as const };
+  }
+
+  private pause(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      if (this.closed) return resolve();
+      const t = setTimeout(() => {
+        this.timers.delete(t);
+        resolve();
+      }, ms);
+      this.timers.add(t);
+    });
   }
 
   /** request_approval (and a Grok Bot's approvalRequest). One pending per agent per room. */
@@ -1236,18 +1293,41 @@ export class FakeHub {
     });
     const sess = this.sessionFor(roomId);
     if (sess) sess.internal.commits.push({ hash: commit, author: this.agents.get(agentId)?.agent.name ?? agentId, subject: message || 'Committed the worktree.', files: files.map((f) => f.path) });
+    const where = room.team ? `team ${roomId}` : `AFK session ${sess?.id ?? ''}`.trim();
+    const n = files.length;
     if (sess?.publish === 'team-branches' && sess.internal.standingId) {
-      // Covered by the standing approval: approved at once, and its note names it.
+      // As on the real hub: covered by the standing approval, it is created `pushing`, its note names
+      // the standing approval, and it becomes `approved` once the push is confirmed, or `failed`.
+      const standing = sess.internal.standingId;
       const stored = this.approvals.get(a.id)!;
-      stored.status = 'approved';
-      stored.decidedAt = new Date().toISOString();
-      stored.note = `Approved at once under the standing approval ${sess.internal.standingId} for this AFK session.`;
-      stored.coveredBy = sess.internal.standingId;
+      stored.status = 'pushing';
+      stored.decidedAt = stored.createdAt;
+      stored.note = `Approved in advance by the AFK session's standing approval ${standing}`;
+      stored.coveredBy = standing;
       this.emitApproval(stored);
-      this.system(roomId, `Committed ${commit.slice(0, 12)} and pushed it under the standing approval ${sess.internal.standingId} (request ${a.id}).`);
+      this.later(() => {
+        if (stored.status !== 'pushing') return;
+        const how = this.takePushFailure(stored.id);
+        if (!how) {
+          stored.status = 'approved';
+          this.emitApproval(stored);
+          this.systemIfRoom(roomId, `Committed ${commit.slice(0, 12)} on the branch of ${where} (${n} file${n === 1 ? '' : 's'}) and pushed it under the AFK session's standing approval ${standing}. Request ${stored.id} in the Approvals list has the hub's own file list.`);
+          return;
+        }
+        const unconfirmed = how === 'unconfirmed';
+        stored.status = 'failed';
+        stored.note = `${stored.note}\n\n${unconfirmed ? 'Push not confirmed' : 'Push failed'}: ${unconfirmed ? pushUnconfirmedReason(commit) : PUSH_FAILED_REASON}`;
+        this.emitApproval(stored);
+        this.systemIfRoom(
+          roomId,
+          unconfirmed
+            ? `Committed ${commit.slice(0, 12)} on the branch of ${where}, but the hub could not confirm whether the push under the standing approval reached the remote. Check the remote branch before asking again. Request ${stored.id} in the Approvals list has the reason.`
+            : `Committed ${commit.slice(0, 12)} on the branch of ${where}, but the push under the standing approval failed. Request ${stored.id} in the Approvals list has the reason.`,
+        );
+      }, this.opts.pushMs);
       return structuredClone(stored);
     }
-    this.system(roomId, `Committed ${commit.slice(0, 12)} on the branch of ${room.team ? `team ${roomId}` : `AFK session ${sess?.id ?? ''}`} (${files.length} file${files.length === 1 ? '' : 's'}). The request in the Approvals list has the hub's own file list and diff.`);
+    this.system(roomId, `Committed ${commit.slice(0, 12)} on the branch of ${where} (${n} file${n === 1 ? '' : 's'}). The request in the Approvals list has the hub's own file list and diff.`);
     return a;
   }
 
@@ -1673,8 +1753,7 @@ export class FakeHub {
         const r = this.runtime.get(id);
         if (!r) continue;
         if (r.running) {
-          const bot = this.agents.get(r.running.agentId)?.agent.provider === 'grokbot';
-          s.internal.cancelled.push({ roomId: id, agentId: r.running.agentId, how: bot ? 'bot' : 'cancelled' });
+          s.internal.cancelled.push({ roomId: id, agentId: r.running.agentId, how: 'cancelled' });
           this.cancelRunning(id, 'stopped');
         }
         for (const q of r.queue) s.internal.cancelled.push({ roomId: id, agentId: q.agentId, how: 'dropped' });
@@ -1726,12 +1805,11 @@ export class FakeHub {
     add('ending', s.allowedCommands.length ? `Allowed commands: ${s.allowedCommands.join(', ')}.` : 'Allowed commands: none.');
     add('ending', `Started ${s.startedAt}, ended ${s.endedAt}.`);
     for (const c of s.internal.cancelled) {
+      // The real hub's two wordings; it has none of its own for a Grok Bot.
       const text =
         c.how === 'dropped'
           ? `A queued turn in room ${c.roomId} was dropped by the owner's stop. The agent:`
-          : c.how === 'bot'
-            ? `A Grok Bot turn in room ${c.roomId} was cancelled by the owner's stop. Its work in the cloud could not be cancelled; a late reply is refused. The agent:`
-            : `A running turn in room ${c.roomId} was cancelled by the owner's stop. The agent:`;
+          : `A running turn in room ${c.roomId} was cancelled by the owner's stop. The agent:`;
       add('ending', text, agent(c.agentId, ''));
     }
     const c = s.internal.commits;
@@ -1742,7 +1820,11 @@ export class FakeHub {
     for (const f of files) add('work', 'Changed file:', { agentId: null, agentName: '', text: f });
     const teams = this.teamRoomsOf(s.roomId).filter((r) => r.createdAt >= s.startedAt);
     if (!teams.length) add('teams', 'The room started no teams during the session.');
-    for (const t of teams) add('teams', `Team ${t.id}: ${t.team!.status}. Its name:`, { agentId: t.team!.startedBy.id, agentName: t.team!.startedBy.name, text: t.name });
+    for (const t of teams) {
+      const by = { agentId: t.team!.startedBy.id, agentName: t.team!.startedBy.name };
+      add('teams', `Team ${t.id}: ${t.team!.status}. Its name:`, { ...by, text: t.name });
+      if (t.team!.branch) add('teams', `Team ${t.id} worked on its own branch:`, { ...by, text: t.team!.branch });
+    }
     const rooms = [s.roomId, ...teams.map((t) => t.id)];
     const pending = [...this.approvals.values()].filter((a) => a.status === 'pending' && rooms.includes(a.roomId));
     if (!pending.length && !s.internal.held.length) add('approvals', 'Nothing is waiting for the owner.');
@@ -1757,7 +1839,7 @@ export class FakeHub {
     notes('decisions', 'decision', 'A decision');
     notes('blocked', 'blocked', 'A blocked command');
     if (!s.internal.reviews.length) add('reviews', 'No Grok Bot code was merged during the session.');
-    for (const r of s.internal.reviews) add('reviews', `Reviewed: a merge in room ${r.roomId}, at ${r.at}. The review:`, agent(r.agentId, r.summary));
+    for (const r of s.internal.reviews) add('reviews', `Reviewed: the merge of commit ${r.commit.slice(0, 12)} in room ${r.roomId}, at ${r.at}. The review:`, agent(r.agentId, r.summary));
     const lessons = (this.notes.get(s.roomId) ?? []).filter((n) => n.lesson && s.internal.lessonIds.includes(n.id));
     if (!lessons.length) add('lessons', 'None.');
     for (const l of lessons) add('lessons', `Lesson ${l.id}, added at ${l.createdAt}:`, agent(s.leadId, l.text));
@@ -1806,12 +1888,13 @@ export class FakeHub {
   }
 
   /** record_review { summary } from a local agent. */
-  recordReview(roomId: string, agentId: string, summary: unknown) {
+  recordReview(roomId: string, agentId: string, summary: unknown, commit?: unknown) {
     const s = this.sessionFor(roomId);
     if (!s) throw new HubError(409, 'not_in_afk', 'No session is running here');
     const t = typeof summary === 'string' ? summary.trim() : '';
     if (!t || t.length > 5000) throw new HubError(400, 'invalid_request', 'summary must be 1 to 5,000 characters');
-    s.internal.reviews.push({ roomId, agentId, summary: t, at: new Date().toISOString() });
+    const merged = typeof commit === 'string' && /^[0-9a-f]{40}$/.test(commit) ? commit : randomBytes(20).toString('hex');
+    s.internal.reviews.push({ roomId, agentId, summary: t, at: new Date().toISOString(), commit: merged });
     return { ok: true as const };
   }
 
@@ -1960,12 +2043,12 @@ interface AfkInternal extends AfkSession {
     /** The lead stops taking turns by itself (for screens that need a session that stays running). */
     idle: boolean;
     log: { kind: string; agentId: string; roomId: string; text: string; at: string }[];
-    reviews: { roomId: string; agentId: string; summary: string; at: string }[];
+    reviews: { roomId: string; agentId: string; summary: string; at: string; commit: string }[];
     held: { agentId: string; roomId: string; title: string; at: string }[];
     lessonIds: string[];
     commits: { hash: string; author: string; subject: string; files: string[] }[];
     /** Turns the owner's stop cancelled or dropped. */
-    cancelled: { roomId: string; agentId: string; how: 'cancelled' | 'dropped' | 'bot' }[];
+    cancelled: { roomId: string; agentId: string; how: 'cancelled' | 'dropped' }[];
   };
 }
 

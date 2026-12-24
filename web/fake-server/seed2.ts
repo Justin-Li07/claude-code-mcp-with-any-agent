@@ -357,7 +357,7 @@ export function buildPhase2Seed(h: Phase2SeedHelpers): Phase2Seed {
     details: 'Early version.',
     push: { remote, branch: tWorking.team!.branch!, commit: hex('moved'), files: ['src/search/index.ts'] },
     status: 'failed',
-    note: 'The remote branch has moved and would need a force-push, so nothing was pushed.',
+    note: 'Push failed: the remote branch has moved, and the hub never force-pushes.',
     createdAt: iso(DAY),
     decidedAt: iso(DAY - 60_000),
     standing: false,
