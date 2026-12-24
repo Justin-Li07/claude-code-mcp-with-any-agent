@@ -18,7 +18,7 @@ import { runQuick } from '../spawn.js';
 import { subscriptionEnv } from './billing.js';
 import { json, locate, runCliTurn, TextJoiner, type Env } from './cli.js';
 import type { Detection, Driver, TurnInput, TurnResult } from './types.js';
-import { AdapterError } from './types.js';
+import { AdapterError, isAbort } from './types.js';
 
 const SHIM_REASON = (name: string) =>
   `${name} is installed as a Windows batch file that cannot be started safely. Reinstall it with npm`;
@@ -118,42 +118,47 @@ export class ClaudeAdapter extends VendorDriver {
     let partial = false;
     let result: TurnResult = { inputTokens: null, outputTokens: null };
     let failure: string | null = null;
-    await runCliTurn({
-      vendor: 'Claude Code',
-      launch,
-      args,
-      stdin: input.prompt,
-      env,
-      input,
-      onLine: (line) => {
-        const ev = json(line);
-        if (!ev) return;
-        if (ev.type === 'stream_event') {
-          const e = ev.event as { type?: string; delta?: { type?: string; text?: string }; content_block?: { type?: string } };
-          if (e?.type === 'content_block_start' && e.content_block?.type === 'text') out.block();
-          if (e?.type === 'content_block_delta' && e.delta?.type === 'text_delta' && e.delta.text) {
-            partial = true;
-            out.push(e.delta.text);
-          }
-        } else if (ev.type === 'assistant' && !partial && !ev.parent_tool_use_id) {
-          const content = (ev.message as { content?: { type: string; text?: string }[] })?.content ?? [];
-          for (const c of content) {
-            if (c.type === 'text' && c.text) {
-              out.block();
-              out.push(c.text);
+    try {
+      await runCliTurn({
+        vendor: 'Claude Code',
+        launch,
+        args,
+        stdin: input.prompt,
+        env,
+        input,
+        onLine: (line) => {
+          const ev = json(line);
+          if (!ev) return;
+          if (ev.type === 'stream_event') {
+            const e = ev.event as { type?: string; delta?: { type?: string; text?: string }; content_block?: { type?: string } };
+            if (e?.type === 'content_block_start' && e.content_block?.type === 'text') out.block();
+            if (e?.type === 'content_block_delta' && e.delta?.type === 'text_delta' && e.delta.text) {
+              partial = true;
+              out.push(e.delta.text);
             }
+          } else if (ev.type === 'assistant' && !partial && !ev.parent_tool_use_id) {
+            const content = (ev.message as { content?: { type: string; text?: string }[] })?.content ?? [];
+            for (const c of content) {
+              if (c.type === 'text' && c.text) {
+                out.block();
+                out.push(c.text);
+              }
+            }
+          } else if (ev.type === 'result') {
+            const u = (ev.usage ?? {}) as Record<string, unknown>;
+            result = {
+              inputTokens: sum(num(u.input_tokens), num(u.cache_creation_input_tokens), num(u.cache_read_input_tokens)),
+              outputTokens: num(u.output_tokens),
+            };
+            if (ev.is_error) failure = typeof ev.result === 'string' ? ev.result : 'Claude Code reported an error';
+            else if (!out.hasText && typeof ev.result === 'string') out.push(ev.result);
           }
-        } else if (ev.type === 'result') {
-          const u = (ev.usage ?? {}) as Record<string, unknown>;
-          result = {
-            inputTokens: sum(num(u.input_tokens), num(u.cache_creation_input_tokens), num(u.cache_read_input_tokens)),
-            outputTokens: num(u.output_tokens),
-          };
-          if (ev.is_error) failure = typeof ev.result === 'string' ? ev.result : 'Claude Code reported an error';
-          else if (!out.hasText && typeof ev.result === 'string') out.push(ev.result);
-        }
-      },
-    });
+        },
+      });
+    } catch (err) {
+      if (failure && !isAbort(err)) throw new AdapterError(`Claude Code: ${failure}`);
+      throw err;
+    }
     if (failure) throw new AdapterError(`Claude Code: ${failure}`);
     return result;
   }
@@ -190,28 +195,33 @@ export class GeminiAdapter extends VendorDriver {
     const out = new TextJoiner(input.onDelta);
     let result: TurnResult = { inputTokens: null, outputTokens: null };
     let failure: string | null = null;
-    await runCliTurn({
-      vendor: 'Gemini CLI',
-      launch,
-      args,
-      stdin: input.prompt,
-      env,
-      input,
-      onLine: (line) => {
-        const ev = json(line);
-        if (!ev) return;
-        if (ev.type === 'message' && ev.role === 'assistant' && typeof ev.content === 'string') {
-          if (!ev.delta) out.block();
-          out.push(ev.content);
-        } else if (ev.type === 'error' && ev.severity === 'error') {
-          failure = String(ev.message ?? 'error');
-        } else if (ev.type === 'result') {
-          const s = (ev.stats ?? {}) as Record<string, unknown>;
-          result = { inputTokens: num(s.input_tokens), outputTokens: num(s.output_tokens) };
-          if (ev.status === 'error') failure = String((ev.error as { message?: string })?.message ?? 'error');
-        }
-      },
-    });
+    try {
+      await runCliTurn({
+        vendor: 'Gemini CLI',
+        launch,
+        args,
+        stdin: input.prompt,
+        env,
+        input,
+        onLine: (line) => {
+          const ev = json(line);
+          if (!ev) return;
+          if (ev.type === 'message' && ev.role === 'assistant' && typeof ev.content === 'string') {
+            if (!ev.delta) out.block();
+            out.push(ev.content);
+          } else if (ev.type === 'error' && ev.severity === 'error') {
+            failure = String(ev.message ?? 'error');
+          } else if (ev.type === 'result') {
+            const s = (ev.stats ?? {}) as Record<string, unknown>;
+            result = { inputTokens: num(s.input_tokens), outputTokens: num(s.output_tokens) };
+            if (ev.status === 'error') failure = String((ev.error as { message?: string })?.message ?? 'error');
+          }
+        },
+      });
+    } catch (err) {
+      if (failure && !isAbort(err)) throw new AdapterError(`Gemini CLI: ${failure}`);
+      throw err;
+    }
     if (failure) throw new AdapterError(`Gemini CLI: ${failure}`, /auth|sign in|log ?in|credential/i.test(failure));
     return result;
   }
@@ -228,6 +238,13 @@ export function codexSignInProblem(code: number | null, output: string): string 
     return 'Codex CLI is signed in with an API key, which is billed. Run `codex logout`, then `codex login` with your ChatGPT plan';
   if (/logged in using chatgpt/i.test(output)) return null;
   return 'Could not tell how Codex CLI is signed in, so it is not used';
+}
+
+/** Codex wraps API errors as JSON inside the message; show the inner message. */
+function codexMessage(raw: unknown): string {
+  const s = String(raw);
+  const inner = json(s) as { error?: { message?: string } } | null;
+  return inner?.error?.message ?? s;
 }
 
 export class GptAdapter extends VendorDriver {
@@ -259,30 +276,35 @@ export class GptAdapter extends VendorDriver {
     const out = new TextJoiner(input.onDelta);
     let result: TurnResult = { inputTokens: null, outputTokens: null };
     let failure: string | null = null;
-    await runCliTurn({
-      vendor: 'Codex CLI',
-      launch,
-      args,
-      stdin: input.prompt,
-      env,
-      input,
-      onLine: (line) => {
-        const ev = json(line);
-        if (!ev) return;
-        const item = ev.item as { type?: string; text?: string } | undefined;
-        if (ev.type === 'item.completed' && item?.type === 'agent_message' && item.text) {
-          out.block();
-          out.push(item.text);
-        } else if (ev.type === 'turn.completed') {
-          const u = (ev.usage ?? {}) as Record<string, unknown>;
-          result = { inputTokens: num(u.input_tokens), outputTokens: num(u.output_tokens) };
-        } else if (ev.type === 'turn.failed') {
-          failure = String((ev.error as { message?: string })?.message ?? 'the turn failed');
-        } else if (ev.type === 'error') {
-          failure = String(ev.message ?? 'error');
-        }
-      },
-    });
+    try {
+      await runCliTurn({
+        vendor: 'Codex CLI',
+        launch,
+        args,
+        stdin: input.prompt,
+        env,
+        input,
+        onLine: (line) => {
+          const ev = json(line);
+          if (!ev) return;
+          const item = ev.item as { type?: string; text?: string } | undefined;
+          if (ev.type === 'item.completed' && item?.type === 'agent_message' && item.text) {
+            out.block();
+            out.push(item.text);
+          } else if (ev.type === 'turn.completed') {
+            const u = (ev.usage ?? {}) as Record<string, unknown>;
+            result = { inputTokens: num(u.input_tokens), outputTokens: num(u.output_tokens) };
+          } else if (ev.type === 'turn.failed') {
+            failure = codexMessage((ev.error as { message?: string })?.message ?? 'the turn failed');
+          } else if (ev.type === 'error') {
+            failure = String(ev.message ?? 'error');
+          }
+        },
+      });
+    } catch (err) {
+      if (failure && !isAbort(err)) throw new AdapterError(`Codex CLI: ${failure}`);
+      throw err;
+    }
     if (failure) throw new AdapterError(`Codex CLI: ${failure}`);
     return result;
   }

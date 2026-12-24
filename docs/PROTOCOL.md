@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.15)
+# Backend/frontend contract (v1.17)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -243,7 +243,7 @@ Official references: `docs.grok.com/grok-bot/routine-triggers`, `/mcp`, `/comput
 - Limits: 256 KB per request (413), 100,000 characters per reply (tool error), 120 requests a minute in total and 30 a minute per `turnToken` (429). They are not per address, because every tunnel request comes from the same one. Failed bearer checks have their own limit of 30 a minute, so they cannot use up the allowance of valid requests.
 - Tools: `read_turn { turnToken, limit? }` returns the latest messages in that room, 1 to 50 and 50 by default; other values return an error. It includes system messages but not the bot's own empty message, and no tasks, usage or agent details. `submit_reply { turnToken, text }` accepts one reply. Neither exposes files, other rooms, settings or `projectPath`.
 - `recall { room?, limit? }` lets a Grok Bot answer the owner in its own app, outside a turn, so it takes no `turnToken`. Without `room` it lists the names of rooms with `recall` on; with a room's name it returns the latest messages there, with the same limits and content as `read_turn`. Rooms with `recall` off are never listed, and asking for one gives the same error as a room that does not exist. If names repeat, it returns an error asking for the id, which the list includes.
-- All Grok Bots on the owner's account share one connector, so any of them can look up a room with `recall` on. The setting says so. It is on by default, because the owner wants every agent to remember what the others said. It has no effect until a room has had a `grokbot`: rooms that never had one are never listed. Only the owner can change it.
+- All Grok Bots on the owner's account share one connector, so any of them can look up a room with `recall` on. The setting says so. It is on by default, because the owner wants every agent to remember what the others said. It works only while a room has a `grokbot` in it. When the last one is removed from the room or deleted, `recall` stops at once and the room is no longer listed or readable. The setting is kept, and applies again if a `grokbot` is added later. Only the owner can change it.
 
 ### Setup
 
@@ -376,6 +376,37 @@ interface AfkSession {
 - The hub keeps the computer awake during a session if it can. After a restart, a session becomes `stopped` and does not resume by itself.
 - A message from the owner joins the session as guidance without ending it. Stopping the room ends the session too. Starting a session needs the room to be idle, and a room has one session at a time.
 - The report says what was done, what was tested and the results, decisions and why, questions and approvals waiting, and turns used by each agent.
+
+## Phase 2 interface details
+
+```ts
+interface Note {
+  id: string; roomId: string;
+  author: { kind: 'user' | 'agent'; id: string | null; name: string };
+  text: string; createdAt: string; updatedAt: string | null;
+}
+interface ApprovalDiff {
+  approvalId: string; remote: string; branch: string;
+  base: string | null; commit: string; // base is null if the branch is not on the remote yet
+  files: {
+    path: string; oldPath: string | null;
+    status: 'added' | 'modified' | 'deleted' | 'renamed';
+    additions: number; deletions: number; binary: boolean;
+  }[];
+  patch: string; truncated: boolean; // files is always complete; only patch may be cut
+}
+interface Notice {
+  id: string; kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created';
+  text: string; createdAt: string;
+}
+```
+
+- Notes: `GET /api/rooms/:id/notes` returns `Note[]`, oldest first. `PATCH /api/notes/:id` takes `{ text }` and returns the `Note`. `DELETE /api/notes/:id` returns 204. Text that is empty or over 500 characters returns 400 `invalid_text`. When a room has 100 notes, `remember` returns the error `notes_full`; none is removed silently.
+- Note events, on the room's socket: `{ type: 'note.updated'; note: Note }` when created or changed, and `{ type: 'note.deleted'; roomId: string; noteId: string }`.
+- `GET /api/approvals/:id/diff` returns `ApprovalDiff`, or 404 `no_diff` if the approval has no push. `GET /api/approvals` without `status` returns all, newest first.
+- `POST /api/session` returns 204 and sets the cookie. An unknown, used or expired code returns 401 `invalid_code`, with no difference between them. A code expires after 5 minutes. A `/ws` upgrade without a session is refused.
+- `GET /api/notices` returns the last 50, newest first. The app-wide socket sends `{ type: 'notice'; notice: Notice }`.
+- Teams have no REST of their own. The owner changes a team room's `access` and `shareToGitHub` with `PATCH /api/rooms/:id`, stops it with `POST /api/rooms/:id/stop`, and continues a paused team by posting there.
 
 ## Mock agents
 
