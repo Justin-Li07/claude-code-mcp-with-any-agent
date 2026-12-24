@@ -1,0 +1,40 @@
+import type { Agent } from '../api/types';
+import { Avatar, PROVIDER_LABEL, StatusDot, statusText } from './AgentAvatar';
+
+/** The room's agents with their live status. Unavailable agents show the reason in words. */
+export function AgentStrip({ agents, roomId }: { agents: Agent[]; roomId: string }) {
+  if (agents.length === 0) return null;
+  return (
+    <ul className="agent-strip" aria-label="Agents in this room">
+      {agents.map((a) => {
+        const st = statusText(a, roomId);
+        return (
+          <li key={a.id} className={`agent-chip agent-${a.status}`} title={`${a.name} (@${a.id}) · ${PROVIDER_LABEL[a.provider]}${a.model ? ' · ' + a.model : ''} · ${st}`}>
+            <Avatar name={a.name} provider={a.provider} size={20} />
+            <span className="agent-chip-name">{a.name}</span>
+            <code className="agent-chip-id">@{a.id}</code>
+            <StatusDot agent={a} />
+            <span className="sr-only">{st}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** Plain list of unavailable agents with reasons, shown under the header. */
+export function UnavailableNotice({ agents }: { agents: Agent[] }) {
+  const down = agents.filter((a) => a.status === 'unavailable');
+  if (down.length === 0) return null;
+  return (
+    <div className="banner banner-muted" role="note">
+      <ul className="unavailable-list">
+        {down.map((a) => (
+          <li key={a.id}>
+            <strong>{a.name}</strong> <code>@{a.id}</code> is unavailable{a.statusReason ? `: ${a.statusReason}` : '.'}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

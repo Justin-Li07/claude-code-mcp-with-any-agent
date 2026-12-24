@@ -1,4 +1,4 @@
-// Mirrors docs/PROTOCOL.md v1.6 (phase 1 frozen). Keep in sync with the contract.
+// Mirrors docs/PROTOCOL.md v1.11, phase 1 (frozen at v1.6 plus fixes). Keep in sync with the contract.
 
 export type Provider = 'claude' | 'gemini' | 'grok' | 'grokbot' | 'gpt' | 'mock';
 

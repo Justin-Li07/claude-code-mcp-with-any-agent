@@ -38,7 +38,11 @@ export class LiveSocket {
     this.Impl = opts.WebSocketImpl ?? (globalThis.WebSocket as WebSocketCtor);
   }
 
+  /** Safe to call again after dispose (React StrictMode mounts effects twice). */
   start() {
+    if (this.ws) return;
+    this.disposed = false;
+    this.attempt = 0;
     this.connect();
   }
 
