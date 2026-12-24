@@ -1,4 +1,4 @@
-// Mirrors docs/PROTOCOL.md v1.16: phase 1 (frozen at v1.6 plus fixes) and phase 2 (Teams, approvals,
+// Mirrors docs/PROTOCOL.md v1.18: phase 1 (frozen at v1.6 plus fixes) and phase 2 (Teams, approvals,
 // sign-in, free keys, notes). Keep in sync with the contract.
 
 export type Provider = 'claude' | 'gemini' | 'grok' | 'grokbot' | 'gpt' | 'mock';
@@ -39,6 +39,11 @@ export interface Room {
   access: 'read' | 'edit';
   /** Phase 2: a team's local agents may ask to push its branch. Default false. Owner only. */
   shareToGitHub: boolean;
+  /**
+   * Phase 2, default true: local agents may research on the web with their CLI's own tools. Owner only.
+   * Always sent by a phase 2 hub; optional here only so phase 1 fixtures stay valid. Test with `!== false`.
+   */
+  webAccess?: boolean;
   /** null for an ordinary room; set for a team's room (phase 2). */
   team: Team | null;
 }
@@ -199,7 +204,8 @@ export const NOTES_PER_ROOM = 100;
 /** Shown in the app for each new sign-in and each use of the owner key or link commands. */
 export interface Notice {
   id: string;
-  kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created';
+  /** recall_used: a Grok Bot used recall outside a turn; at most one per room every 10 minutes, naming the room. */
+  kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used';
   text: string;
   createdAt: string;
 }

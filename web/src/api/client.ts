@@ -26,8 +26,10 @@ export interface RoomCreate {
   agentIds: string[];
   access?: Room['access'];
   recall?: boolean;
-  /** Phase 2. */
+  /** Phase 2. Default false. */
   shareToGitHub?: boolean;
+  /** Phase 2. Default true. */
+  webAccess?: boolean;
 }
 /** Also used for a team's room: only the owner can change its access and shareToGitHub. */
 export interface RoomPatch {
@@ -36,6 +38,7 @@ export interface RoomPatch {
   access?: Room['access'];
   recall?: boolean;
   shareToGitHub?: boolean;
+  webAccess?: boolean;
 }
 
 export interface ApprovalDecision {
