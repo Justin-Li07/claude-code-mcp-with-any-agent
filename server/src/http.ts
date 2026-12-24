@@ -1,0 +1,155 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Hub } from './hub.js';
+import { checkMainRequest } from './security.js';
+import { HubError } from './types.js';
+
+const MAX_BODY = 1024 * 1024;
+
+export function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const data = body === undefined ? '' : JSON.stringify(body);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  res.end(data);
+}
+
+export function sendError(res: ServerResponse, status: number, code: string, message: string): void {
+  sendJson(res, status, { error: { code, message } });
+}
+
+/** Reads a JSON body up to a size limit. Returns undefined for an empty body. */
+export function readJson(req: IncomingMessage, max = MAX_BODY): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > max) {
+        reject(new HubError(413, 'too_large', 'The request body is too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (!chunks.length) return resolve(undefined);
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(new HubError(400, 'invalid_json', 'The request body is not valid JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function objectBody(v: unknown): Record<string, unknown> {
+  if (v === undefined) return {};
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new HubError(400, 'invalid_request', 'The body must be a JSON object');
+  return v as Record<string, unknown>;
+}
+
+type Handler = (ctx: { req: IncomingMessage; res: ServerResponse; params: string[]; url: URL; body: Record<string, unknown> }) => unknown;
+
+interface Route {
+  method: string;
+  pattern: RegExp;
+  handler: Handler;
+}
+
+export interface MainHandlerOptions {
+  hub: Hub;
+  version: string;
+  port: () => number;
+  /** Handles /mcp after the security checks. */
+  mcp: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+}
+
+/** Builds the request handler for REST under /api and MCP at /mcp. */
+export function createMainHandler(opts: MainHandlerOptions) {
+  const { hub } = opts;
+  const routes: Route[] = [];
+  const add = (method: string, path: string, handler: Handler) =>
+    routes.push({ method, pattern: new RegExp('^' + path.replace(/:\w+/g, '([^/]+)') + '$'), handler });
+
+  add('GET', '/api/health', () => ({ ok: true, version: opts.version }));
+
+  add('GET', '/api/agents', () => hub.listAgents());
+  add('POST', '/api/agents', ({ body }) => hub.createAgent(body));
+  add('PATCH', '/api/agents/:id', ({ params, body }) => hub.updateAgent(params[0]!, body));
+  add('DELETE', '/api/agents/:id', async ({ params }) => {
+    await hub.deleteAgent(params[0]!);
+    return null;
+  });
+
+  add('GET', '/api/rooms', () => hub.listRooms());
+  add('POST', '/api/rooms', ({ body }) => hub.createRoom(body));
+  add('PATCH', '/api/rooms/:id', ({ params, body }) => hub.updateRoom(params[0]!, body));
+  add('DELETE', '/api/rooms/:id', ({ params }) => {
+    hub.deleteRoom(params[0]!);
+    return null;
+  });
+  add('GET', '/api/rooms/:id/messages', ({ params, url }) => {
+    const before = url.searchParams.get('before');
+    const limitRaw = url.searchParams.get('limit');
+    const limit = limitRaw === null ? 50 : Number(limitRaw);
+    return hub.listMessages(params[0]!, before || null, limit);
+  });
+  add('POST', '/api/rooms/:id/messages', ({ params, body }) => hub.postUserMessage(params[0]!, body));
+  add('POST', '/api/rooms/:id/stop', ({ params }) => {
+    hub.stopRoom(params[0]!);
+    return null;
+  });
+  add('GET', '/api/rooms/:id/tasks', ({ params }) => hub.listTasks(params[0]!));
+  add('POST', '/api/rooms/:id/tasks', ({ params, body }) => hub.createTask(params[0]!, body));
+  add('PATCH', '/api/tasks/:id', ({ params, body }) => hub.updateTask(params[0]!, body));
+  add('GET', '/api/rooms/:id/usage', ({ params }) => hub.listUsage(params[0]!));
+
+  return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const isApi = url.pathname === '/api' || url.pathname.startsWith('/api/');
+    const isMcp = url.pathname === '/mcp';
+    if (!isApi && !isMcp) {
+      // Host and proxy checks apply to every request; this server serves nothing else.
+      const bad = checkMainRequest(req, opts.port());
+      if (bad) return sendError(res, bad.status, bad.code, bad.message);
+      return sendError(res, 404, 'not_found', 'Not found');
+    }
+    const bad = checkMainRequest(req, opts.port());
+    if (bad) return sendError(res, bad.status, bad.code, bad.message);
+    if (isMcp) {
+      try {
+        await opts.mcp(req, res);
+      } catch (err) {
+        if (!res.headersSent) sendError(res, 500, 'internal', (err as Error).message);
+      }
+      return;
+    }
+    try {
+      let matchedPath = false;
+      for (const r of routes) {
+        const m = r.pattern.exec(url.pathname);
+        if (!m) continue;
+        matchedPath = true;
+        if (r.method !== req.method) continue;
+        const body = req.method === 'GET' || req.method === 'DELETE' ? {} : objectBody(await readJson(req));
+        const params = m.slice(1).map((p) => decodeURIComponent(p));
+        const out = await r.handler({ req, res, params, url, body });
+        if (out === null) {
+          res.writeHead(204).end();
+        } else {
+          sendJson(res, req.method === 'POST' && !url.pathname.endsWith('/stop') ? 201 : 200, out);
+        }
+        return;
+      }
+      if (matchedPath) return sendError(res, 405, 'method_not_allowed', 'Method not allowed');
+      return sendError(res, 404, 'not_found', 'Not found');
+    } catch (err) {
+      if (err instanceof HubError) return sendError(res, err.status, err.code, err.message);
+      console.error('Request failed:', (err as Error).message);
+      return sendError(res, 500, 'internal', 'Internal error');
+    }
+  };
+}

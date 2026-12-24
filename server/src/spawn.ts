@@ -1,0 +1,204 @@
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+
+const isWindows = process.platform === 'win32';
+
+/** Finds an executable on PATH, like `where` or `which`. On Windows only PATHEXT extensions count. */
+export function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const dirs = (env.PATH ?? env.Path ?? '').split(path.delimiter).filter(Boolean);
+  const exts = isWindows
+    ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map((e) => e.toLowerCase())
+    : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, name + ext);
+      try {
+        if (statSync(candidate).isFile()) return candidate;
+      } catch {
+        // not here
+      }
+    }
+  }
+  return null;
+}
+
+export interface Launch {
+  command: string;
+  /** Arguments that come before the caller's own arguments. */
+  prefixArgs: string[];
+}
+
+/**
+ * Works out how to start an executable without a shell.
+ * Windows `.cmd` and `.bat` files can only run through cmd.exe, which would re-parse every argument,
+ * so for npm's standard shims we start node with the shim's target script directly.
+ * Returns null for a batch file we cannot unwrap; callers then report the agent as unavailable.
+ */
+export function resolveLaunch(file: string): Launch | null {
+  const ext = path.extname(file).toLowerCase();
+  if (!isWindows || (ext !== '.cmd' && ext !== '.bat')) return { command: file, prefixArgs: [] };
+  let body: string;
+  try {
+    body = readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+  // npm / cmd-shim: "%_prog%"  "%dp0%\node_modules\pkg\bin\cli.js" %*
+  const m = body.match(/"%~?dp0%?\\([^"%]+?\.(?:c|m)?js)"\s+%\*/i);
+  if (!m) return null;
+  const dir = path.dirname(file);
+  const script = path.resolve(dir, m[1]!);
+  if (!existsSync(script)) return null;
+  const localNode = path.join(dir, 'node.exe');
+  const node = existsSync(localNode) ? localNode : process.execPath;
+  return { command: node, prefixArgs: [script] };
+}
+
+/** Kills a process and all of its children. */
+export function killTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  if (isWindows) {
+    execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => {
+      /* already gone is fine */
+    });
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGTERM');
+  } catch {
+    child.kill('SIGTERM');
+  }
+  setTimeout(() => {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      /* gone */
+    }
+  }, 2000).unref();
+}
+
+export interface RunOptions {
+  launch: Launch;
+  args: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  stdin?: string;
+  signal: AbortSignal;
+  onStdout: (chunk: string) => void;
+  /** Kill if the process runs longer than this. */
+  timeoutMs?: number;
+}
+
+export interface RunResult {
+  code: number | null;
+  stderr: string;
+  aborted: boolean;
+  timedOut: boolean;
+}
+
+/** Starts a process with an argument array (never a shell) and streams its stdout. */
+export function runProcess(opts: RunOptions): Promise<RunResult> {
+  return new Promise((resolve, reject) => {
+    if (opts.signal.aborted) {
+      resolve({ code: null, stderr: '', aborted: true, timedOut: false });
+      return;
+    }
+    let child: ChildProcess;
+    try {
+      child = spawn(opts.launch.command, [...opts.launch.prefixArgs, ...opts.args], {
+        cwd: opts.cwd,
+        env: opts.env,
+        shell: false,
+        windowsHide: true,
+        detached: !isWindows, // own process group, so killTree can signal the group
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    let stderr = '';
+    let aborted = false;
+    let timedOut = false;
+    const onAbort = () => {
+      aborted = true;
+      killTree(child);
+    };
+    opts.signal.addEventListener('abort', onAbort, { once: true });
+    const timer = opts.timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          killTree(child);
+        }, opts.timeoutMs)
+      : null;
+    child.stdout!.setEncoding('utf8');
+    child.stdout!.on('data', (d: string) => opts.onStdout(d));
+    child.stderr!.setEncoding('utf8');
+    child.stderr!.on('data', (d: string) => {
+      if (stderr.length < 20_000) stderr += d;
+    });
+    child.stdin!.on('error', () => {
+      /* process may exit before reading stdin */
+    });
+    child.stdin!.end(opts.stdin ?? '');
+    child.on('error', (err) => {
+      opts.signal.removeEventListener('abort', onAbort);
+      if (timer) clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      opts.signal.removeEventListener('abort', onAbort);
+      if (timer) clearTimeout(timer);
+      resolve({ code, stderr, aborted, timedOut });
+    });
+  });
+}
+
+/** Runs a short command (such as a status check) and returns its exit code and stdout. Never uses a shell. */
+export async function runQuick(
+  launch: Launch,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  cwd: string = process.cwd(),
+  timeoutMs = 15_000,
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const ac = new AbortController();
+  let stdout = '';
+  try {
+    const res = await runProcess({
+      launch,
+      args,
+      cwd,
+      env,
+      signal: ac.signal,
+      timeoutMs,
+      onStdout: (d) => {
+        if (stdout.length < 50_000) stdout += d;
+      },
+    });
+    return { code: res.timedOut ? null : res.code, stdout, stderr: res.stderr };
+  } catch {
+    return { code: null, stdout: '', stderr: '' };
+  }
+}
+
+/** Splits a stream of text into complete lines. */
+export class LineSplitter {
+  private buf = '';
+  constructor(private readonly onLine: (line: string) => void) {}
+  push(chunk: string): void {
+    this.buf += chunk;
+    let i: number;
+    while ((i = this.buf.indexOf('\n')) >= 0) {
+      const line = this.buf.slice(0, i).replace(/\r$/, '');
+      this.buf = this.buf.slice(i + 1);
+      if (line.trim()) this.onLine(line);
+    }
+  }
+  end(): void {
+    if (this.buf.trim()) this.onLine(this.buf.replace(/\r$/, ''));
+    this.buf = '';
+  }
+}

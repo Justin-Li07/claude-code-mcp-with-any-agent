@@ -1,0 +1,416 @@
+import Database from 'better-sqlite3';
+import { randomUUID } from 'node:crypto';
+import type { Access, Author, Message, MessageStatus, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
+
+/** An agent as stored. Status is computed by the hub. */
+export interface AgentRecord {
+  id: string;
+  name: string;
+  provider: Provider;
+  model: string | null;
+  instructions: string;
+  webhookUrl: string | null;
+  teamRoomId: string | null;
+  createdAt: string;
+}
+
+interface AgentRow {
+  id: string;
+  name: string;
+  provider: Provider;
+  model: string | null;
+  instructions: string;
+  webhook_url: string | null;
+  team_room_id: string | null;
+  deleted: number;
+  created_at: string;
+}
+
+function toAgent(r: AgentRow): AgentRecord {
+  return {
+    id: r.id,
+    name: r.name,
+    provider: r.provider,
+    model: r.model,
+    instructions: r.instructions,
+    webhookUrl: r.webhook_url,
+    teamRoomId: r.team_room_id,
+    createdAt: r.created_at,
+  };
+}
+
+export function newId(prefix: string): string {
+  return `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+}
+
+export function nowIso(): string {
+  return new Date().toISOString();
+}
+
+interface RoomRow {
+  id: string;
+  name: string;
+  project_path: string | null;
+  agent_ids: string;
+  paused: number;
+  streak: number;
+  access: Access;
+  team: string | null;
+  created_at: string;
+}
+
+interface MessageRow {
+  seq: number;
+  id: string;
+  room_id: string;
+  author_kind: Author['kind'];
+  author_id: string | null;
+  author_name: string;
+  text: string;
+  status: MessageStatus;
+  error: string | null;
+  reply_to: string | null;
+  created_at: string;
+}
+
+interface TaskRow {
+  id: string;
+  room_id: string;
+  title: string;
+  assignee_id: string | null;
+  status: TaskStatus;
+  created_at: string;
+}
+
+interface UsageRow {
+  agent_id: string;
+  turns: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+}
+
+function toRoom(r: RoomRow): Room {
+  return {
+    id: r.id,
+    name: r.name,
+    projectPath: r.project_path,
+    agentIds: JSON.parse(r.agent_ids) as string[],
+    paused: r.paused === 1,
+    createdAt: r.created_at,
+    access: r.access,
+    shareToGitHub: false,
+    team: r.team ? (JSON.parse(r.team) as Team) : null,
+  };
+}
+
+function toMessage(r: MessageRow): Message {
+  return {
+    id: r.id,
+    roomId: r.room_id,
+    author: { kind: r.author_kind, id: r.author_id, name: r.author_name },
+    text: r.text,
+    status: r.status,
+    error: r.error,
+    replyTo: r.reply_to,
+    createdAt: r.created_at,
+  };
+}
+
+function toTask(r: TaskRow): Task {
+  return {
+    id: r.id,
+    roomId: r.room_id,
+    title: r.title,
+    assigneeId: r.assignee_id,
+    status: r.status,
+    createdAt: r.created_at,
+  };
+}
+
+/** SQLite storage. All calls are synchronous. */
+export class Store {
+  private db: Database.Database;
+
+  constructor(file: string) {
+    this.db = new Database(file);
+    this.db.pragma('journal_mode = WAL');
+    this.db.pragma('foreign_keys = ON');
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS rooms (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        project_path TEXT,
+        agent_ids TEXT NOT NULL,
+        paused INTEGER NOT NULL DEFAULT 0,
+        streak INTEGER NOT NULL DEFAULT 0,
+        access TEXT NOT NULL DEFAULT 'read',
+        team TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS agents (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT,
+        instructions TEXT NOT NULL DEFAULT '',
+        webhook_url TEXT,
+        team_room_id TEXT,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS messages (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        author_kind TEXT NOT NULL,
+        author_id TEXT,
+        author_name TEXT NOT NULL,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL,
+        error TEXT,
+        reply_to TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS messages_room ON messages(room_id, seq);
+      CREATE TABLE IF NOT EXISTS tasks (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        assignee_id TEXT,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS usage (
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        turns INTEGER NOT NULL DEFAULT 0,
+        input_tokens INTEGER,
+        output_tokens INTEGER,
+        PRIMARY KEY (room_id, agent_id)
+      );
+    `);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  /** Marks messages left streaming by a previous run as failed. */
+  failInterruptedMessages(error: string): number {
+    return this.db
+      .prepare(`UPDATE messages SET status = 'failed', error = ? WHERE status = 'streaming'`)
+      .run(error).changes;
+  }
+
+  // Meta
+
+  getMeta(key: string): string | null {
+    const row = this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
+    return row?.value ?? null;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.db
+      .prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run(key, value);
+  }
+
+  // Agents
+
+  listAgents(): AgentRecord[] {
+    return (this.db.prepare('SELECT * FROM agents WHERE deleted = 0 ORDER BY seq').all() as AgentRow[]).map(toAgent);
+  }
+
+  getAgent(id: string): AgentRecord | null {
+    const row = this.db.prepare('SELECT * FROM agents WHERE id = ? AND deleted = 0').get(id) as AgentRow | undefined;
+    return row ? toAgent(row) : null;
+  }
+
+  /** True if the id was ever used, including by a deleted agent. */
+  agentIdUsed(id: string): boolean {
+    return this.db.prepare('SELECT 1 FROM agents WHERE id = ?').get(id) !== undefined;
+  }
+
+  insertAgent(a: AgentRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO agents (id, name, provider, model, instructions, webhook_url, team_room_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(a.id, a.name, a.provider, a.model, a.instructions, a.webhookUrl, a.teamRoomId, a.createdAt);
+  }
+
+  updateAgent(a: AgentRecord): void {
+    this.db
+      .prepare('UPDATE agents SET name = ?, model = ?, instructions = ?, webhook_url = ? WHERE id = ? AND deleted = 0')
+      .run(a.name, a.model, a.instructions, a.webhookUrl, a.id);
+  }
+
+  /** Marks an agent deleted. The row stays so its id is never reused. */
+  deleteAgent(id: string): void {
+    this.db.prepare('UPDATE agents SET deleted = 1, webhook_url = NULL WHERE id = ?').run(id);
+  }
+
+  // Rooms
+
+  listRooms(): Room[] {
+    return (this.db.prepare('SELECT * FROM rooms ORDER BY seq').all() as RoomRow[]).map(toRoom);
+  }
+
+  getRoom(id: string): Room | null {
+    const row = this.db.prepare('SELECT * FROM rooms WHERE id = ?').get(id) as RoomRow | undefined;
+    return row ? toRoom(row) : null;
+  }
+
+  insertRoom(room: Room): void {
+    this.db
+      .prepare(
+        'INSERT INTO rooms (id, name, project_path, agent_ids, paused, access, team, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        room.id,
+        room.name,
+        room.projectPath,
+        JSON.stringify(room.agentIds),
+        room.paused ? 1 : 0,
+        room.access,
+        room.team ? JSON.stringify(room.team) : null,
+        room.createdAt,
+      );
+  }
+
+  updateRoom(
+    id: string,
+    fields: { name?: string; agentIds?: string[]; paused?: boolean; access?: Access; team?: Team | null },
+  ): void {
+    if (fields.access !== undefined) this.db.prepare('UPDATE rooms SET access = ? WHERE id = ?').run(fields.access, id);
+    if (fields.team !== undefined)
+      this.db.prepare('UPDATE rooms SET team = ? WHERE id = ?').run(fields.team ? JSON.stringify(fields.team) : null, id);
+    if (fields.name !== undefined) this.db.prepare('UPDATE rooms SET name = ? WHERE id = ?').run(fields.name, id);
+    if (fields.agentIds !== undefined)
+      this.db.prepare('UPDATE rooms SET agent_ids = ? WHERE id = ?').run(JSON.stringify(fields.agentIds), id);
+    if (fields.paused !== undefined)
+      this.db.prepare('UPDATE rooms SET paused = ? WHERE id = ?').run(fields.paused ? 1 : 0, id);
+  }
+
+  getStreak(id: string): number {
+    const row = this.db.prepare('SELECT streak FROM rooms WHERE id = ?').get(id) as { streak: number } | undefined;
+    return row?.streak ?? 0;
+  }
+
+  setStreak(id: string, streak: number): void {
+    this.db.prepare('UPDATE rooms SET streak = ? WHERE id = ?').run(streak, id);
+  }
+
+  deleteRoom(id: string): void {
+    this.db.prepare('DELETE FROM rooms WHERE id = ?').run(id);
+  }
+
+  // Messages
+
+  insertMessage(m: Message): void {
+    this.db
+      .prepare(
+        `INSERT INTO messages (id, room_id, author_kind, author_id, author_name, text, status, error, reply_to, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(m.id, m.roomId, m.author.kind, m.author.id, m.author.name, m.text, m.status, m.error, m.replyTo, m.createdAt);
+  }
+
+  updateMessage(m: Message): void {
+    this.db
+      .prepare('UPDATE messages SET text = ?, status = ?, error = ? WHERE id = ?')
+      .run(m.text, m.status, m.error, m.id);
+  }
+
+  setMessageText(id: string, text: string): void {
+    this.db.prepare('UPDATE messages SET text = ? WHERE id = ?').run(text, id);
+  }
+
+  getMessage(id: string): Message | null {
+    const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as MessageRow | undefined;
+    return row ? toMessage(row) : null;
+  }
+
+  /** A page of messages, oldest first. Returns null when `before` is not a message in the room. */
+  listMessages(roomId: string, before: string | null, limit: number): Message[] | null {
+    let rows: MessageRow[];
+    if (before) {
+      const anchor = this.db
+        .prepare('SELECT seq FROM messages WHERE id = ? AND room_id = ?')
+        .get(before, roomId) as { seq: number } | undefined;
+      if (!anchor) return null;
+      rows = this.db
+        .prepare('SELECT * FROM messages WHERE room_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?')
+        .all(roomId, anchor.seq, limit) as MessageRow[];
+    } else {
+      rows = this.db
+        .prepare('SELECT * FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT ?')
+        .all(roomId, limit) as MessageRow[];
+    }
+    return rows.reverse().map(toMessage);
+  }
+
+  // Tasks
+
+  listTasks(roomId: string): Task[] {
+    return (this.db.prepare('SELECT * FROM tasks WHERE room_id = ? ORDER BY seq').all(roomId) as TaskRow[]).map(toTask);
+  }
+
+  getTask(id: string): Task | null {
+    const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
+    return row ? toTask(row) : null;
+  }
+
+  insertTask(t: Task): void {
+    this.db
+      .prepare('INSERT INTO tasks (id, room_id, title, assignee_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(t.id, t.roomId, t.title, t.assigneeId, t.status, t.createdAt);
+  }
+
+  updateTask(t: Task): void {
+    this.db
+      .prepare('UPDATE tasks SET title = ?, assignee_id = ?, status = ? WHERE id = ?')
+      .run(t.title, t.assigneeId, t.status, t.id);
+  }
+
+  // Usage
+
+  listUsage(roomId: string): Usage[] {
+    const rows = this.db
+      .prepare('SELECT agent_id, turns, input_tokens, output_tokens FROM usage WHERE room_id = ?')
+      .all(roomId) as UsageRow[];
+    return rows.map((r) => ({
+      agentId: r.agent_id,
+      turns: r.turns,
+      inputTokens: r.input_tokens,
+      outputTokens: r.output_tokens,
+    }));
+  }
+
+  /** Adds one turn and any reported tokens. Token totals stay null until a provider reports them. */
+  addUsage(roomId: string, agentId: string, inputTokens: number | null, outputTokens: number | null): Usage {
+    this.db
+      .prepare(
+        `INSERT INTO usage (room_id, agent_id, turns, input_tokens, output_tokens) VALUES (?, ?, 1, ?, ?)
+         ON CONFLICT(room_id, agent_id) DO UPDATE SET
+           turns = turns + 1,
+           input_tokens = CASE WHEN excluded.input_tokens IS NULL THEN input_tokens
+                               ELSE COALESCE(input_tokens, 0) + excluded.input_tokens END,
+           output_tokens = CASE WHEN excluded.output_tokens IS NULL THEN output_tokens
+                                ELSE COALESCE(output_tokens, 0) + excluded.output_tokens END`,
+      )
+      .run(roomId, agentId, inputTokens, outputTokens);
+    const r = this.db
+      .prepare('SELECT agent_id, turns, input_tokens, output_tokens FROM usage WHERE room_id = ? AND agent_id = ?')
+      .get(roomId, agentId) as UsageRow;
+    return { agentId: r.agent_id, turns: r.turns, inputTokens: r.input_tokens, outputTokens: r.output_tokens };
+  }
+}
