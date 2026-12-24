@@ -228,11 +228,13 @@ describe('AppController (sidebar feed)', () => {
     expect(app.store.get().rooms).toHaveLength(1);
     ws.emit({ type: 'room.updated', room: room({ id: 'r2', name: 'New' }) });
     ws.emit({ type: 'agent.deleted', agentId: 'bot' });
+    app.flushEvents(); // app-wide events are applied together, at most a frame later
     const s = app.store.get();
     expect(s.rooms.map((r) => r.id)).toEqual(['r1', 'r2']);
     expect(s.agents.map((a) => a.id)).toEqual(['mock-a']);
     expect(s.rooms[0].agentIds).toEqual(['mock-a']);
     ws.emit({ type: 'room.deleted', roomId: 'r1' });
+    app.flushEvents();
     expect(app.store.get().rooms.map((r) => r.id)).toEqual(['r2']);
   });
 });

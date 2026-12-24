@@ -1,0 +1,40 @@
+.signin-page {
+  display: grid;
+  place-items: center;
+  min-height: 100%;
+  padding: 32px 16px;
+  overflow-y: auto;
+}
+.signin-card {
+  max-width: 520px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--t-space-3);
+  padding: var(--t-space-6);
+  background: var(--t-surface);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-lg);
+}
+.signin-card h1 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+.signin-card h2 {
+  margin: var(--t-space-2) 0 0;
+  font-size: var(--t-text-base);
+}
+.signin-card p {
+  margin: 0;
+}
+.signin-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.signin-failed {
+  align-self: stretch;
+}

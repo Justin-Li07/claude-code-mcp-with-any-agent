@@ -247,10 +247,10 @@ export function RoomForm(props: RoomFormProps) {
             {folder ? (
               <>
                 <p className="tf-hint">
-                  <strong>Read only</strong> (<code className="tf-mono">{folder}</code>): Agents can look but are set not to change anything. They may be able to read other files on this computer.
+                  <strong>Read only</strong> (<code className="tf-mono">{folder}</code>): Agents can look but are set not to change anything. They can read other files on this computer.
                 </p>
                 <p className="tf-hint">
-                  <strong>Read and edit</strong>: Agents can change files in this folder, and are set to keep changes inside it. They may be able to read other files on this computer. They do not ask you first for each change. Changes are not undone for you, so keep the folder under version
+                  <strong>Read and edit</strong>: Agents can change files in this folder, and are set to keep changes inside it. They can read other files on this computer. They do not ask you first for each change. Changes are not undone for you, so keep the folder under version
                   control (such as Git) if you want to review or roll back their work. An agent whose tool has no safe edit
                   mode stays read-only and says so.
                 </p>
@@ -276,7 +276,7 @@ export function RoomForm(props: RoomFormProps) {
               <span className="tf-choice-text">
                 <span>Read only</span>
                 <span className="tf-hint">
-                  Recommended. Agents can look but are set not to change anything. They may be able to read other files on this computer.
+                  Recommended. Agents can look but are set not to change anything. They can read other files on this computer.
                 </span>
               </span>
             </label>
@@ -292,7 +292,7 @@ export function RoomForm(props: RoomFormProps) {
               <span className="tf-choice-text">
                 <span>Read and edit</span>
                 <span className="tf-hint">
-                  Agents can change files in this folder, and are set to keep changes inside it. They may be able to read other files on this computer.
+                  Agents can change files in this folder, and are set to keep changes inside it. They can read other files on this computer.
                 </span>
               </span>
             </label>

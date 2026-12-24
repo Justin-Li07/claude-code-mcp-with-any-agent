@@ -21,7 +21,13 @@ let app: AppController;
 const api = createApi({ onSignedOut: () => app.signedOut() });
 app = new AppController(api, wsUrl());
 app.start({ signInCode });
-const services: Services = { api, app, roomDeps: { api, wsUrl } };
+// A link pasted into a tab that is already open changes only the fragment, with no reload.
+// Registered before React mounts, so it strips the code before the router's own listener runs.
+window.addEventListener('hashchange', () => {
+  const code = takeSignInCode();
+  if (code !== null) app.signInFromLink(code);
+});
+const services: Services = { api, app, roomDeps: { api, wsUrl, onConnectionLost: () => void app.recheck() } };
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

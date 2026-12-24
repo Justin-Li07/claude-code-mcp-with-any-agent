@@ -4,7 +4,7 @@
 
 import type { Agent, Approval, ApprovalDiff, ApprovalDiffFile, Message, Note, Notice, Room, Team } from '../src/api/types';
 
-/** The seeded sign-in code that has already expired: `#code=expired-sign-in-link` shows the failure. */
+/** The seeded sign-in code that has already expired: `#signin=expired-sign-in-link` shows the failure. */
 export const EXPIRED_SIGN_IN_CODE = 'expired-sign-in-link';
 
 export interface Phase2Seed {

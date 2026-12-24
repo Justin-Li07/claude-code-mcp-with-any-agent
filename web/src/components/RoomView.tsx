@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import type { Agent, Room, Task, Usage } from '../api/types';
 import type { RoomController } from '../state/roomController';
 import { go, useRoomController, useStore } from '../state/hooks';
@@ -26,7 +26,8 @@ interface Props {
   renderSidePanel?: (p: SidePanelProps) => ReactNode;
 }
 
-export function RoomView({ roomId, onOpenSettings, renderSidePanel }: Props) {
+/** Memoised: it has its own store, so app-wide updates (sidebar, approvals) need not re-render it. */
+export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderSidePanel }: Props) {
   const ctl = useRoomController(roomId);
   const s = useStore(ctl.store);
   const [panelOpen, setPanelOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1100);
@@ -84,7 +85,7 @@ export function RoomView({ roomId, onOpenSettings, renderSidePanel }: Props) {
           <h1 id="room-title" className="room-title">
             {room.name}
           </h1>
-          <span className={`badge ${room.access === 'edit' ? 'badge-warn' : 'badge-muted'}`} title={room.access === 'edit' ? 'Agents can change files in this folder, and are set to keep changes inside it. They may be able to read other files on this computer.' : 'Agents can look but are set not to change anything. They may be able to read other files on this computer.'}>
+          <span className={`badge ${room.access === 'edit' ? 'badge-warn' : 'badge-muted'}`} title={room.access === 'edit' ? 'Agents can change files in this folder, and are set to keep changes inside it. They can read other files on this computer.' : 'Agents can look but are set not to change anything. They can read other files on this computer.'}>
             {room.access === 'edit' ? 'Can edit files' : 'Read only'}
           </span>
           <div className="room-header-actions">
@@ -177,4 +178,4 @@ export function RoomView({ roomId, onOpenSettings, renderSidePanel }: Props) {
       )}
     </main>
   );
-}
+});

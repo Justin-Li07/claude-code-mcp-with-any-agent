@@ -40,7 +40,8 @@ export class LiveSocket {
 
   /** Safe to call again after dispose (React StrictMode mounts effects twice). */
   start() {
-    if (this.ws) return;
+    // Already open, or waiting to reconnect: starting again would open a second socket.
+    if (this.ws || (this.timer && !this.disposed)) return;
     this.disposed = false;
     this.attempt = 0;
     this.connect();

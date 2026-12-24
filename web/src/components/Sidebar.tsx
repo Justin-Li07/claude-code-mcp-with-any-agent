@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import type { Room } from '../api/types';
 import { buildRoomGroups, type RoomNode } from '../lib/roomTree';
-import type { AppState } from '../state/appController';
+import { pendingApprovals, type AppState } from '../state/appController';
+import { NoticesButton } from '../features/notices';
 import { go, type Route } from '../state/hooks';
 import { Wordmark } from './Logo';
 
@@ -17,6 +18,7 @@ export function Sidebar({ app, route, onNewRoom, onNavigate }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const groups = useMemo(() => buildRoomGroups(app.rooms, search), [app.rooms, search]);
   const activeId = route.name === 'room' ? route.roomId : null;
+  const pending = pendingApprovals(app).length;
   const busyRooms = useMemo(() => new Set(app.agents.flatMap((a) => a.busyRoomIds ?? [])), [app.agents]);
 
   const open = (r: Room) => {
@@ -109,6 +111,26 @@ export function Sidebar({ app, route, onNewRoom, onNavigate }: Props) {
       </div>
 
       <div className="sidebar-bottom">
+        <a
+          href="#/approvals"
+          className={`nav-link ${route.name === 'approvals' ? 'active' : ''} ${pending ? 'nav-link-alert' : ''}`}
+          aria-current={route.name === 'approvals' ? 'page' : undefined}
+          onClick={(e) => {
+            e.preventDefault();
+            go({ name: 'approvals' });
+            onNavigate?.();
+          }}
+        >
+          Approvals{' '}
+          {pending > 0 ? (
+            <span className="count-badge" aria-label={`${pending} waiting`}>
+              {pending}
+            </span>
+          ) : (
+            <span className="room-group-count">0</span>
+          )}
+        </a>
+        <NoticesButton notices={app.notices} />
         <a
           href="#/agents"
           className={`nav-link ${route.name === 'agents' ? 'active' : ''}`}

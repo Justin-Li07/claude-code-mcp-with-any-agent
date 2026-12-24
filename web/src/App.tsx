@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { Room } from './api/types';
 import { Home } from './components/Home';
 import { Modal } from './components/Modal';
@@ -6,6 +6,10 @@ import { RoomView } from './components/RoomView';
 import { Sidebar } from './components/Sidebar';
 import { ConnectedAgentsScreen } from './features/agents';
 import { RoomForm } from './features/rooms';
+import { ApprovalsBar, ApprovalsScreen } from './features/approvals';
+import { NoticeToasts } from './features/notices';
+import { SignedOutScreen, SigningInScreen, signInFailedText } from './features/signin';
+import { pendingApprovals } from './state/appController';
 import { go, useAppState, useRoute, useServices } from './state/hooks';
 
 type Dialog = { kind: 'new-room' } | { kind: 'room-settings'; room: Room } | null;
@@ -17,10 +21,20 @@ export function App() {
   const [dialog, setDialog] = useState<Dialog>(null);
   const [navOpen, setNavOpen] = useState(false);
 
+  const pending = pendingApprovals(app);
+  // Stable, so the memoised room view does not re-render for every app-wide change.
+  const openRoomSettings = useCallback((room: Room) => setDialog({ kind: 'room-settings', room }), []);
+
   useEffect(() => {
     const room = route.name === 'room' ? app.rooms.find((r) => r.id === route.roomId) : undefined;
-    document.title = room ? `${room.name} · Tessera` : route.name === 'agents' ? 'Agents · Tessera' : 'Tessera';
-  }, [route, app.rooms]);
+    const page = room ? `${room.name} · Tessera` : route.name === 'agents' ? 'Agents · Tessera' : route.name === 'approvals' ? 'Approvals · Tessera' : 'Tessera';
+    // The count in the tab title makes a waiting approval visible even from another tab.
+    document.title = (pending.length ? `(${pending.length}) Approval needed · ` : '') + page;
+  }, [route, app.rooms, pending.length]);
+
+  if (app.auth === 'signedOut') return <SignedOutScreen failed={app.signInFailed} onCheckAgain={() => ctl.recheck()} />;
+  if (app.auth === 'signingIn') return <SigningInScreen />;
+  const failedLink = signInFailedText(app.signInFailed);
 
   return (
     <div className={`shell ${navOpen ? 'nav-open' : ''}`}>
@@ -36,8 +50,21 @@ export function App() {
       </div>
       {navOpen && <div className="nav-scrim" onClick={() => setNavOpen(false)} aria-hidden="true" />}
       <div id="main-content" className="main" tabIndex={-1}>
+        {route.name !== 'approvals' && (
+          <ApprovalsBar pending={pending} agents={app.agents} rooms={app.rooms} roomId={route.name === 'room' ? route.roomId : undefined} />
+        )}
+        {failedLink && (
+          <div className="banner banner-warn app-banner" role="alert">
+            <span>{failedLink} This browser was already signed in, so nothing changed.</span>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => ctl.dismissSignInFailed()} aria-label="Dismiss">
+              ✕
+            </button>
+          </div>
+        )}
         {route.name === 'room' ? (
-          <RoomView key={route.roomId} roomId={route.roomId} onOpenSettings={(room) => setDialog({ kind: 'room-settings', room })} />
+          <RoomView key={route.roomId} roomId={route.roomId} onOpenSettings={openRoomSettings} />
+        ) : route.name === 'approvals' ? (
+          <ApprovalsScreen />
         ) : route.name === 'agents' ? (
           <main className="page page-agents" aria-label="Agents">
             <ConnectedAgentsScreen />
@@ -46,6 +73,7 @@ export function App() {
           <Home app={app} onNewRoom={() => setDialog({ kind: 'new-room' })} />
         )}
       </div>
+      <NoticeToasts notices={app.notices} ready={app.auth === 'signedIn'} />
       {dialog?.kind === 'new-room' && (
         <Modal title="New room" onClose={() => setDialog(null)} wide>
           <RoomForm

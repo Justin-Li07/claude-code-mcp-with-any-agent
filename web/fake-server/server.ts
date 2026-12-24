@@ -52,7 +52,7 @@ export interface FakeServer {
   socketCount: (roomId?: string | null) => number;
   /** WebSocket upgrades accepted so far, per room id ("" for app-wide). */
   upgrades: Map<string, number>;
-  /** Phase 2: a fresh sign-in link for this server, e.g. http://127.0.0.1:4317/#code=... */
+  /** Phase 2: a fresh sign-in link for this server, e.g. http://127.0.0.1:4317/#signin=... */
   signInLink: (base?: string) => string;
   close: () => Promise<void>;
 }
@@ -215,7 +215,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
 
   function signInLink(base = `http://${host}:${port}`) {
     // The code is only in this return value and the startup line main.ts prints for the owner.
-    return `${base}/#code=${hub.createSignInCode(true)}`;
+    return `${base}/#signin=${hub.createSignInCode(true)}`;
   }
 
   function sessionOf(req: IncomingMessage): string | undefined {

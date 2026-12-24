@@ -110,7 +110,7 @@ export async function startSignedIn(opts: FakeServerOptions = {}) {
 }
 
 export function codeOf(link: string): string {
-  return new URL(link).hash.replace(/^#code=/, '');
+  return new URL(link).hash.replace(/^#signin=/, '');
 }
 
 /** A raw socket with extra headers (e.g. a cookie), recording events and how it closed or failed. */

@@ -40,7 +40,7 @@ if (server.hub.opts.requireSignIn) {
   // Like the real hub opening the browser. Each link works once, for 5 minutes; POST /__fake/sign-in-link makes another.
   console.log(`[fake-hub] sign in (Vite dev): ${server.signInLink('http://127.0.0.1:5173')}`);
   console.log(`[fake-hub] sign in (this server): ${server.signInLink()}`);
-  console.log('[fake-hub] an expired link, to see the failure: /#code=expired-sign-in-link');
+  console.log('[fake-hub] an expired link, to see the failure: /#signin=expired-sign-in-link');
 }
 
 const stop = () => {

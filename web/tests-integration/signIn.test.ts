@@ -120,7 +120,7 @@ describe('AppController sign-in state', () => {
     expect(s.approvals.length).toBeGreaterThan(0);
     expect(s.notices.length).toBeGreaterThan(0);
     // The code is nowhere in the state.
-    expect(JSON.stringify(s)).not.toMatch(/code=/);
+    expect(JSON.stringify(s)).not.toMatch(/signin=/);
   });
 
   it('shows signed out for an expired link and opens no socket', async () => {

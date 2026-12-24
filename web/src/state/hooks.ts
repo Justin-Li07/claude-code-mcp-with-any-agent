@@ -41,14 +41,15 @@ export function useRoomController(roomId: string): RoomController {
   return current ?? ctl;
 }
 
-/** Hash routes: #/room/<id>, #/agents, or home. */
-export type Route = { name: 'home' } | { name: 'agents' } | { name: 'room'; roomId: string };
+/** Hash routes: #/room/<id>, #/agents, #/approvals, or home. */
+export type Route = { name: 'home' } | { name: 'agents' } | { name: 'approvals' } | { name: 'room'; roomId: string };
 
 export function parseHash(hash: string): Route {
   const h = hash.replace(/^#/, '');
   const room = /^\/room\/(.+)$/.exec(h);
   if (room) return { name: 'room', roomId: decodeURIComponent(room[1]) };
   if (h === '/agents') return { name: 'agents' };
+  if (h === '/approvals') return { name: 'approvals' };
   return { name: 'home' };
 }
 
@@ -63,6 +64,9 @@ export function useRoute(): Route {
 }
 
 export function go(route: Route) {
-  window.location.hash =
-    route.name === 'room' ? `/room/${encodeURIComponent(route.roomId)}` : route.name === 'agents' ? '/agents' : '/';
+  window.location.hash = routeHash(route).slice(1);
+}
+
+export function routeHash(route: Route): string {
+  return route.name === 'room' ? `#/room/${encodeURIComponent(route.roomId)}` : route.name === 'home' ? '#/' : `#/${route.name}`;
 }

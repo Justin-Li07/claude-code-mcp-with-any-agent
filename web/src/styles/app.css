@@ -202,11 +202,26 @@ kbd {
   min-width: 0;
   min-height: 0;
   display: flex;
+  flex-direction: column;
   outline: none;
 }
 .main > * {
   flex: 1;
   min-width: 0;
+  min-height: 0;
+}
+/* Bars above the screen (approvals, a failed sign-in link) take only their own height. */
+.main > .approvals-bar,
+.main > .app-banner {
+  flex: 0 0 auto;
+}
+.app-banner {
+  margin: 8px 16px 0;
+  justify-content: space-between;
+}
+.nav-link-alert {
+  color: var(--t-warn);
+  font-weight: 700;
 }
 .nav-toggle,
 .nav-scrim {

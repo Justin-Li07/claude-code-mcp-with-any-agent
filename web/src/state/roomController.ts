@@ -11,6 +11,11 @@ export interface RoomControllerDeps {
   WebSocketImpl?: WebSocketCtor;
   pageSize?: number;
   delays?: number[];
+  /**
+   * Called when the socket closed before it could sync. A /ws upgrade without a session is
+   * refused like a hub that is down, so the app asks REST whether the browser is signed out.
+   */
+  onConnectionLost?: () => void;
 }
 
 let tempSeq = 0;
@@ -33,12 +38,14 @@ export class RoomController {
       delays: deps.delays,
       onOpen: () => this.sync(),
       onEvent: (e) => this.onEvent(e),
-      onStatus: (conn, detail) =>
+      onStatus: (conn, detail) => {
         this.store.update((s) => {
           if (s.deleted) return { ...s, conn: 'gone' };
           if (conn === 'gone') return { ...s, conn, deleted: true };
           return { ...s, conn, syncError: detail ?? (conn === 'live' ? null : s.syncError) };
-        }),
+        });
+        if (conn === 'reconnecting' && !detail) deps.onConnectionLost?.();
+      },
     });
   }
 

@@ -56,9 +56,9 @@ describe('RoomForm create', () => {
     expect(read).toBeChecked();
     // Agreed wording: no promise the backend cannot keep.
     expect(screen.queryByText(/nothing outside the folder/i)).toBeNull();
-    expect(screen.getAllByText(/Agents can look but are set not to change anything\. They may be able to read other files on this computer\./)).toHaveLength(2);
+    expect(screen.getAllByText(/Agents can look but are set not to change anything\. They can read other files on this computer\./)).toHaveLength(2);
     expect(
-      screen.getAllByText(/Agents can change files in this folder, and are set to keep changes inside it\. They may be able to read other files on this computer\./),
+      screen.getAllByText(/Agents can change files in this folder, and are set to keep changes inside it\. They can read other files on this computer\./),
     ).toHaveLength(2);
     expect(screen.getByText(/version control/i)).toBeInTheDocument();
   });

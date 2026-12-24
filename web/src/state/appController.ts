@@ -58,6 +58,8 @@ export function applyAppEvent(s: AppState, e: HubEvent): AppState {
 }
 
 const MAX_NOTICES = 50;
+/** App-wide events arriving within this many ms are applied together (about one frame). */
+export const APP_EVENT_BATCH_MS = 16;
 
 function newestFirst<T extends { createdAt: string; id: string }>(list: T[]): T[] {
   return list.slice().sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
@@ -113,18 +115,29 @@ export class AppController {
   private socket: LiveSocket;
   private probing = false;
   private started = false;
+  /**
+   * Events from the app-wide socket wait here briefly and are applied together. Each store
+   * update re-renders the sidebar and the open screen, so applying a burst of N room events one
+   * by one cost N renders of a growing list and stalled the page for seconds.
+   */
+  private queued: HubEvent[] = [];
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly api: Api,
     wsUrl: string,
     WebSocketImpl?: WebSocketCtor,
     delays?: number[],
+    /** How long app-wide events may wait to be applied together, in ms. */
+    private readonly batchMs = APP_EVENT_BATCH_MS,
   ) {
     this.socket = new LiveSocket({
       url: wsUrl,
       WebSocketImpl,
       delays,
       onOpen: async () => {
+        // Events from before this sync are older than what it fetches.
+        this.flushEvents();
         try {
           const [agents, rooms, pending, notices] = await Promise.all([
             this.api.agents(),
@@ -148,7 +161,9 @@ export class AppController {
         }
       },
       onEvent: (e) => {
-        this.store.update((s) => applyAppEvent(s, e));
+        this.queued.push(e);
+        if (this.batchMs <= 0) this.flushEvents();
+        else this.flushTimer ??= setTimeout(() => this.flushEvents(), this.batchMs);
         return false;
       },
       onStatus: (conn, detail) => {
@@ -175,8 +190,22 @@ export class AppController {
     else void this.begin(opts.signInCode);
   }
 
+  /**
+   * A sign-in link opened in a tab that is already running (the fragment changed without a reload).
+   * The caller has already taken the code out of the address bar.
+   */
+  signInFromLink(code: string) {
+    this.started = true;
+    void this.begin(code);
+  }
+
+  /** Hide the "link did not work" message. */
+  dismissSignInFailed() {
+    this.store.update((s) => (s.signInFailed === null ? s : { ...s, signInFailed: null }));
+  }
+
   private async begin(code: string) {
-    this.store.update((s) => ({ ...s, auth: 'signingIn' }));
+    this.store.update((s) => ({ ...s, auth: 'signingIn', signInFailed: null }));
     let failed: AppState['signInFailed'] = null;
     try {
       if (!code) throw new ApiError(401, 'invalid_code', 'The sign-in link has no code');
@@ -237,9 +266,22 @@ export class AppController {
 
   dispose() {
     this.socket.dispose();
+    this.flushEvents();
+  }
+
+  /** Apply every queued app-wide event in one store update (one render). */
+  flushEvents() {
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+    if (this.queued.length === 0) return;
+    const events = this.queued;
+    this.queued = [];
+    this.store.update((s) => events.reduce(applyAppEvent, s));
   }
 
   private apply(e: HubEvent) {
+    // Keep the order: anything the socket already delivered comes first.
+    this.flushEvents();
     this.store.update((s) => applyAppEvent(s, e));
   }
 
@@ -284,6 +326,12 @@ export class AppController {
   /** The hub's diff for a push approval. Not cached: it is the hub's view at the time asked. */
   approvalDiff(id: string): Promise<ApprovalDiff> {
     return this.api.approvalDiff(id);
+  }
+
+  /** Fetch the pending list again, e.g. after a decision failed because another tab decided first. */
+  async refreshApprovals() {
+    const pending = await this.api.approvals({ status: 'pending' });
+    this.store.update((s) => ({ ...s, approvals: mergeApprovals(s.approvals, pending) }));
   }
 
   /** Load every approval (history), newest first. */
