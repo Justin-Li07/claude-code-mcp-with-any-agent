@@ -412,6 +412,70 @@ describe('Grok Bot connection', () => {
   });
 });
 
+describe('ngrok sign-in in the app', () => {
+  const TOKEN = 'tok_' + 'A1b2C3d4'.repeat(4);
+  it('stores a pasted token (alone or as the dashboard command), gives it to ngrok only through its environment, and never returns it', async () => {
+    const s = await setup({ mode: 'require_token' });
+    // Without a token, ngrok is not signed in yet.
+    let r = await on(s.t);
+    expect(r.body.error).toMatchObject({ code: 'ngrok_signed_out' });
+    expect(r.body.error!.message).toMatch(/not signed in yet[\s\S]*paste it in the app/);
+    expect(r.body.hasNgrokToken).toBe(false);
+
+    for (const bad of ['', 'hello world', 'ngrok config add-authtoken', 'rm -rf x', 'short', 'ngrok config add-authtoken a b', 42]) {
+      const x = await s.t.api<{ error: { code: string; message: string } }>('PUT', '/api/grokbot/connection/ngrok-token', { text: bad });
+      expect(x.status, String(bad)).toBe(400);
+      expect(x.body.error.code).toBe('invalid_ngrok_token');
+      if (typeof bad === 'string' && bad && !bad.includes('add-authtoken')) expect(x.body.error.message).not.toContain(bad);
+    }
+    const put = await s.t.api<GrokBotConnection>('PUT', '/api/grokbot/connection/ngrok-token', { text: `  "C:\\Program Files\\ngrok.exe" config add-authtoken "${TOKEN}"\n` });
+    expect(put.status).toBe(200);
+    expect(put.body.hasNgrokToken).toBe(true);
+    expect(JSON.stringify(put.body)).not.toContain(TOKEN);
+    expect(await s.t.secrets.get('__ngrok_authtoken__')).toBe(TOKEN);
+
+    r = await on(s.t);
+    expect(r.body.state).toBe('waiting');
+    const rec = JSON.parse(readFileSync(s.argvFile, 'utf8')) as { args: string[]; envToken: string | null };
+    expect(rec.envToken).toBe(TOKEN);
+    expect(rec.args.join(' ')).not.toContain(TOKEN);
+    expect(s.logs.join('\n')).not.toContain(TOKEN);
+    expect(JSON.stringify(await conn(s.t))).not.toContain(TOKEN);
+    expect(JSON.stringify((await s.t.api('GET', '/api/notices')).body)).not.toContain(TOKEN);
+    for (const f of ['hub.sqlite', 'hub.sqlite-wal']) {
+      const p = path.join(s.t.dataDir, f);
+      if (existsSync(p)) expect(readFileSync(p).includes(Buffer.from(TOKEN))).toBe(false);
+    }
+
+    // The token alone works too, and DELETE removes it.
+    expect((await s.t.api<GrokBotConnection>('PUT', '/api/grokbot/connection/ngrok-token', { text: TOKEN })).status).toBe(200);
+    const del = await s.t.api<GrokBotConnection>('DELETE', '/api/grokbot/connection/ngrok-token');
+    expect(del.body.hasNgrokToken).toBe(false);
+    expect(await s.t.secrets.get('__ngrok_authtoken__')).toBeNull();
+  });
+
+  it('a stored token that ngrok refuses says the token was not accepted, without repeating it', async () => {
+    const s = await setup({ mode: 'require_token' });
+    const bad = 'bad' + 'x'.repeat(30);
+    await s.t.api('PUT', '/api/grokbot/connection/ngrok-token', { text: bad });
+    const r = await on(s.t);
+    expect(r.body.error).toMatchObject({ code: 'ngrok_signed_out' });
+    expect(r.body.error!.message).toMatch(/did not accept the token you pasted/);
+    expect(JSON.stringify(r.body)).not.toContain(bad);
+    expect(s.logs.join('\n')).not.toContain(bad);
+  });
+
+  it('agents and the owner key cannot set it, and agent CLIs never get NGROK_AUTHTOKEN', async () => {
+    const s = await setup();
+    for (const m of ['PUT', 'DELETE']) {
+      const res = await fetch(`${s.t.base}/api/grokbot/connection/ngrok-token`, { method: m, headers: { authorization: `Bearer ${s.t.ownerKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ text: TOKEN }) });
+      expect(res.status).toBe(401);
+    }
+    const { subscriptionEnv } = await import('../src/adapters/billing.js');
+    expect(subscriptionEnv({ NGROK_AUTHTOKEN: 'x', ngrok_authtoken: 'y', PATH: 'p' })).toEqual({ PATH: 'p' });
+  });
+});
+
 describe('Connect Grok Bot command', () => {
   const run = async (t: TestApp) => {
     const lines: string[] = [];
@@ -441,7 +505,7 @@ describe('Connect Grok Bot command', () => {
 
   it.each([
     [{ ngrok: null }, /ngrok is not installed[\s\S]*Microsoft Store/],
-    [{ mode: 'signed_out' }, /not signed in[\s\S]*ngrok config add-authtoken/],
+    [{ mode: 'signed_out' }, /not signed in[\s\S]*paste it in the app/],
     [{ mode: 'offline' }, /internet/],
   ] as const)('explains failures in plain words (%o)', async (opts, words) => {
     const s = await setup(opts as never);

@@ -121,6 +121,11 @@ export function createMainHandler(opts: MainHandlerOptions) {
   });
   add('POST', '/api/grokbot/connection/off', async ({ res }) => sendJson(res, 200, await conn().off()));
   add('POST', '/api/grokbot/connection/new-password', async ({ res }) => sendJson(res, 200, await conn().newPassword()));
+  // The owner's ngrok authtoken: write-only.
+  add('PUT', '/api/grokbot/connection/ngrok-token', async ({ res, body }) => sendJson(res, 200, await conn().setNgrokToken(body.text)));
+  add('DELETE', '/api/grokbot/connection/ngrok-token', async ({ res }) => {
+    sendJson(res, 200, await conn().deleteNgrokToken());
+  });
   // The only place the password leaves the hub: for the owner's Copy button. Never cached.
   add('GET', '/api/grokbot/connection/authorization', async () => conn().authorization());
 

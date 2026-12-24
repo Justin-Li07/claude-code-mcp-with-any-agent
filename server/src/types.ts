@@ -194,6 +194,7 @@ export interface GrokBotConnection {
   serverUrl: string | null;
   headerName: 'Authorization';
   hasPassword: boolean;
+  hasNgrokToken: boolean;
   autoStart: boolean;
   setBy: 'app' | 'environment';
   tunnel: 'hub' | 'owner' | null;
