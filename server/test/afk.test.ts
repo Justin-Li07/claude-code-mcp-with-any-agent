@@ -374,14 +374,19 @@ describe('AFK: tools and the report', () => {
     git(project, 'checkout', '-q', 'main');
 
     const s = await startAfk(room.id, { goal: '[mock:slow]', publish: 'team-branches', allowedCommands: ['npm test'] });
-    const standing = (await t!.api<Approval[]>('GET', '/api/approvals')).body.find((x) => x.title === "AFK session: push this session's team/... branches")!;
-    expect(standing).toMatchObject({ status: 'approved', push: null });
+    const standing = (await t!.api<Approval[]>('GET', '/api/approvals')).body.find((x) => x.standing)!;
+    expect(standing).toMatchObject({ status: 'approved', push: null, standing: true, coveredBy: null, title: "AFK session: push this session's team/... branches" });
     const wt = await until(() => t!.app.mock!.inputs.find((i) => i.roomId === room.id)?.cwd);
     const lead = await connect(t!.app.hub.issueTurnToken('mock-a', room.id));
     writeFileSync(path.join(wt, 'notes.txt'), 'work\n');
     const shared = (await call(lead, 'share_branch', { message: 'Add notes' })).json as Approval;
-    expect(shared.status).toBe('approved');
+    expect(shared).toMatchObject({ status: 'approved', standing: false, coveredBy: standing.id });
     expect(shared.note).toContain(standing.id);
+    // A request titled like the standing approval is an ordinary request.
+    const other = await connect(t!.app.hub.issueTurnToken('mock-b', room.id));
+    const lookalike = (await call(other, 'request_approval', { title: standing.title, details: 'Push everything' })).json as Approval;
+    expect(lookalike).toMatchObject({ status: 'pending', standing: false, coveredBy: null });
+    expect((await t!.api<Approval[]>('GET', '/api/approvals')).body.filter((x) => x.standing).map((x) => x.id)).toEqual([standing.id]);
     expect(remoteRef(bare, s.branch)).toBe(shared.push!.commit);
 
     const merged = await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: botCommit });
@@ -428,5 +433,73 @@ describe('AFK: tools and the report', () => {
     const work = fin.hubReport!.sections.find((x) => x.kind === 'work')!.entries;
     expect(work[0]!.text).toBe("1 commit on the session's branch since it started.");
     expect(work[1]!.quote).toEqual({ agentId: null, agentName: 'Agent', text: 'step' });
+  });
+});
+
+describe("AFK: the owner's stop and the list of running sessions", () => {
+  it('cancels running and queued turns in the room and its teams, stops those teams, and lists the turns in the report', async () => {
+    await start();
+    const { room } = await afkRoom({ agentIds: ['mock-a', 'mock-b'] });
+    const s = await startAfk(room.id, { goal: '[mock:slow]' });
+    await until(() => t!.app.mock!.inputs.find((i) => i.roomId === room.id));
+    const lead = await connect(t!.app.hub.issueTurnToken('mock-a', room.id));
+    const team = (await call(lead, 'start_team', { name: 'Slow team', goal: '[mock:slow]', members: [{ agentId: 'mock-b' }] })).json as Room;
+    await until(() => t!.app.mock!.inputs.find((i) => i.roomId === team.id));
+    // A queued turn in the room, and a request that stays pending for the owner.
+    await t!.api('POST', `/api/rooms/${room.id}/messages`, { text: '@mock-b [mock:say hi]' });
+    const asked = (await call(lead, 'request_approval', { title: 'Deploy', details: 'd' })).json as Approval;
+
+    const stopped = (await t!.api<AfkSession>('POST', `/api/afk/${s.id}/stop`)).body;
+    expect(stopped.status).toBe('stopped');
+    await until(() => !t!.app.hub.isActive(room.id) && !t!.app.hub.isActive(team.id));
+    const roomMsgs = await messages(t!, room.id);
+    const teamMsgs = await messages(t!, team.id);
+    expect(roomMsgs.find((m) => m.author.id === 'mock-a' && m.replyTo !== null)!.status).toBe('stopped');
+    expect(teamMsgs.find((m) => m.author.id === 'mock-b')!.status).toBe('stopped');
+    expect(roomMsgs.some((m) => m.author.id === 'mock-b')).toBe(false);
+    const teamRoom = (await t!.api<Room[]>('GET', '/api/rooms')).body.find((r) => r.id === team.id)!;
+    expect(teamRoom.team!.status).toBe('stopped');
+    expect(roomMsgs.some((m) => m.text === `Team ${team.id} was stopped before it finished.`)).toBe(true);
+    // The AFK Stop leaves the request waiting; the report lists it.
+    expect((await t!.api<Approval[]>('GET', '/api/approvals?status=pending')).body.map((a) => a.id)).toContain(asked.id);
+
+    const ending = stopped.hubReport!.sections.find((x) => x.kind === 'ending')!.entries;
+    expect(ending).toContainEqual({ text: `A running turn in room ${room.id} was cancelled by the owner's stop. The agent:`, quote: { agentId: 'mock-a', agentName: 'Mock A', text: '' } });
+    expect(ending).toContainEqual({ text: `A running turn in room ${team.id} was cancelled by the owner's stop. The agent:`, quote: { agentId: 'mock-b', agentName: 'Mock B', text: '' } });
+    expect(ending).toContainEqual({ text: `A queued turn in room ${room.id} was dropped by the owner's stop. The agent:`, quote: { agentId: 'mock-b', agentName: 'Mock B', text: '' } });
+    for (const e of stopped.hubReport!.sections.flatMap((x) => x.entries)) expect(e.text).not.toMatch(/Mock [AB]|Slow team|slow-team/i);
+    const approvals = stopped.hubReport!.sections.find((x) => x.kind === 'approvals')!.entries;
+    expect(approvals.some((e) => e.text.startsWith(`Approval ${asked.id}`) && e.quote?.text === 'Deploy')).toBe(true);
+  });
+
+  it('stopping the room ends the session the same way and expires its pending requests', async () => {
+    await start();
+    const { room } = await afkRoom({ agentIds: ['mock-a'] });
+    const s = await startAfk(room.id, { goal: '[mock:slow]' });
+    await until(() => t!.app.mock!.inputs.find((i) => i.roomId === room.id));
+    const lead = await connect(t!.app.hub.issueTurnToken('mock-a', room.id));
+    const asked = (await call(lead, 'request_approval', { title: 'Deploy', details: 'd' })).json as Approval;
+    expect((await t!.api('POST', `/api/rooms/${room.id}/stop`)).status).toBe(204);
+    const after = await ended(room.id);
+    expect(after).toMatchObject({ id: s.id, status: 'stopped', endReason: 'The owner stopped the room.' });
+    expect(after.hubReport!.sections[0]!.entries).toContainEqual({ text: `A running turn in room ${room.id} was cancelled by the owner's stop. The agent:`, quote: { agentId: 'mock-a', agentName: 'Mock A', text: '' } });
+    expect((await t!.api<Approval[]>('GET', '/api/approvals')).body.find((a) => a.id === asked.id)!.status).toBe('expired');
+  });
+
+  it('GET /api/afk lists sessions in every room, filtered by status, for the browser session only', async () => {
+    await start();
+    const one = await afkRoom({ agentIds: ['mock-a'] });
+    const two = await afkRoom({ agentIds: ['mock-a'] });
+    const s1 = await startAfk(one.room.id, { goal: '[mock:slow]' });
+    const s2 = await startAfk(two.room.id, { goal: '[mock:slow]' });
+    const running = await t!.api<AfkSession[]>('GET', '/api/afk?status=running');
+    expect(running.status).toBe(200);
+    expect(running.body.map((x) => x.id)).toEqual([s2.id, s1.id]);
+    await t!.api('POST', `/api/afk/${s1.id}/stop`);
+    expect((await t!.api<AfkSession[]>('GET', '/api/afk?status=running')).body.map((x) => x.id)).toEqual([s2.id]);
+    expect((await t!.api<AfkSession[]>('GET', '/api/afk?status=stopped')).body.map((x) => x.id)).toEqual([s1.id]);
+    expect((await t!.api<AfkSession[]>('GET', '/api/afk')).body.map((x) => x.id)).toEqual([s2.id, s1.id]);
+    expect((await t!.api<{ error: { code: string } }>('GET', '/api/afk?status=paused')).body.error.code).toBe('invalid_request');
+    expect((await t!.api('GET', '/api/afk?status=running', undefined, { authorization: `Bearer ${t!.ownerKey}` })).status).toBe(401);
   });
 });

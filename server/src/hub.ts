@@ -39,7 +39,7 @@ import { HubError } from './types.js';
 import { checkWebhookUrl } from './webhook-url.js';
 import type { TeamPromptInfo } from './prompt.js';
 import { teamRemote } from './teams/remote.js';
-import { commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, pushTeamCommit, redactCredentials, TeamSharingError } from './teams/sharing.js';
+import { commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, pushTeamCommit, redactCredentials, remoteBranchHasCommit, TeamSharingError } from './teams/sharing.js';
 import { createTeamWorktree, findTeamGitDirs, getTeamWorktreeStatus, inspectProject, isTeamWorktreeError, removeTeamWorktree, sessionWork, teamHead, worktreeFingerprint, type TeamGitDirs } from './teams/worktrees.js';
 
 export const DEFAULT_TURN_LIMIT = 8;
@@ -188,6 +188,28 @@ function refuseApiKey(body: Record<string, unknown>): void {
     throw new HubError(400, 'api_key_not_supported', 'Agents cannot use API keys. Every agent uses its own CLI sign-in with your plan');
 }
 
+/** Characters never allowed in a helper's name: controls, separators, direction and zero-width marks. */
+const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/;
+
+/** A helper's name, chosen by whoever starts the team (possibly an agent): one plain line of at most 60 characters. */
+function helperNameField(v: unknown): string {
+  if (typeof v === 'string' && UNSAFE_NAME_CHARS.test(v))
+    throw new HubError(400, 'invalid_request', 'A helper name cannot contain control, line-break, direction or zero-width characters');
+  if (typeof v !== 'string' || !v.trim() || v.trim().length > 60) throw new HubError(400, 'invalid_name', 'A helper name must be 1 to 60 characters');
+  return v.trim();
+}
+
+/** A push whose result the hub could not confirm: the commit may or may not be on the remote. */
+class PushUnconfirmedError extends Error {}
+
+function unconfirmedWords(commit: string): string {
+  return `The hub could not confirm whether commit ${commit} reached the remote. Check the remote branch for it before asking again.`;
+}
+
+function cap(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 function nameField(v: unknown): string {
   if (typeof v !== 'string' || !v.trim() || v.trim().length > 80)
     throw new HubError(400, 'invalid_name', 'name must be 1 to 80 characters');
@@ -266,6 +288,37 @@ export class Hub extends EventEmitter {
     await this.recoverAfk();
     await Promise.all(s.listAgents().filter((a) => a.provider === 'grokbot').map((a) => this.refreshKeyState(a.id)));
     await this.detect();
+    this.pushRecovery = this.recoverPushes().catch((e: Error) => console.error(`Push recovery: ${e.message}`));
+  }
+
+  /** Settles when pushes left `pushing` by a previous run have been checked; for tests. */
+  pushRecovery: Promise<void> = Promise.resolve();
+
+  /**
+   * At startup: a push that was running when the hub stopped is settled by reading the remote.
+   * The commit there means `approved`; anything else, including a remote that cannot be read, `failed`.
+   */
+  private async recoverPushes(): Promise<void> {
+    for (const a of this.store.listApprovals('pushing')) {
+      let failure: string | null = null;
+      let unconfirmed = false;
+      try {
+        const target = await this.pushTarget(a);
+        const url = this.store.getApprovalPushUrl(a.id);
+        if (!a.push || !target || !url) throw new Error('the team or its worktree no longer exists');
+        const landed = await remoteBranchHasCommit({ git: target.git, remote: target.remoteName, url, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
+        if (!landed) failure = 'The hub restarted during the push, and the commit is not on the remote branch.';
+      } catch (err) {
+        failure = `The hub restarted during the push and could not read the remote (${(err as Error).message}). ${unconfirmedWords(a.push?.commit ?? '')}`;
+        unconfirmed = true;
+      }
+      const prior = a.note;
+      const label = unconfirmed ? 'Push not confirmed' : 'Push failed';
+      this.store.setApprovalStatus(a.id, failure ? 'failed' : 'approved', failure ? (prior ? `${prior}\n\n${label}: ${failure}` : `${label}: ${failure}`) : prior);
+      const outcome = this.store.getApproval(a.id)!;
+      this.emitApproval(outcome);
+      this.afterDecision(outcome, failure, unconfirmed);
+    }
   }
 
   /** Re-runs provider detection and announces changes. */
@@ -424,7 +477,7 @@ export class Hub extends EventEmitter {
    * After a turn in a working team with nothing queued: a member's turn gives the lead the next
    * turn; the lead's own turn (without finish_team) pauses the team, freeing its slot.
    */
-  private teamIdleCheck(roomId: string, agentId: string, triggerId: string): void {
+  private teamIdleCheck(roomId: string, agentId: string, triggerId: string, pauseText?: string): void {
     const room = this.store.getRoom(roomId);
     if (!room?.team || room.team.status !== 'working' || room.paused) return;
     const rt = this.runtime(roomId);
@@ -437,8 +490,13 @@ export class Hub extends EventEmitter {
     }
     this.store.updateRoom(roomId, { paused: true });
     this.setTeam(roomId, { status: 'paused' });
-    this.postSystem(roomId, 'Paused: the lead ended a turn without handing off to a member or calling finish_team. Post a message here to continue.');
-    const note = this.postSystem(room.team.parentRoomId, `Team ${roomId} paused because its lead handed off to nobody, without finishing. Open it and post a message there to continue.`);
+    this.postSystem(roomId, pauseText ?? 'Paused: the lead ended a turn without handing off to a member or calling finish_team. Post a message here to continue.');
+    const note = this.postSystem(
+      room.team.parentRoomId,
+      pauseText
+        ? `Team ${roomId} paused because its lead could not answer. Open it and post a message there to continue.`
+        : `Team ${roomId} paused because its lead handed off to nobody, without finishing. Open it and post a message there to continue.`,
+    );
     this.activateTeams();
     this.afkTeamPaused(room.team.parentRoomId, note.id);
   }
@@ -502,7 +560,7 @@ export class Hub extends EventEmitter {
           throw new HubError(400, 'invalid_provider', 'A helper provider must be claude, gemini, grok or gpt; a helper cannot be a Grok Bot');
         planned.push({
           helper: {
-            name: nameField(o.name),
+            name: helperNameField(o.name),
             provider,
             model: this.modelField(o.model),
             instructions: o.instructions == null ? '' : str(o.instructions, 'instructions', { allowEmpty: true, max: 20_000 }),
@@ -586,7 +644,7 @@ export class Hub extends EventEmitter {
     // Team names and goals are written by agents, so system messages leave them out.
     // A name an MCP client chose for itself is quoted and labelled, so it cannot read as the app's own words.
     const starterLabel = starter ? startedBy.name : `An MCP client that calls itself ${this.quoteClientName(clientName)}`;
-    this.postSystem(parentId, `${starterLabel} started a team (${id}) with ${agentIds.map((a) => this.record(a)?.name ?? a).join(', ')}. It is in this room's teams list.`);
+    this.postSystem(parentId, `${starterLabel} started a team (${id}) with ${agentIds.map((a) => this.sysName(a)).join(', ')}. It is in this room's teams list.`);
     if (worktree) {
       // Branch names come from the team name an agent chose, so system messages name the team room id.
       this.postSystem(id, `Team ${id} works in its own worktree and branch, in the hub's data folder.`);
@@ -759,13 +817,22 @@ export class Hub extends EventEmitter {
     let a = this.requestApproval(agentId, room.id, { title: `Push ${teamBranch}`, details: message }, push, pushUrl, standing);
     try {
       await this.pushTeamApproval(a);
+      this.store.setApprovalStatus(a.id, 'approved', a.note);
+      a = this.store.getApproval(a.id)!;
+      this.emitApproval(a);
       this.postSystem(room.id, `Committed ${commit.commit.slice(0, 12)} on the branch of ${where} (${n} file${n === 1 ? '' : 's'}) and pushed it under the AFK session's standing approval ${standing}. Request ${a.id} in the Approvals list has the hub's own file list.`);
     } catch (err) {
       const failure = (err as Error).message || 'The push failed';
-      this.store.setApprovalStatus(a.id, 'failed', `${a.note}\n\nPush failed: ${failure}`);
+      const unconfirmed = err instanceof PushUnconfirmedError;
+      this.store.setApprovalStatus(a.id, 'failed', `${a.note}\n\n${unconfirmed ? 'Push not confirmed' : 'Push failed'}: ${failure}`);
       a = this.store.getApproval(a.id)!;
       this.emitApproval(a);
-      this.postSystem(room.id, `Committed ${commit.commit.slice(0, 12)} on the branch of ${where}, but the push under the standing approval failed. Request ${a.id} in the Approvals list has the reason.`);
+      this.postSystem(
+        room.id,
+        unconfirmed
+          ? `Committed ${commit.commit.slice(0, 12)} on the branch of ${where}, but the hub could not confirm whether the push under the standing approval reached the remote. Check the remote branch before asking again. Request ${a.id} in the Approvals list has the reason.`
+          : `Committed ${commit.commit.slice(0, 12)} on the branch of ${where}, but the push under the standing approval failed. Request ${a.id} in the Approvals list has the reason.`,
+      );
     }
     return a;
   }
@@ -786,9 +853,22 @@ export class Hub extends EventEmitter {
     if (!url) throw new Error('This request has no recorded remote URL. Nothing was pushed; ask for a new approval');
     const target = await this.pushTarget(a);
     if (!target) throw new Error('The team or its worktree no longer exists');
+    const remote = { git: target.git, remote: target.remoteName, url, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes };
     try {
-      await pushTeamCommit({ git: target.git, remote: target.remoteName, url, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
+      await pushTeamCommit(remote);
     } catch (err) {
+      if (err instanceof TeamSharingError) this.afkGitProblem(a.roomId, err.code, 'push');
+      // A push stopped by the time limit, or failing for an unclear reason, may still have arrived.
+      if (err instanceof TeamSharingError && (err.code === 'timeout' || err.code === 'push_failed')) {
+        let landed: boolean | null;
+        try {
+          landed = await remoteBranchHasCommit(remote);
+        } catch {
+          landed = null;
+        }
+        if (landed) return;
+        if (landed === null) throw new PushUnconfirmedError(`${err.message} ${unconfirmedWords(a.push.commit)}`);
+      }
       throw new Error((err as Error).message);
     }
   }
@@ -839,7 +919,10 @@ export class Hub extends EventEmitter {
     try {
       r = await mergeBotBranchGit({ git, remote: remoteName, branch, commit, requireGitHub: !this.allowNonGitHubRemotes });
     } catch (err) {
-      if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
+      if (err instanceof TeamSharingError) {
+        this.afkGitProblem(room.id, err.code, 'fetch');
+        throw new HubError(409, err.code, err.message);
+      }
       throw err;
     }
     // Until a local agent reviews this code, turns in this worktree get no allowed commands.
@@ -891,6 +974,16 @@ export class Hub extends EventEmitter {
   listAfk(roomId: string): AfkSession[] {
     this.mustRoom(roomId);
     return this.store.listAfk<AfkInternal>(roomId).map((s) => publicAfk(this.afkRunning.get(roomId)?.id === s.id ? this.afkRunning.get(roomId)! : s));
+  }
+
+  /** GET /api/afk?status=: sessions in every room, newest first. */
+  listAllAfk(status: unknown): AfkSession[] {
+    if (status !== null && status !== undefined && !['running', 'finished', 'stopped', 'limit', 'stuck'].includes(status as string))
+      throw new HubError(400, 'invalid_request', 'status must be running, finished, stopped, limit or stuck');
+    return this.store
+      .listAfk<AfkInternal>()
+      .map((x) => publicAfk(this.afkRunning.get(x.roomId)?.id === x.id ? this.afkRunning.get(x.roomId)! : x))
+      .filter((x) => !status || x.status === status);
   }
 
   /** Agents whose CLI gets the hub's tools, so they can drive a session. */
@@ -981,6 +1074,8 @@ export class Hub extends EventEmitter {
           note: `Standing approval for AFK session ${id}`,
           createdAt: s.startedAt,
           decidedAt: s.startedAt,
+          standing: true,
+          coveredBy: null,
         };
         this.store.insertApproval(a);
         this.emitApproval(a);
@@ -1095,7 +1190,7 @@ export class Hub extends EventEmitter {
 
   /** An agent reached its usage limit: it rests, and the others continue. */
   private afkRest(s: AfkInternal, agentId: string, until: string | null): void {
-    const name = this.record(agentId)?.name ?? agentId;
+    const name = cap(this.sysName(agentId));
     const existing = s.restingAgents.find((r) => r.agentId === agentId);
     if (existing) existing.until = until;
     else s.restingAgents.push({ agentId, until });
@@ -1134,8 +1229,20 @@ export class Hub extends EventEmitter {
     if (s.status !== 'running') return;
     s.restingAgents = s.restingAgents.filter((r) => r.agentId !== agentId);
     this.saveAfk(s);
-    const msg = this.postSystem(s.roomId, `${this.record(agentId)?.name ?? agentId} is back from its usage limit.`);
+    const msg = this.postSystem(s.roomId, `${cap(this.sysName(agentId))} is back from its usage limit.`);
     this.afkNudge(s, msg.id);
+  }
+
+  /**
+   * A push or fetch that failed because Git is not signed in to the remote, or took too long.
+   * The session records it for the report and carries on; the agent's tool call gets the error.
+   */
+  private afkGitProblem(roomId: string, code: string, what: 'push' | 'fetch'): void {
+    if (code !== 'not_signed_in' && code !== 'timeout') return;
+    const s = this.afkFor(roomId);
+    if (!s) return;
+    (s.gitProblems ??= []).push({ roomId, code, what, at: nowIso() });
+    this.saveAfk(s);
   }
 
   /** Whether an agent is resting in the session this room belongs to. */
@@ -1175,21 +1282,40 @@ export class Hub extends EventEmitter {
    * Ends a session. Queued turns in its room are dropped (the running one is stopped only when
    * the owner stops it); running turns in its teams finish. The worktree and branch are kept.
    */
-  private async endAfk(s: AfkInternal, status: Exclude<AfkSession['status'], 'running'>, reason: string, abortRoomTurn = false): Promise<AfkSession> {
+  private async endAfk(s: AfkInternal, status: Exclude<AfkSession['status'], 'running'>, reason: string, ownerStop = false): Promise<AfkSession> {
     if (s.status !== 'running') return publicAfk(s);
     s.status = status;
     s.endReason = reason;
     s.endedAt = nowIso();
+    if (ownerStop) {
+      // The owner's stop really stops: turns in the room and the session's teams are cancelled
+      // with the room Stop's own code, and those teams stop. Files already changed stay.
+      s.cancelled = [];
+      for (const r of this.afkRooms(s)) {
+        const rt = this.runtimes.get(r);
+        if (!rt) continue;
+        if (rt.running) s.cancelled.push({ roomId: r, agentId: rt.running.agentId, running: true });
+        for (const q of rt.queue) s.cancelled.push({ roomId: r, agentId: q.agentId, running: false });
+      }
+      for (const id of s.teamIds) {
+        const team = this.store.getRoom(id);
+        if (!team?.team) continue;
+        if (!teamEnded(team)) {
+          this.setTeam(id, { status: 'stopped' });
+          this.postSystem(team.team.parentRoomId, `Team ${id} was stopped before it finished.`);
+        }
+        this.cancelTurns(id, 'The owner stopped the AFK session');
+      }
+      this.cancelTurns(s.roomId, 'The owner stopped the AFK session');
+      this.activateTeams();
+    }
     if (this.afkRunning.get(s.roomId) === s) this.afkRunning.delete(s.roomId);
     for (const t of this.afkTimers.get(s.id)?.values() ?? []) clearTimeout(t);
     this.afkTimers.delete(s.id);
     this.afkAwake.get(s.id)?.();
     this.afkAwake.delete(s.id);
     const rt = this.runtimes.get(s.roomId);
-    if (rt) {
-      this.dropQueued(rt, () => true, 'The AFK session ended');
-      if (abortRoomTurn) rt.running?.abort.abort();
-    }
+    if (rt) this.dropQueued(rt, () => true, 'The AFK session ended');
     if (this.store.getRoom(s.roomId)) this.store.setStreak(s.roomId, 0);
     s.hubReport = buildHubReport(s, await this.afkReportContext(s));
     this.saveAfk(s);
@@ -1274,7 +1400,7 @@ export class Hub extends EventEmitter {
     for (const p of waiting) s.reviews.push({ roomId, agentId, branch: p.branch, commit: p.commit, summary, at });
     s.pendingReviews = s.pendingReviews.filter((p) => p.roomId !== roomId);
     this.saveAfk(s);
-    this.postSystem(roomId, `${a.name} recorded a review of the merged Grok Bot code here. The session's allowed commands apply again from the next turn.`);
+    this.postSystem(roomId, `${cap(this.sysName(a.id))} recorded a review of the merged Grok Bot code here. The session's allowed commands apply again from the next turn.`);
     return { ok: true };
   }
 
@@ -1366,13 +1492,13 @@ export class Hub extends EventEmitter {
     if (!standing) this.approvalSlot(agentId, roomId, title);
     const created = nowIso();
     const a: Approval = standing
-      ? { id: newId('apr'), roomId, agentId, title, details, push, status: 'approved', note: `Approved in advance by the AFK session's standing approval ${standing}`, createdAt: created, decidedAt: created }
-      : { id: newId('apr'), roomId, agentId, title, details, push, status: 'pending', note: null, createdAt: created, decidedAt: null };
+      ? { id: newId('apr'), roomId, agentId, title, details, push, status: push ? 'pushing' : 'approved', note: `Approved in advance by the AFK session's standing approval ${standing}`, createdAt: created, decidedAt: created, standing: false, coveredBy: standing }
+      : { id: newId('apr'), roomId, agentId, title, details, push, status: 'pending', note: null, createdAt: created, decidedAt: null, standing: false, coveredBy: null };
     this.store.insertApproval(a, pushUrl);
     this.emitApproval(a);
     if (standing) return a;
     // The title is the agent's own text, so it stays out of the system message.
-    this.postSystem(roomId, `${agent.name} asked the owner for an approval. The request is in the Approvals list.`);
+    this.postSystem(roomId, `${cap(this.sysName(agent.id))} asked the owner for an approval. The request is in the Approvals list.`);
     return a;
   }
 
@@ -1383,8 +1509,8 @@ export class Hub extends EventEmitter {
 
   listApprovals(status: unknown): Approval[] {
     this.expireOldApprovals();
-    if (status !== null && status !== undefined && !['pending', 'approved', 'rejected', 'expired', 'failed'].includes(status as string))
-      throw new HubError(400, 'invalid_request', 'status must be pending, approved, rejected, expired or failed');
+    if (status !== null && status !== undefined && !['pending', 'pushing', 'approved', 'rejected', 'expired', 'failed'].includes(status as string))
+      throw new HubError(400, 'invalid_request', 'status must be pending, pushing, approved, rejected, expired or failed');
     return this.store.listApprovals((status as ApprovalStatus | null) ?? null);
   }
 
@@ -1418,32 +1544,40 @@ export class Hub extends EventEmitter {
       note = body.note.trim() || null;
     }
     if (a.status !== 'pending') throw new HubError(409, 'already_decided', `This approval is already ${a.status}`);
-    const status = decision === 'approve' ? 'approved' : 'rejected';
+    // A push stays `pushing` until the hub has confirmed it reached the remote, or it failed.
+    const status: ApprovalStatus = decision === 'reject' ? 'rejected' : a.push ? 'pushing' : 'approved';
     if (!this.store.decideApproval(id, status, note, nowIso())) throw new HubError(409, 'already_decided', 'This approval was already decided');
     let outcome = this.store.getApproval(id)!;
     this.emitApproval(outcome);
     let failure: string | null = null;
-    if (status === 'approved' && outcome.push) {
+    let unconfirmed = false;
+    if (status === 'pushing') {
       try {
         if (!this.pushApproved) throw new Error('The hub cannot push from here');
         await this.pushApproved(outcome);
+        this.store.setApprovalStatus(id, 'approved', note);
+        outcome = this.store.getApproval(id)!;
+        this.emitApproval(outcome);
       } catch (err) {
         failure = (err as Error).message || 'The push failed';
-        this.store.setApprovalStatus(id, 'failed', note ? `${note}\n\nPush failed: ${failure}` : `Push failed: ${failure}`);
+        unconfirmed = err instanceof PushUnconfirmedError;
+        const label = unconfirmed ? 'Push not confirmed' : 'Push failed';
+        this.store.setApprovalStatus(id, 'failed', note ? `${note}\n\n${label}: ${failure}` : `${label}: ${failure}`);
         outcome = this.store.getApproval(id)!;
         this.emitApproval(outcome);
       }
     }
-    this.afterDecision(outcome, failure);
+    this.afterDecision(outcome, failure, unconfirmed);
     return outcome;
   }
 
   /** Tells the agent the result in its room and gives it a turn there. */
-  private afterDecision(a: Approval, failure: string | null): void {
+  private afterDecision(a: Approval, failure: string | null, unconfirmed = false): void {
     const room = this.store.getRoom(a.roomId);
     if (!room) return;
-    const what = a.status === 'approved' ? 'approved' : a.status === 'failed' ? 'approved, but the push failed' : 'rejected';
-    const lines = [`The owner ${what} request ${a.id} from ${this.record(a.agentId)?.name ?? a.agentId}.`];
+    const verb = a.status === 'approved' || a.status === 'failed' ? 'approved' : 'rejected';
+    const tail = a.status !== 'failed' ? '' : unconfirmed ? ', but the hub could not confirm whether the push reached the remote' : ', but the push failed';
+    const lines = [`The owner ${verb} request ${a.id} from ${this.sysName(a.agentId)}${tail}.`];
     if (a.push && a.status === 'approved') lines.push(`The hub pushed commit ${a.push.commit} to the branch of team ${a.roomId}.`);
     if (failure) lines.push(`Reason: ${failure}`);
     if (a.note && !failure) lines.push(`The owner's note: ${a.note}`);
@@ -1514,6 +1648,33 @@ export class Hub extends EventEmitter {
     if (!this.drivers[a.provider]) return `No adapter for ${a.provider}`;
     if (!d) return 'Still checking whether this agent is installed';
     return d.available ? null : d.reason ?? 'Not available';
+  }
+
+  /** Why an agent cannot run, in the hub's own words (the full reason may quote a CLI). */
+  private unavailableCategory(a: AgentRecord): string {
+    if (a.provider === 'grokbot') {
+      const ks = this.keyState.get(a.id);
+      if (ks?.error) return 'its webhook key could not be read';
+      if (!ks?.has) return 'no webhook key is stored for it';
+      if (!this.gatewayEnabled) return 'the Grok Bot gateway is off';
+      return 'it is not available';
+    }
+    const fail = this.authFailures.get(a.provider);
+    if (fail && fail.until > Date.now()) return 'its sign-in failed recently';
+    const d = this.detections.get(a.provider);
+    if (!this.drivers[a.provider]) return 'the hub has no adapter for it';
+    if (!d) return 'the hub is still checking whether it is installed';
+    return 'its CLI is not installed or not signed in';
+  }
+
+  /**
+   * An agent's name for a system message. Owner-made agents are named by the owner; a helper's
+   * name was chosen by whoever started its team, possibly an agent, so it is quoted and labelled.
+   */
+  private sysName(agentId: string): string {
+    const a = this.record(agentId);
+    if (!a) return agentId;
+    return a.teamRoomId ? `the helper named “${a.name.replace(/[“”"]/g, "'")}”` : a.name;
   }
 
   toAgent(a: AgentRecord): Agent {
@@ -2109,9 +2270,14 @@ export class Hub extends EventEmitter {
         this.activateTeams();
       }
     }
+    this.cancelTurns(roomId, 'The room was stopped');
+  }
+
+  /** Drops a room's queued turns and cancels its running one. Grok Bot tokens expire with the turn. */
+  private cancelTurns(roomId: string, reason: string): void {
     const rt = this.runtimes.get(roomId);
     if (!rt) return;
-    this.dropQueued(rt, () => true, 'The room was stopped');
+    this.dropQueued(rt, () => true, reason);
     rt.running?.abort.abort();
   }
 
@@ -2147,7 +2313,7 @@ export class Hub extends EventEmitter {
     const resting = rt.queue.filter((q) => this.afkResting(roomId, q.agentId));
     if (resting.length) {
       this.dropQueued(rt, (q) => resting.includes(q), 'The agent is resting at its usage limit');
-      for (const id of new Set(resting.map((q) => q.agentId))) this.postSystem(roomId, `${this.record(id)?.name ?? id} is resting at its usage limit, so its turn was dropped.`);
+      for (const id of new Set(resting.map((q) => q.agentId))) this.postSystem(roomId, `${cap(this.sysName(id))} is resting at its usage limit, so its turn was dropped.`);
       if (!rt.queue.length) return;
     }
     // The 8-turn pause does not apply in an AFK session's room.
@@ -2207,13 +2373,21 @@ export class Hub extends EventEmitter {
       this.store.setStreak(room.id, this.store.getStreak(room.id) + 1);
       this.afkCountTurn(room.id, agent.id);
       const author: Author = { kind: 'agent', id: agent.id, name: agent.name };
-      const reason = this.unavailableReason(agent) ?? this.webAccessProblem(current, agent);
+      const unavailable = this.unavailableReason(agent);
+      const webProblem = unavailable ? null : this.webAccessProblem(current, agent);
+      const reason = unavailable ?? webProblem;
       if (reason) {
         const failed = this.insert(room.id, author, '', trigger.id, 'failed', reason);
         turn.waiter?.onStart(failed);
         this.addUsage(room.id, agent.id, { inputTokens: null, outputTokens: null });
         turn.waiter?.onEnd(failed);
         await this.afkAfterTurn(room.id, agent.id, turn, failed).catch((e: Error) => console.error(`AFK: ${e.message}`));
+        // A working team is never left idle: the lead hears why the member could not answer.
+        if (!turn.waiter && current.team?.status === 'working' && !current.paused) {
+          const why = webProblem ? 'web research is off in this room and the hub cannot turn off its own web search' : this.unavailableCategory(agent);
+          const note = this.postSystem(room.id, `${cap(this.sysName(agent.id))} could not answer: ${why}. The full reason is on its failed message.`);
+          this.teamIdleCheck(room.id, agent.id, note.id, `Paused: the lead, ${this.sysName(agent.id)}, could not answer (${why}). Post a message here to continue.`);
+        }
         return;
       }
       // AFK mode: the session this turn belongs to, its allowed commands and lessons.
@@ -2435,5 +2609,5 @@ export class Hub extends EventEmitter {
 
 /** An MCP client's self-chosen name on one line: control characters removed, at most 60 characters. */
 function cleanClientName(name: string): string {
-  return name.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60).trim();
+  return name.replace(new RegExp(UNSAFE_NAME_CHARS.source + '+', 'g'), ' ').replace(/\s+/g, ' ').trim().slice(0, 60).trim();
 }

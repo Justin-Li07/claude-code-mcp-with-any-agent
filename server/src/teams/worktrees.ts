@@ -189,6 +189,50 @@ export interface GitTarget {
   root?: string;
 }
 
+/**
+ * Settings that keep every Git process the hub starts from waiting on a person: no terminal
+ * prompt, no askpass program (Git's, SSH's or Git Credential Manager's window), and SSH in batch
+ * mode unless the owner set their own SSH command. Credential helpers stay on, so a stored
+ * sign-in (such as Git Credential Manager's or `gh auth setup-git`) still works silently; a
+ * missing sign-in fails at once instead of opening a window.
+ */
+export function nonInteractiveGitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base };
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_ASKPASS = '';
+  env.SSH_ASKPASS = '';
+  env.SSH_ASKPASS_REQUIRE = 'never';
+  env.GCM_INTERACTIVE = 'never';
+  env.GCM_GUI_PROMPT = 'false';
+  if (!env.GIT_SSH_COMMAND && !env.GIT_SSH) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+  return env;
+}
+
+/** `-c` settings with the same purpose: an askpass program set in any Git config is not used. */
+export const NON_INTERACTIVE_GIT_ARGS = ['-c', 'core.askPass='];
+
+/** Plain words for a remote that needs a sign-in Git does not have. */
+export function notSignedInMessage(url: string, what: string): string {
+  let host = 'that host';
+  const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/\/)/.exec(url);
+  try {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) host = new URL(url).host || host;
+    else if (scp) host = scp[1]!;
+  } catch {
+    // keep the general words
+  }
+  return (
+    `Git is not signed in to ${host}, so ${what}. Sign in once in a terminal, for example with ` +
+    '`gh auth login` and then `gh auth setup-git` for GitHub (or add your SSH key for an SSH address), then try again. ' +
+    'The hub never opens a sign-in window itself.'
+  );
+}
+
+/** Whether Git's error output means the remote wanted a sign-in that Git could not give. */
+export function looksLikeMissingSignIn(stderr: string): boolean {
+  return /could not read (?:Username|Password)|terminal prompts disabled|Authentication failed|Invalid username or password|HTTP Basic: Access denied|returned error: 40[13]|Permission denied \((?:publickey|password|keyboard-interactive)|Host key verification failed|unable to get password|No anonymous write access|fatal: authentication/i.test(stderr);
+}
+
 let noHooksDir: Promise<string> | undefined;
 
 /** An empty folder used as `core.hooksPath` so no repository hook can run. */
@@ -204,6 +248,27 @@ function getNoHooksDir(): Promise<string> {
     return dir;
   });
   return noHooksDir;
+}
+
+let neutralDir: Promise<string> | undefined;
+
+/**
+ * An empty folder of the hub's own, outside every worktree and project, used as the working
+ * folder for Git commands that name their repository with `--git-dir`. A relative program or a
+ * file Git looks up from its working folder can then never be one an agent wrote.
+ */
+export function hubGitCwd(): Promise<string> {
+  neutralDir ??= fs.mkdtemp(path.join(os.tmpdir(), 'hub-git-cwd-')).then((dir) => {
+    process.once('exit', () => {
+      try {
+        rmdirSync(dir);
+      } catch {
+        // Best effort; the folder is empty.
+      }
+    });
+    return dir;
+  });
+  return neutralDir;
 }
 
 interface GitResult {
@@ -223,11 +288,10 @@ export async function gitInvocation(
   target?: GitTarget,
 ): Promise<{ args: string[]; env: NodeJS.ProcessEnv }> {
   const hooks = await getNoHooksDir();
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const env: NodeJS.ProcessEnv = nonInteractiveGitEnv(process.env);
   for (const name of Object.keys(env)) {
     if (STRIPPED_GIT_ENV.includes(name.toUpperCase())) delete env[name];
   }
-  env.GIT_TERMINAL_PROMPT = '0';
   // Read-only commands must not take the index lock or rewrite the index.
   env.GIT_OPTIONAL_LOCKS = '0';
   // English messages, so failures can be recognised.
@@ -240,6 +304,7 @@ export async function gitInvocation(
   return {
     args: [
       '-c', `core.hooksPath=${hooks}`,
+      ...NON_INTERACTIVE_GIT_ARGS,
       '-c', 'core.fsmonitor=false',
       '-c', 'core.longpaths=true',
       '-c', 'core.quotepath=false',
@@ -253,16 +318,26 @@ export async function gitInvocation(
   };
 }
 
+const LOCAL_GIT_TIMEOUT_MS = 120_000;
+
 async function runGit(cwd: string, args: string[], target?: GitTarget): Promise<GitResult> {
   const { args: fullArgs, env } = await gitInvocation(args, {}, target);
+  // With the repository named explicitly, Git starts outside it; commands that need the files
+  // move into the work tree themselves.
+  if (target) cwd = await hubGitCwd();
 
   return new Promise((resolve, reject) => {
     execFile(
       'git',
       fullArgs,
-      { cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' },
+      // Commands here are local; the limit only stops one that hangs.
+      { cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8', timeout: LOCAL_GIT_TIMEOUT_MS },
       (error, stdout, stderr) => {
         if (error) {
+          if ((error as { killed?: boolean }).killed) {
+            reject(new TeamWorktreeError('git_failed', `git ${args[0] ?? ''} took longer than ${LOCAL_GIT_TIMEOUT_MS / 1000} seconds and was stopped.`, { args }));
+            return;
+          }
           const errno = (error as NodeJS.ErrnoException).code;
           if (typeof errno === 'string') {
             if (errno === 'ENOENT') {
@@ -547,22 +622,108 @@ export interface UnsafeSetting {
   reason: 'repository_config' | 'relative_program';
 }
 
-/** Program settings Git runs on file contents during status, add, checkout, diff and merge. */
-const PROGRAM_KEYS = '^(filter\\..*\\.(clean|smudge|process)|diff\\.external|diff\\..*\\.(command|textconv)|merge\\..*\\.driver)$';
+/**
+ * Settings that name a program Git runs: filter, diff and merge programs (run on file contents
+ * during status, add, checkout, diff and merge), the SSH command, the askpass program and
+ * credential helpers. A relative program in any of them, at any level, is refused.
+ */
+const PROGRAM_KEYS =
+  '^(filter\\..*\\.(clean|smudge|process)|diff\\.external|diff\\..*\\.(command|textconv)|merge\\..*\\.driver|core\\.(sshcommand|askpass)|credential\\.(.*\\.)?helper)$';
+
+/** Programs that run a script named after them, resolving a relative script from the working folder. */
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'fish', 'busybox', 'cmd', 'pwsh', 'powershell']);
+const INTERPRETERS = new Set([
+  'node', 'nodejs', 'deno', 'bun', 'tsx', 'ts-node', 'python', 'python2', 'python3', 'py', 'pythonw', 'pypy', 'pypy3',
+  'perl', 'ruby', 'php', 'lua', 'luajit', 'tclsh', 'wish', 'rscript', 'java', 'groovy', 'osascript', 'wscript', 'cscript',
+]);
+/** Tools that read their instructions from the working folder (a Makefile, package.json). */
+const FOLDER_RUNNERS = new Set(['make', 'gmake', 'npm', 'npx', 'yarn', 'pnpm', 'bunx', 'uv', 'uvx', 'pipx', 'poetry', 'cargo', 'go', 'mvn', 'gradle']);
+/** Options of a shell whose next word is a command line, checked in turn. */
+const SHELL_COMMAND_OPTIONS = new Set(['-c', '/c', '/k', '-command', '-encodedcommand', '-ec', '-file', '-f']);
+
+function programName(word: string): string {
+  return (word.split(/[\\/]/).pop() ?? word).toLowerCase().replace(/\.(exe|cmd|bat|com)$/, '');
+}
+
+/** A path Git's shell resolves without the working folder: absolute, or under the home folder. */
+function isAnchoredPath(word: string): boolean {
+  return (
+    word.startsWith('/') ||
+    word.startsWith('\\\\') ||
+    /^[A-Za-z]:[\\/]/.test(word) ||
+    /^(~|\$HOME|\$\{HOME\})[\\/]/.test(word)
+  );
+}
+
+/** Git's own placeholders, such as `%f`, `%O`, `%A`, `%B`, `%L` and `%P`. */
+function isGitPlaceholder(word: string): boolean {
+  return /^%[A-Za-z]$/.test(word);
+}
 
 /**
- * True if a program command names a relative path in any word (`./x.sh`, `tools/x`, `sh ..\x`),
- * which Git would resolve from the worktree, where an agent can write. Absolute paths, `~/`
- * paths, bare names found on PATH, options and Git placeholders such as `%f` are fine.
+ * True if a program setting could run something Git would find in its working folder, where an
+ * agent can write: any word that is a path with a separator but not absolute or under the home
+ * folder (`./x.sh`, `tools/x`, `%USERPROFILE%\x`, which Git's `sh` does not expand), or the
+ * script after a shell or interpreter (`sh x.sh`, `node clean.js`, `python -m tool`). Bare
+ * program names found on PATH (`git-lfs`, `ssh`), absolute and `~/`/`$HOME/` paths and Git
+ * placeholders are fine. Credential helpers are checked only when they start with `!`.
  */
-export function namesRelativePath(command: string): boolean {
-  const words = command.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
-  for (const raw of words) {
-    const word = raw.replace(/^["']|["']$/g, '');
-    if (word === '' || word.startsWith('-') || word.startsWith('%')) continue;
-    if (!/[\\/]/.test(word) && word !== '.' && word !== '..') continue;
-    if (word.startsWith('/') || word.startsWith('~/') || word.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(word)) continue;
-    return true;
+export function namesRelativePath(command: string, key = ''): boolean {
+  let text = command.trim();
+  if (/^credential\./i.test(key)) {
+    // Without `!`, Git runs `git credential-<value>` or an absolute path; never from the working folder.
+    if (!text.startsWith('!')) return false;
+    text = text.slice(1);
+  }
+  const words = (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^["']|["']$/g, ''));
+  return wordsNameRelative(words, key.toLowerCase() === 'core.askpass');
+}
+
+function wordsNameRelative(words: string[], wholeIsPath = false): boolean {
+  if (wholeIsPath && words.length) return !isAnchoredPath(words.join(' ')) && /[\\/]/.test(words.join(' '));
+  for (const word of words) {
+    if (word === '' || isGitPlaceholder(word) || /^-/.test(word)) continue;
+    if (word === '.' || word === '..') return true;
+    if (/[\\/]/.test(word) && !isAnchoredPath(word)) return true;
+  }
+  // The program and, after a shell or interpreter, the script or command it runs.
+  let i = 0;
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++; // VAR=value prefixes
+  const first = words[i];
+  if (first === undefined) return false;
+  const name = programName(first);
+  if (name === 'env' || name === 'exec' || name === 'command' || name === 'nice' || name === 'nohup') {
+    let j = i + 1;
+    while (j < words.length && (/^-/.test(words[j]!) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[j]!))) j++;
+    return wordsNameRelative(words.slice(j));
+  }
+  if (FOLDER_RUNNERS.has(name)) return true;
+  if (SHELLS.has(name)) {
+    for (let j = i + 1; j < words.length; j++) {
+      const w = words[j]!;
+      if (SHELL_COMMAND_OPTIONS.has(w.toLowerCase())) {
+        const next = words[j + 1];
+        if (next === undefined) return false;
+        // `-File x.ps1` names a script; `-c "..."` a command line to check in turn.
+        if (/^-?f(ile)?$/i.test(w)) return !isAnchoredPath(next);
+        const inner = (next.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((x) => x.replace(/^["']|["']$/g, ''));
+        return wordsNameRelative(inner);
+      }
+      if (/^[-/]/.test(w) && !isAnchoredPath(w)) continue;
+      return !isAnchoredPath(w); // the script
+    }
+    return false;
+  }
+  if (INTERPRETERS.has(name)) {
+    for (let j = i + 1; j < words.length; j++) {
+      const w = words[j]!;
+      // Inline code, modules and preloads can load files from the working folder.
+      if (/^(-[ecmrpIx]|--(eval|print|require|import|loader|experimental-loader|module|file|prefix|cwd|dir)(=.*)?)$/.test(w)) return true;
+      if (/^-/.test(w)) continue;
+      if (isGitPlaceholder(w)) return false;
+      return !isAnchoredPath(w); // the script
+    }
+    return false;
   }
   return false;
 }
@@ -592,7 +753,7 @@ export async function findUnsafeGitConfig(cwd: string, target?: GitTarget): Prom
     if (!m) continue;
     const [, scope, key, value] = m;
     if (scope === 'command') continue;
-    if (namesRelativePath(value ?? '') && !found.some((f) => f.key === key)) found.push({ scope: scope!, key: key!, reason: 'relative_program' });
+    if (namesRelativePath(value ?? '', key) && !found.some((f) => f.key === key)) found.push({ scope: scope!, key: key!, reason: 'relative_program' });
   }
   return found;
 }
@@ -608,7 +769,7 @@ export function unsafeConfigMessage(found: UnsafeSetting[]): string {
   const rel = found.filter((f) => f.reason === 'relative_program');
   if (rel.length) {
     const list = rel.map((f) => `${f.key} (${f.scope})`).join(', ');
-    parts.push(`Git config names a program by a relative path in ${list}, which could resolve to a file an agent wrote in the worktree. Use the program's full path or a bare name found on PATH.`);
+    parts.push(`Git config names a program by a relative path in ${list}, which could resolve to a file an agent wrote in the worktree. Use the program's full path (or one starting with $HOME/ or ~/) or a bare name found on PATH.`);
   }
   return `${parts.join(' ')} The hub will not run Git for this team until then.`;
 }

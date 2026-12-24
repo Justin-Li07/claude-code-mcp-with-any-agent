@@ -143,7 +143,7 @@ describe('approvals', () => {
     expect((await t.api<Approval[]>('GET', '/api/approvals')).body.find((x) => x.id === b.id)!.status).toBe('expired');
 
     const old = new Date(Date.now() - 7 * 24 * 60 * 60_000 - 1000).toISOString();
-    t.app.store.insertApproval({ id: newId('apr'), roomId: room.id, agentId: 'mock-b', title: 'Old', details: '', push: null, status: 'pending', note: null, createdAt: old, decidedAt: null });
+    t.app.store.insertApproval({ id: newId('apr'), roomId: room.id, agentId: 'mock-b', title: 'Old', details: '', push: null, status: 'pending', note: null, createdAt: old, decidedAt: null, standing: false, coveredBy: null });
     expect((await t.api<Approval[]>('GET', '/api/approvals?status=pending')).body).toEqual([]);
   });
 });

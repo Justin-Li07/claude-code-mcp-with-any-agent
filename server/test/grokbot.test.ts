@@ -249,6 +249,8 @@ describe('Grok Bot turns', () => {
     const room = await createRoom(t!, { name: 'R', agentIds: [bot.id] });
     await post(room.id, 'Fix it');
     await idle(t!, room.id);
+    // The turn ends when the hub accepts the reply, which can be before the fake bot reads the answer.
+    await until(() => results.length === 2);
     expect(results[0]).toMatch(/^invalid_request.*not accepted/);
     expect(results[1]).toMatch(/owner has been asked/);
     const pending = (await t!.api<{ id: string; agentId: string; title: string }[]>('GET', '/api/approvals?status=pending')).body;
