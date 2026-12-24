@@ -1,8 +1,8 @@
-# Backend/frontend contract (v1.11.1)
+# Backend/frontend contract (v1.12)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
-Build order: phase 1 is everything except the Teams section; phase 2 is Teams; phase 3 is AFK mode. Phase 1 is frozen at v1.6: only fixes for contradictions or security from here.
+Build order: phase 1 is everything except the Teams section; phase 2 is Teams; phase 3 is AFK mode. Phase 1 is frozen at v1.6: only fixes for contradictions, security or an owner decision from here.
 This file is the source of truth. The backend owns it; propose changes to the backend before relying on them.
 
 ## Layout
@@ -14,14 +14,14 @@ This file is the source of truth. The backend owns it; propose changes to the ba
 ## Backend parts
 
 - **Hub**: rooms, messages, tasks, turn-taking. Stored in SQLite.
-- **Adapters**: one per agent, behind a single interface. Each uses the vendor's official CLI, signed in by the user, or an API key from the environment. A built-in `mock` adapter needs neither.
+- **Adapters**: one per agent, behind a single interface. Each uses the vendor's official CLI, signed in with the owner's subscription or free account. See No paid usage. A built-in `mock` adapter needs neither.
 - **MCP server**: lets any MCP client (such as Claude Code) join a room, over Streamable HTTP at `/mcp` and over stdio.
 
 ## Security
 
 - The main server listens on `127.0.0.1:4317` only (`PORT` overrides) and must never be exposed through a tunnel. Only the Grok Bot gateway below may be. Rejects unexpected `Host` and `Origin` headers.
 - Allowed browser origins: its own, and `http://localhost:5173` and `http://127.0.0.1:5173` for development.
-- Provider API keys and gateway settings are read from the environment. Webhook keys entered in the app are kept in the operating system's credential store (Windows Credential Manager), never in SQLite or a file. No secret is ever returned by the API or logged.
+- Gateway settings are read from the environment. Webhook keys, and in phase 2 free API keys, are entered in the app and kept in the operating system's credential store (Windows Credential Manager), never in SQLite or a file. No secret is ever returned by the API or logged.
 
 ## Types
 
@@ -129,6 +129,17 @@ If the room does not exist, the server accepts the socket and closes it with cod
 - Keys are stored under the service name `agent-hub` with the agent id as the account. If the store is missing or fails, creating or changing the key returns 503 `credential_store_unavailable`, and an existing bot is `unavailable` with a plain reason.
 - Deleting an agent stops its turn, removes it from its rooms and deletes its stored key. Its messages stay, with its name, and its tasks become unassigned. A room left with no agents is kept, and a message sent there gets a system message asking for an agent.
 - Adding or deleting a `grokbot` only connects or disconnects it here. The bot itself is created and deleted in Grok, which has no public way for this app to do that.
+
+## No paid usage
+
+The owner's rule: no agent ever uses a paid API key, in any phase or mode.
+
+- The hub cannot tell a free key from a paid one, so it treats every API key as paid.
+- Phase 1 uses no API keys at all. The hub ignores provider keys in its environment, and removes them from the environment of every CLI it starts, because some CLIs would otherwise use them instead of the subscription.
+- If a CLI reports that it is signed in with an API key, or the hub cannot tell how it is signed in, that agent is `unavailable` with a plain reason. It is also unavailable if its own settings point to an API key or another paid provider, where the hub can detect that.
+- Phase 2 lets the owner add a free key to an agent. POST and PATCH agents take `{ apiKey, apiKeyIsFree: true }`; a key without `apiKeyIsFree: true` returns 400 `key_not_marked_free`. Agents gain `hasFreeApiKey: boolean`. The key is write-only and kept in the credential store. The interface says plainly that a key marked free must have no billing attached, because the hub cannot check.
+- The hub never switches an agent between a subscription and a key by itself.
+- Some subscriptions can charge for extra usage after the limit is reached. The hub cannot see or control that, so the interface and `server/README.md` tell the owner to turn it off with each provider.
 
 ## Publishing needs the owner
 
@@ -293,29 +304,28 @@ Phase 2 closes a gap: without it, an agent able to run network commands on this 
 
 ## AFK mode (phase 3)
 
-The owner types `/afk <goal>` in a room, or presses the AFK button, and the agents work on that goal without them until it is done or a limit is reached.
+The owner types `/afk <goal>` in a room, or presses the AFK button, and the agents work on that goal without them until it is done, the owner stops it, it is stuck, or the agents run out of subscription usage.
 
 ```ts
 interface AfkSession {
   id: string; roomId: string; goal: string;
-  endsAt: string; maxTurns: number; turnsUsed: number;
+  turnsUsed: number;
   allowedCommands: string[]; // e.g. "npm test"
   publish: 'hold' | 'team-branches';
-  paidAgentIds: string[]; // API-key agents the owner allowed; default none
+  restingAgents: { agentId: string; until: string | null }[]; // at their usage limit; null if the reset time is unknown
   status: 'running' | 'finished' | 'stopped' | 'limit' | 'stuck';
   report: string | null; startedAt: string; endedAt: string | null;
 }
 ```
 
-- `POST /api/rooms/:id/afk` takes `{ goal, hours?, maxTurns?, allowedCommands?, publish?, paidAgentIds? }`. `GET /api/rooms/:id/afk` returns the sessions, newest first. `POST /api/afk/:id/stop` ends one. The event is `afk.updated`, on both sockets.
+- `POST /api/rooms/:id/afk` takes `{ goal, allowedCommands?, publish? }`. `GET /api/rooms/:id/afk` returns the sessions, newest first. `POST /api/afk/:id/stop` ends one. The event is `afk.updated`, on both sockets.
 - `/afk` opens a short confirmation showing the settings, filled in with the room's last choices. Only the owner, in a signed-in browser session, can start a session or change its limits. Agents and MCP clients cannot, and `/afk` in their messages is plain text.
 
 ### What agents can do
 
 - Work through the goal without asking: plan, split it into tasks, start teams, edit, run the allowed commands, test, review and fix. The room needs `edit` access.
-- The 8-turn pause and the limit on team starts do not apply. The session's own limits do, and turns in its teams count toward them. Each team's `turnLimit`, `MAX_ACTIVE_TEAMS` and the rule that teams cannot start teams still apply. A team that reaches its `turnLimit` reports to the lead, who gets a turn to decide what to do.
+- The 8-turn pause and the limit on team starts do not apply. The session has no time or turn limit of its own. Each team's `turnLimit`, `MAX_ACTIVE_TEAMS` and the rule that teams cannot start teams still apply. A team that reaches its `turnLimit` reports to the lead, who gets a turn to decide what to do.
 - Work happens on a separate branch in its own worktree, like a team's, so the owner's files and main branch are untouched. That worktree is the working folder and the only place agents may write during the session; `edit` access does not reach `projectPath`. Edit locks use the worktree path. A project that is not a Git repository cannot use AFK mode.
-- API-key agents cost money for each turn, so they take no part unless the owner ticks them in the confirmation.
 - `allowedCommands` are passed to each CLI through its documented allow rules, as exact commands where it supports that. `server/README.md` lists how each CLI matches them; a CLI that would also allow extra commands or arguments does not get them. The confirmation says plainly that a command such as `npm test` can run any code the agents write, unattended.
 - Code from a Grok Bot branch must be reviewed by a local agent before any allowed command runs on it. The hub withholds `allowedCommands` from every agent in that worktree from the merge until that review is recorded, and the report lists each review. Modes that skip all permission checks are still never used. A blocked command is noted in the report, and the agents try another way.
 - When something needs the owner, agents record the question, make a reasonable choice if it is easy to undo, and carry on with other work.
@@ -333,8 +343,9 @@ interface AfkSession {
 
 ### When it ends
 
-- Limits: 8 hours by default and 24 at most; 100 turns by default and 1,000 at most. The hub also stops when the lead calls `finish_afk { roomId, report }`, when the owner presses stop, or as `stuck` after 5 failed turns in a row, or 12 turns in a row that leave files, tasks, teams and approvals all unchanged. Discussion counts as unchanged, so 12 leaves room for one full debate and the decision, but not for endless ones.
-- If a provider reports its usage limit, that agent rests until it resets and the others continue. The hub never switches an agent from a subscription to a paid API key.
+- There is no time or turn limit. The hub ends the session when the lead calls `finish_afk { roomId, report }`, when the owner presses stop, or as `stuck` after 5 failed turns in a row, or 12 turns in a row that leave files, tasks, teams and approvals all unchanged. Discussion counts as unchanged, so 12 leaves room for one full debate and the decision, but not for endless ones.
+- If a provider reports its usage limit, that agent rests and the others continue; it rejoins when its limit resets. When every agent taking part is resting, the session ends with status `limit`. If the reset time is unknown, the hub tries that agent again after an hour.
+- The confirmation says that a session can use up the owner's whole subscription allowance.
 - The hub keeps the computer awake during a session if it can. After a restart, a session becomes `stopped` and does not resume by itself.
 - A message from the owner joins the session as guidance without ending it. Stopping the room ends the session too. Starting a session needs the room to be idle, and a room has one session at a time.
 - The report says what was done, what was tested and the results, decisions and why, questions and approvals waiting, and turns used by each agent.
