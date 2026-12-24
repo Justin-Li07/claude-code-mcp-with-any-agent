@@ -71,19 +71,24 @@ abstract class VendorDriver implements Driver {
   /** Locates the CLI and checks its sign-in. */
   protected async detectCli(binary: string, name: string, model: string | null): Promise<Detection> {
     const cli = locate(binary, this.env);
-    if (!cli) return this.no(`${name} is not installed`);
+    if (!cli) return this.no(`${name} is not installed`, 'not_installed');
     if (!cli.launch) return this.no(SHIM_REASON(name));
     const problem = await this.checkSignIn(cli.launch, process.cwd());
-    if (problem) return this.no(problem);
+    if (problem) return this.no(problem, signInKind(problem));
     this.launch = cli.launch;
     this.model = model;
     return { available: true, reason: null, model };
   }
 
-  protected no(reason: string): Detection {
+  protected no(reason: string, kind: Detection['kind'] = 'error'): Detection {
     this.launch = null;
-    return { available: false, reason, model: null };
+    return { available: false, reason, model: null, kind };
   }
+}
+
+/** A sign-in problem is "not signed in" only when no sign-in exists; any other problem is an error. */
+export function signInKind(problem: string): 'not_signed_in' | 'error' {
+  return /\bis not signed in\b/.test(problem) || problem === GEMINI_CANNOT_TELL ? 'not_signed_in' : 'error';
 }
 
 // Claude ---------------------------------------------------------------------------------------

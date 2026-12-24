@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
 import { ApiError } from '../../api/client';
 import type { Agent, Approval, ApprovalDiff, Room } from '../../api/types';
 import { isEnforced } from '../../api/types';
@@ -28,6 +28,21 @@ const STATUS_LABEL: Record<Approval['status'], string> = {
   expired: 'Expired',
   failed: 'Failed',
 };
+
+/**
+ * What happened to the commit, true for each status. A failed push may have stopped part way, and
+ * the contract does not say nothing reached the remote, so it says only that the push did not succeed.
+ */
+export const COMMIT_NOTE: Record<Approval['status'], string> = {
+  pending: 'only this commit is pushed if you approve',
+  approved: 'only this commit was pushed',
+  rejected: 'not pushed: you rejected it',
+  expired: 'not pushed: the request expired before a decision',
+  failed: 'you approved, but the push failed: the hub could not confirm this commit reached the remote',
+};
+
+/** The confirm button ignores presses this soon after it appears, so a double click or a held key cannot approve. */
+export const CONFIRM_ARM_MS = 600;
 
 export function formatWhen(iso: string | null): string {
   if (!iso) return '';
@@ -59,6 +74,45 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
   const enforced = isEnforced(a);
   const pending = a.status === 'pending';
   const agentName = agent?.name ?? a.agentId;
+  const confirmId = useId();
+  // A push asks again before it is approved. The confirmation belongs to the request exactly as it
+  // was when opened: if anything about it changes, or it is settled elsewhere, the confirmation is gone.
+  const signature = JSON.stringify(a);
+  const [confirmFor, setConfirmFor] = useState<string | null>(null);
+  const [armed, setArmed] = useState(false);
+  const openedAt = useRef(0);
+  const approveRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const confirming = enforced && pending && confirmFor === signature;
+
+  useEffect(() => {
+    if (confirmFor === null || confirmFor === signature) return;
+    setConfirmFor(null);
+    approveRef.current?.focus();
+  }, [confirmFor, signature]);
+
+  useEffect(() => {
+    if (!confirming) return;
+    setArmed(false);
+    confirmRef.current?.focus();
+    const t = setTimeout(() => setArmed(true), CONFIRM_ARM_MS);
+    return () => clearTimeout(t);
+  }, [confirming]);
+
+  const openConfirm = () => {
+    openedAt.current = Date.now();
+    setConfirmFor(signature);
+  };
+  const closeConfirm = () => {
+    setConfirmFor(null);
+    approveRef.current?.focus();
+  };
+  const confirmPush = (e: MouseEvent<HTMLButtonElement>) => {
+    // The second click of a double click, or a press before the button was ready, does nothing.
+    if (e.detail > 1 || !armed || Date.now() - openedAt.current < CONFIRM_ARM_MS || confirmFor !== signature) return;
+    setConfirmFor(null);
+    void decide('approve');
+  };
 
   const decide = async (decision: 'approve' | 'reject') => {
     setBusy(decision);
@@ -168,7 +222,7 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
               <dt>Commit</dt>
               <dd>
                 <code title={a.push.commit}>{shortHash(a.push.commit)}</code>
-                <span className="muted"> · only this commit is pushed</span>
+                <span className="muted"> · {COMMIT_NOTE[a.status]}</span>
               </dd>
             </div>
           </>
@@ -219,7 +273,16 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
       )}
 
       {pending ? (
-        <div className="approval-decide">
+        <div
+          className="approval-decide"
+          onKeyDown={(e) => {
+            // Escape anywhere in the decision area (the confirm box, Approve push, the note) cancels.
+            if (e.key === 'Escape' && confirming) {
+              e.stopPropagation();
+              closeConfirm();
+            }
+          }}
+        >
           <label htmlFor={noteId} className="approval-note-label">
             Note to the agent <span className="muted">(optional; sent with your decision)</span>
           </label>
@@ -258,11 +321,20 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
           )}
           <div className="approval-actions">
             <button
+              ref={approveRef}
               type="button"
               className="btn btn-primary"
               disabled={busy !== null}
               aria-describedby={enforced ? destId : undefined}
-              onClick={() => void decide('approve')}
+              aria-expanded={enforced ? confirming : undefined}
+              aria-controls={enforced && confirming ? confirmId : undefined}
+              onClick={(e) => {
+                if (!enforced) return void decide('approve');
+                // The second click of a double click neither confirms nor closes what the first opened.
+                if (e.detail > 1) return;
+                if (confirming) closeConfirm();
+                else openConfirm();
+              }}
             >
               {busy === 'approve' ? 'Approving…' : enforced ? 'Approve push' : 'Approve'}
             </button>
@@ -270,6 +342,40 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
               {busy === 'reject' ? 'Rejecting…' : 'Reject'}
             </button>
           </div>
+          {enforced && confirming && (
+            <section
+              id={confirmId}
+              className="approval-confirm"
+              role="group"
+              aria-label="Confirm the push"
+            >
+              <p className="approval-confirm-text">
+                Push commit <code title={a.push.commit}>{shortHash(a.push.commit)}</code> to
+              </p>
+              <dl>
+                <div>
+                  <dt>Remote</dt>
+                  <dd>
+                    <code>{a.push.remote}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Branch</dt>
+                  <dd>
+                    <code>{a.push.branch}</code>
+                  </dd>
+                </div>
+              </dl>
+              <div className="approval-actions">
+                <button ref={confirmRef} type="button" className="btn btn-primary" aria-disabled={!armed} onClick={confirmPush}>
+                  Yes, push it
+                </button>
+                <button type="button" className="btn btn-ghost" onClick={closeConfirm}>
+                  Cancel
+                </button>
+              </div>
+            </section>
+          )}
         </div>
       ) : (
         <div className="approval-outcome">

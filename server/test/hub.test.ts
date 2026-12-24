@@ -173,7 +173,7 @@ describe('agents', () => {
     const ok = await t.api<Agent>('POST', '/api/agents', { name: 'Bot', provider: 'grokbot', webhookUrl: 'https://8.8.8.8/hook/secret-path', webhookKey: 'key-123' });
     expect(ok.status).toBe(201);
     expect(ok.body).toMatchObject({ id: 'bot', provider: 'grokbot', webhookHost: '8.8.8.8', hasWebhookKey: true, status: 'unavailable' });
-    expect(ok.body.statusReason).toMatch(/gateway is off/i);
+    expect(ok.body.statusReason).toMatch(/connection is off/i);
     expect(JSON.stringify(ok.body)).not.toContain('secret-path');
     expect(JSON.stringify(ok.body)).not.toContain('key-123');
     expect(t.secrets.values.get('bot')).toBe('key-123');

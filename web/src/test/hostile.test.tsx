@@ -123,6 +123,29 @@ describe('hostile text stays text', () => {
     expect(container.querySelector('.md-image')).not.toBeNull();
   });
 
+  it('raw HTML is shown as literal text everywhere Markdown is used, with no link made inside it', () => {
+    const raw = [
+      '<script>window.__pwn=1</script>',
+      '<img src=https://evil.example/u.png onerror="window.__pwn=1">',
+      '<img src="https://evil.example/q.png" alt="unfinished',
+      'see <iframe src="https://evil.example/frame"></iframe> here',
+      '<a href="javascript:window.__pwn=1">raw link</a>',
+      '<a href=x>https://evil.example/inside</a>',
+      '<object data=https://evil.example/o.swf></object><embed src=https://evil.example/e.swf>',
+    ];
+    const { container } = render(
+      <ul>
+        <MessageItem message={msg({ text: raw.join('\n\n'), author: { kind: 'agent', id: 'mock-a', name: 'A' } })} agent={hostileAgent} />
+        <Markdown text={raw.join(' ')} />
+      </ul>,
+    );
+    expectInert(container);
+    for (const r of raw) expect(container.textContent).toContain(r);
+    // The script's content is shown with its tags, never on its own.
+    expect(container.textContent).toContain('<script>window.__pwn=1</script>');
+    expect(container.querySelectorAll('a')).toHaveLength(0);
+  });
+
   it('system messages and notices: ids become links only in the app, names are quoted text', () => {
     const t = team();
     const state = appState({ rooms: [t] });
