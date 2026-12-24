@@ -174,7 +174,87 @@ export class ClaudeAdapter extends VendorDriver {
 // Gemini ---------------------------------------------------------------------------------------
 
 export const GEMINI_CANNOT_TELL =
-  'Gemini CLI has no command that reports how it is signed in, so the hub cannot confirm it uses your Google sign-in rather than a paid API key or Vertex AI';
+  'Gemini CLI is not set to sign in with Google. Run gemini once, choose "Sign in with Google" and sign in, so its settings show security.auth.selectedType "oauth-personal". API keys and Vertex AI are not used';
+
+/** Removes // and /* *\/ comments outside strings, since Gemini's settings files may have them. */
+export function stripJsonComments(text: string): string {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (inString) {
+      out += c;
+      if (c === '\\') out += text[++i] ?? '';
+      else if (c === '"') inString = false;
+    } else if (c === '"') {
+      inString = true;
+      out += c;
+    } else if (c === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      out += '\n';
+    } else if (c === '/' && text[i + 1] === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+      i++;
+    } else out += c;
+  }
+  return out;
+}
+
+/**
+ * Gemini CLI's settings files, lowest precedence first: system defaults, user, workspace, system.
+ * These hold preferences only; the sign-in itself is cached elsewhere and never opened.
+ * See https://geminicli.com/docs/reference/configuration
+ */
+export function geminiSettingsFiles(env: Env, cwd: string): string[] {
+  const home = env.USERPROFILE || env.HOME || os.homedir();
+  const sysDir =
+    process.platform === 'win32'
+      ? 'C:\\ProgramData\\gemini-cli'
+      : process.platform === 'darwin'
+        ? '/Library/Application Support/GeminiCli'
+        : '/etc/gemini-cli';
+  const system = env.GEMINI_CLI_SYSTEM_SETTINGS_PATH || path.join(sysDir, 'settings.json');
+  const defaults = env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH || path.join(path.dirname(system), 'system-defaults.json');
+  const user = path.join(home, '.gemini', 'settings.json');
+  const workspace = path.join(cwd, '.gemini', 'settings.json');
+  const files = [defaults, user];
+  if (path.resolve(workspace) !== path.resolve(user)) files.push(workspace);
+  files.push(system);
+  return files;
+}
+
+/**
+ * Why Gemini CLI cannot be used, or null when its settings show the Google account sign-in.
+ * Every settings file that names an auth type must name "oauth-personal", and the one that
+ * applies must exist. A file that cannot be read as JSON means the hub cannot tell.
+ */
+export function geminiSignInProblem(files: string[]): string | null {
+  let selected: string | null = null;
+  for (const file of files) {
+    let text: string;
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch {
+      continue; // missing files are normal
+    }
+    let data: unknown;
+    try {
+      data = JSON.parse(stripJsonComments(text.replace(/^\uFEFF/, '')) || '{}');
+    } catch {
+      return `The hub cannot read Gemini CLI's settings file ${file}, so it cannot tell how Gemini is signed in`;
+    }
+    const d = (data ?? {}) as { security?: { auth?: { selectedType?: unknown; enforcedType?: unknown } }; selectedAuthType?: unknown };
+    for (const v of [d.security?.auth?.selectedType, d.security?.auth?.enforcedType, d.selectedAuthType]) {
+      if (v === undefined || v === null) continue;
+      if (v !== 'oauth-personal')
+        return `Gemini CLI is set to sign in with "${String(v)}" in ${file}. Only "Sign in with Google" is used, so no API key or Vertex AI usage is billed`;
+    }
+    const v = d.security?.auth?.selectedType ?? d.selectedAuthType;
+    if (v !== undefined && v !== null) selected = String(v);
+  }
+  return selected === 'oauth-personal' ? null : GEMINI_CANNOT_TELL;
+}
 
 export class GeminiAdapter extends VendorDriver {
   readonly label = 'Gemini';
@@ -185,10 +265,12 @@ export class GeminiAdapter extends VendorDriver {
     return d;
   }
 
-  protected async checkSignIn(): Promise<string | null> {
-    // Gemini CLI documents no status command, and its sign-in is cached with its credentials,
-    // which the hub must not open. So it cannot be confirmed and is never used.
-    return GEMINI_CANNOT_TELL;
+  protected async checkSignIn(_launch: Launch, cwd: string): Promise<string | null> {
+    // Gemini CLI documents no status command. Its settings files record the chosen sign-in
+    // (security.auth.selectedType) without any secret, so those are read, in the room's folder
+    // too because workspace settings can change it. The cached sign-in itself is never opened.
+    // API-key and Vertex variables are already removed from its environment (billing.ts).
+    return geminiSignInProblem(geminiSettingsFiles(this.env, cwd));
   }
 
   protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
@@ -381,7 +463,7 @@ export const GROK_EDIT_NOTE =
 export const GROK_NO_READ_ONLY =
   'Grok CLI has no documented read-only mode for non-interactive runs, so it cannot run in a read-only room. Give the room edit access, or ask a Grok Bot instead';
 export const GROK_CANNOT_TELL =
-  'Grok CLI has no documented command that reports how it is signed in, so the hub cannot confirm it uses your Grok subscription rather than a paid API key';
+  'Grok CLI documents no command or setting that shows how it is signed in, and an API key in its config.toml takes precedence over your sign-in, so the hub cannot confirm it uses no API credits. Use a Grok Bot for Grok instead';
 
 const GROK_PROMPT_MAX = 24_000; // the Windows command line is limited to 32,767 characters
 
