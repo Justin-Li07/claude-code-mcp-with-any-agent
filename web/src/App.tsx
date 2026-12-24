@@ -4,12 +4,15 @@ import { Home } from './components/Home';
 import { Modal } from './components/Modal';
 import { RoomView } from './components/RoomView';
 import { Sidebar } from './components/Sidebar';
-import { useAppState, useRoute } from './state/hooks';
+import { ConnectedAgentsScreen } from './features/agents';
+import { RoomForm } from './features/rooms';
+import { go, useAppState, useRoute, useServices } from './state/hooks';
 
 type Dialog = { kind: 'new-room' } | { kind: 'room-settings'; room: Room } | null;
 
 export function App() {
   const app = useAppState();
+  const { app: ctl } = useServices();
   const route = useRoute();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [navOpen, setNavOpen] = useState(false);
@@ -36,22 +39,42 @@ export function App() {
         {route.name === 'room' ? (
           <RoomView key={route.roomId} roomId={route.roomId} onOpenSettings={(room) => setDialog({ kind: 'room-settings', room })} />
         ) : route.name === 'agents' ? (
-          <main className="page">
-            <h1>Agents</h1>
-            <p className="muted">The agents screen is wired in from src/features/agents.</p>
+          <main className="page page-agents" aria-label="Agents">
+            <ConnectedAgentsScreen />
           </main>
         ) : (
           <Home app={app} onNewRoom={() => setDialog({ kind: 'new-room' })} />
         )}
       </div>
       {dialog?.kind === 'new-room' && (
-        <Modal title="New room" onClose={() => setDialog(null)}>
-          <p className="muted">The room form is wired in from src/features/rooms.</p>
+        <Modal title="New room" onClose={() => setDialog(null)} wide>
+          <RoomForm
+            mode="create"
+            agents={app.agents.filter((a) => !a.teamRoomId)}
+            onSubmit={(body) => ctl.createRoom(body)}
+            onCancel={() => setDialog(null)}
+            onSaved={(room) => {
+              setDialog(null);
+              go({ name: 'room', roomId: (room as Room).id });
+            }}
+          />
         </Modal>
       )}
       {dialog?.kind === 'room-settings' && (
-        <Modal title={`${dialog.room.name} settings`} onClose={() => setDialog(null)}>
-          <p className="muted">The room settings form is wired in from src/features/rooms.</p>
+        <Modal title="Room settings" onClose={() => setDialog(null)} wide>
+          <RoomForm
+            mode="edit"
+            room={app.rooms.find((r) => r.id === dialog.room.id) ?? dialog.room}
+            agents={app.agents.filter((a) => !a.teamRoomId)}
+            onSubmit={(patch) => ctl.updateRoom(dialog.room.id, patch)}
+            onDelete={() => ctl.deleteRoom(dialog.room.id)}
+            onCancel={() => setDialog(null)}
+            onSaved={() => setDialog(null)}
+            onDeleted={() => {
+              setDialog(null);
+              go({ name: 'home' });
+            }}
+          />
         </Modal>
       )}
     </div>

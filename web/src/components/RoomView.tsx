@@ -8,7 +8,8 @@ import { Composer } from './Composer';
 import { ConnectionBanner } from './ConnectionBanner';
 import { LogoMark } from './Logo';
 import { MessageList } from './MessageList';
-import { TaskListBasic, UsageBasic } from './RoomSidePanel';
+import { RoomTasks } from '../features/tasks';
+import { RoomUsage } from '../features/usage';
 
 export interface SidePanelProps {
   room: Room;
@@ -167,16 +168,10 @@ export function RoomView({ roomId, onOpenSettings, renderSidePanel }: Props) {
           {renderSidePanel ? (
             renderSidePanel(side)
           ) : (
-            <>
-              <section aria-labelledby="tasks-h">
-                <h3 id="tasks-h">Tasks</h3>
-                <TaskListBasic tasks={s.tasks} agents={s.agents} />
-              </section>
-              <section aria-labelledby="usage-h">
-                <h3 id="usage-h">Usage</h3>
-                <UsageBasic usage={s.usage} agents={s.agents} agentIds={room.agentIds} />
-              </section>
-            </>
+            <div className="room-panel-body">
+              <RoomTasks controller={ctl} />
+              <RoomUsage controller={ctl} />
+            </div>
           )}
         </aside>
       )}
