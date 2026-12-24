@@ -248,7 +248,7 @@ function Starting({ since, nowMs }: { since: number; nowMs: number }) {
 
 function Failed({ conn, s, controller }: { conn: GrokBotConnection; s: ConnectionViewState; controller: GrokConnectionController }) {
   const code = conn.error?.code ?? '';
-  const help = errorHelp(code, conn.error?.message);
+  const help = errorHelp(code, conn.error?.message, { hasNgrokToken: conn.hasNgrokToken });
   const env = conn.setBy === 'environment';
   const details = plainText(conn.error?.message, help.hubWords ? 700 : 300);
   return (
@@ -266,7 +266,7 @@ function Failed({ conn, s, controller }: { conn: GrokBotConnection; s: Connectio
           <strong>What to do:</strong> {help.next}
         </p>
         {offerNgrokInstall(code, conn.error?.message) && !env ? <NgrokInstall /> : null}
-        {code === 'ngrok_signed_out' && !env ? <NgrokTokenBox s={s} controller={controller} refused={conn.hasNgrokToken} /> : null}
+        {code === 'ngrok_signed_out' && !env ? <NgrokTokenBox s={s} controller={controller} refused={help.hubWords === true && s.busy === null} /> : null}
         {!env ? <AutoStart s={s} controller={controller} /> : null}
         <div className="tf-actions gc-actions-start">
           <button

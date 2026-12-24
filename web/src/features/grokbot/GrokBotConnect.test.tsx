@@ -603,6 +603,19 @@ describe('ngrok sign-in in the app (contract v1.21)', () => {
   it('a stored token that ngrok refused: asks to paste it again', async () => {
     setup(conn({ state: 'failed', hasNgrokToken: true, error: { code: 'ngrok_signed_out', message: 'ngrok did not accept the token you pasted in the app.' } }));
     expect(await screen.findByText('Paste your ngrok token again')).toBeInTheDocument();
+    expect(screen.getByText('ngrok did not accept the saved token')).toBeInTheDocument();
+    expect(screen.getByText('ngrok did not accept the token you pasted in the app.')).toBeInTheDocument();
+  });
+
+  it('saving a token while signed out does not claim it was refused before ngrok has tried it', async () => {
+    const { d, user } = setup(conn({ state: 'failed', error: { code: 'ngrok_signed_out', message: 'ngrok is not signed in yet.' } }));
+    d.holdOn = true;
+    const box = await screen.findByLabelText(/paste it here/);
+    await user.click(box);
+    await user.paste(TOKEN);
+    await user.click(screen.getByRole('button', { name: 'Save and try again' }));
+    expect(screen.queryByText('Paste your ngrok token again')).toBeNull();
+    expect(screen.queryByText('ngrok did not accept the saved token')).toBeNull();
   });
 
   it('shows that a token is saved, and removes it only after a confirmation', async () => {

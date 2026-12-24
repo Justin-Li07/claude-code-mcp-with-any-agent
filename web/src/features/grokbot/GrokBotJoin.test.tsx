@@ -311,6 +311,14 @@ describe('Add Grok Bot by one message (contract v1.22)', () => {
     expect(await screen.findByText(/Added to “Website”/)).toBeInTheDocument();
   });
 
+  it('Allow sends the name cleaned of control and direction characters', async () => {
+    const { f, pairing, user } = setup();
+    f.setPending([pend({ name: '\u202eEvil\u0007  Bot', has: { url: true, key: true }, missing: [] })]);
+    await act(async () => pairing.refresh());
+    await user.click(await screen.findByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(f.deps.allow).toHaveBeenCalledWith('pending-1', 'Evil Bot'));
+  });
+
   it('No thanks turns it away', async () => {
     const { f, pairing, user } = setup();
     f.setPending([pend()]);

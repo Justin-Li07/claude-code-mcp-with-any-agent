@@ -104,8 +104,11 @@ export const UNKNOWN_ERROR_HELP: ErrorHelp = {
   showDetails: true,
 };
 
-export function errorHelp(code: string, hubMessage?: string | null): ErrorHelp {
+export function errorHelp(code: string, hubMessage?: string | null, opts: { hasNgrokToken?: boolean } = {}): ErrorHelp {
   const h = (ERROR_HELP as Record<string, ErrorHelp | undefined>)[code] ?? UNKNOWN_ERROR_HELP;
+  // ngrok refused the token saved in the app: the hub's words say so and what to do.
+  if (code === 'ngrok_signed_out' && opts.hasNgrokToken && hubMessage)
+    return { ...h, title: 'ngrok did not accept the saved token', next: 'Paste your token again below.', hubWords: true };
   // ngrok_missing because NGROK_PATH names no program (server 4fe0e5f): the hub's words say what to
   // fix; the Microsoft Store advice would contradict them.
   if (code === 'ngrok_missing' && hubMessage && /\bNGROK_PATH\b/.test(hubMessage))

@@ -408,7 +408,10 @@ export class GrokPairingController {
     this.acting.add(id);
     this.setRow(id, 'allow', null);
     try {
-      const agent = await this.deps.allow(id, name);
+      // The bot wrote its name: send it back cleaned (no control or direction-changing characters),
+      // so the agent's name cannot disguise text anywhere else in the app.
+      const clean = name ?? (p ? plainText(p.name, 80) || 'Grok Bot' : undefined);
+      const agent = await this.deps.allow(id, clean);
       this.store.update((s) => ({ ...this.removeRow(id, s), added: [...s.added, { id: agent.id, name: agent.name }] }));
       return agent;
     } catch (err) {
