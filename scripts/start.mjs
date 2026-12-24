@@ -173,14 +173,30 @@ function portInUse(port) {
   });
 }
 
-async function isOurServer(port) {
-  const res = await get(port, '/api/health');
-  if (!res || res.status !== 200) return false;
+function serverVersion() {
   try {
-    return JSON.parse(res.body).ok === true;
+    return JSON.parse(readFileSync(path.join(SERVER, 'package.json'), 'utf8')).version ?? null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** The version a hub on this port reports, or null if no hub answers there. */
+async function hubVersion(port) {
+  const res = await get(port, '/api/health');
+  if (!res || res.status !== 200) return null;
+  try {
+    const body = JSON.parse(res.body);
+    return body.ok === true ? String(body.version ?? '') : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True only for this project's own server, not a test hub or another copy. */
+async function isOurServer(port) {
+  const version = await hubVersion(port);
+  return version !== null && version === serverVersion();
 }
 
 /** Best effort: the name of the program listening on a port (Windows only). */
@@ -301,6 +317,13 @@ async function main() {
     return 'already-running';
   }
   if (await portInUse(PORT)) {
+    const other = await hubVersion(PORT);
+    if (other !== null) {
+      throw new StartError(
+        `Port ${PORT} is already used by a different copy of the hub (version ${other || 'unknown'}), such as a test hub.\n` +
+          'Close the window it runs in, then start the app again.',
+      );
+    }
     const who = programOnPort(PORT);
     throw new StartError(
       `Another program is already using port ${PORT}${who ? `: ${who}` : ''}.\n` +
