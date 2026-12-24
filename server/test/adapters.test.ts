@@ -243,6 +243,23 @@ describe('vendor adapters with fake CLIs', () => {
       await expect(a.run(turn())).rejects.toThrow(/gemini-api-key/);
       expect(logLines().filter((l) => l.name === 'gemini').length).toBe(before);
       rmSync(wsFile);
+      // .env files Gemini loads by itself must not bring back removed variables. Only names are read.
+      const envFiles = [path.join(work, '.env'), path.join(work, '.gemini', '.env'), path.join(work, 'home', '.env'), path.join(work, 'home', '.gemini', '.env')];
+      write(envFiles[0]!, 'FOO=1\n# GEMINI_API_KEY=commented\n');
+      await a.run(turn());
+      const cases: [string, string][] = [
+        [envFiles[0]!, 'FOO=1\nGEMINI_API_KEY=very-secret-value\n'],
+        [envFiles[1]!, 'export GOOGLE_GEMINI_BASE_URL=https://elsewhere.example\n'],
+        [envFiles[2]!, 'GOOGLE_GENAI_USE_VERTEXAI=true\n'],
+        [envFiles[3]!, 'CODE_ASSIST_ENDPOINT=https://elsewhere.example\n'],
+      ];
+      for (const [file, text] of cases) {
+        write(file, text);
+        const err = await a.run(turn()).then(() => null, (e: Error) => e.message);
+        expect(err).toContain(file);
+        expect(err).not.toMatch(/very-secret-value|elsewhere/);
+        rmSync(file);
+      }
       // System settings override the user's, and an old-style key counts too.
       write(sysFile, '{ "selectedAuthType": "vertex-ai" }');
       expect((await a.detect()).reason).toMatch(/vertex-ai/);
@@ -251,7 +268,7 @@ describe('vendor adapters with fake CLIs', () => {
       write(userFile, '{ not json');
       expect((await a.detect()).reason).toMatch(/cannot read/);
     } finally {
-      for (const f of [userFile, sysFile, wsFile]) rmSync(f, { force: true });
+      for (const f of [userFile, sysFile, wsFile, path.join(work, '.env'), path.join(work, '.gemini', '.env'), path.join(work, 'home', '.env'), path.join(work, 'home', '.gemini', '.env')]) rmSync(f, { force: true });
     }
   });
 

@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Launch } from '../spawn.js';
 import { runQuick } from '../spawn.js';
-import { subscriptionEnv } from './billing.js';
+import { isRemovedVar, subscriptionEnv } from './billing.js';
 import { json, locate, runCliTurn, TextJoiner, type Env } from './cli.js';
 import type { Detection, Driver, TurnInput, TurnResult } from './types.js';
 import { AdapterError, isAbort } from './types.js';
@@ -202,6 +202,53 @@ export function stripJsonComments(text: string): string {
 }
 
 /**
+ * `.env` files Gemini CLI may load by itself: `.gemini/.env` and `.env` in the room's folder and
+ * each folder above it, then in the home folder. Its docs give no way to turn this off without
+ * changing the owner's settings, and `.gemini/.env` is never filtered.
+ */
+export function geminiEnvFiles(env: Env, cwd: string): string[] {
+  const out: string[] = [];
+  for (let dir = path.resolve(cwd); ; ) {
+    out.push(path.join(dir, '.gemini', '.env'), path.join(dir, '.env'));
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  const home = env.USERPROFILE || env.HOME || os.homedir();
+  for (const f of [path.join(home, '.gemini', '.env'), path.join(home, '.env')]) if (!out.includes(f)) out.push(f);
+  return out;
+}
+
+/** Variable names set in a .env file. Values are dropped as each line is read and never kept. */
+export function envFileNames(text: string): string[] {
+  const names: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=/.exec(line);
+    if (m) names.push(m[1]!);
+  }
+  return names;
+}
+
+/**
+ * Why Gemini cannot run here, or null: a .env file it could load sets a variable the hub removes
+ * (an API key, Vertex AI or a base URL), which would bring it back.
+ */
+export function geminiEnvFileProblem(env: Env, cwd: string): string | null {
+  for (const file of geminiEnvFiles(env, cwd)) {
+    let text: string;
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    const bad = [...new Set(envFileNames(text).filter(isRemovedVar))];
+    if (bad.length)
+      return `Gemini CLI would load ${bad.join(', ')} from ${file}, which the hub removes so that no API key or other server is used. Remove ${bad.length > 1 ? 'them' : 'it'} from that file to use Gemini`;
+  }
+  return null;
+}
+
+/**
  * Gemini CLI's settings files, lowest precedence first: system defaults, user, workspace, system.
  * These hold preferences only; the sign-in itself is cached elsewhere and never opened.
  * See https://geminicli.com/docs/reference/configuration
@@ -270,7 +317,7 @@ export class GeminiAdapter extends VendorDriver {
     // (security.auth.selectedType) without any secret, so those are read, in the room's folder
     // too because workspace settings can change it. The cached sign-in itself is never opened.
     // API-key and Vertex variables are already removed from its environment (billing.ts).
-    return geminiSignInProblem(geminiSettingsFiles(this.env, cwd));
+    return geminiSignInProblem(geminiSettingsFiles(this.env, cwd)) ?? geminiEnvFileProblem(this.env, cwd);
   }
 
   protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {

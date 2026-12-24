@@ -38,6 +38,7 @@ export const BILLING_VARS = [
   'GOOGLE_APPLICATION_CREDENTIALS',
   'GOOGLE_GEMINI_BASE_URL',
   'GOOGLE_VERTEX_BASE_URL',
+  'CODE_ASSIST_ENDPOINT', // Gemini CLI: sends the Google sign-in's traffic to another server
   'GOOGLE_CLOUD_LOCATION',
   // Grok CLI
   'XAI_API_KEY',
@@ -48,6 +49,12 @@ export const BILLING_VARS = [
 const KEY_PATTERN = /API_KEY$/i;
 
 /** A copy of the environment with every billing variable removed (names compared case-insensitively, as on Windows). */
+/** Whether the hub removes this variable from every CLI's environment. */
+export function isRemovedVar(name: string): boolean {
+  const n = name.toUpperCase();
+  return BILLING_VARS.some((v) => v.toUpperCase() === n) || KEY_PATTERN.test(name) || /^AGENT_HUB_/i.test(name) || /^GATEWAY_TOKEN$/i.test(name);
+}
+
 export function subscriptionEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const drop = new Set(BILLING_VARS.map((v) => v.toUpperCase()));
   const out: NodeJS.ProcessEnv = {};
