@@ -129,6 +129,31 @@ describe('teams', () => {
     expect((await room(team.id)).team!.status).toBe('working');
   });
 
+  it('paused teams do not count toward the running teams; a paused team continued while they are full waits its turn', async () => {
+    await start({ maxActiveTeams: 1 });
+    const parent = await createRoom(t!, { name: 'Parent' });
+    const owner = await connect(t!.ownerKey);
+    const looped = (await call(owner, 'start_team', { roomId: parent.id, name: 'Loop', goal: '@mock-b [mock:loop]', members: [{ agentId: 'mock-a' }, { agentId: 'mock-b' }], turnLimit: 3 })).json as Room;
+    await until(async () => (await room(looped.id)).team!.status === 'paused');
+    await idle(t!, looped.id);
+    // The paused team leaves the only slot free.
+    const busy = (await call(owner, 'start_team', { roomId: parent.id, name: 'Busy', goal: '[mock:say hi]', members: [{ agentId: 'mock-a' }] })).json as Room & { finishKey: string };
+    await until(async () => (await messages(t!, busy.id)).some((m) => m.text === 'hi'));
+    expect((await room(busy.id)).team!.status).toBe('working');
+    // Continuing the paused team now waits for a slot, and no agent replies yet.
+    await t!.api('POST', `/api/rooms/${looped.id}/messages`, { text: '@mock-a [mock:say resumed]' });
+    expect((await room(looped.id)).team!.status).toBe('waiting');
+    await idle(t!, looped.id);
+    const waitingMsgs = await messages(t!, looped.id);
+    expect(waitingMsgs.at(-1)).toMatchObject({ author: { kind: 'system' }, text: '1 teams are running. This team continues, starting with your message, when one of them pauses or ends.' });
+    expect(waitingMsgs.some((m) => m.text === 'resumed')).toBe(false);
+    // When the running team ends, the waiting one continues with the owner's message (not the goal again).
+    expect((await call(owner, 'finish_team', { roomId: busy.id, summary: 'done', finishKey: busy.finishKey })).isError).toBe(false);
+    await until(async () => (await messages(t!, looped.id)).some((m) => m.text === 'resumed'));
+    expect((await room(looped.id)).team!.status).toBe('working');
+    expect((await messages(t!, looped.id)).filter((m) => m.author.name === 'tester (MCP)')).toHaveLength(1);
+  });
+
   it('runs at most MAX_ACTIVE_TEAMS at once, limits starts between owner messages, and stops with its parent', async () => {
     await start({ maxActiveTeams: 1 });
     const parent = await createRoom(t!, { name: 'Parent' });
@@ -177,6 +202,73 @@ describe('team worktrees and GitHub sharing', () => {
     return { project, bare };
   }
 
+  it('shares only the team\'s own branch, and pushes only to the exact URL in the approval', async () => {
+    const { project, bare } = repoWithRemote();
+    const other = path.join(path.dirname(bare), 'other.git');
+    git(path.dirname(bare), 'init', '-q', '--bare', '-b', 'main', other);
+    await start({ allowNonGitHubRemotes: true });
+    const parent = await createRoom(t!, { name: 'Parent', projectPath: project, access: 'edit', shareToGitHub: true });
+    const owner = await connect(t!.ownerKey);
+    const team = (await call(owner, 'start_team', { roomId: parent.id, name: 'Share', goal: '[mock:say ok]', members: [{ agentId: 'mock-a' }] })).json as Room;
+    await idle(t!, team.id);
+    const branch = team.team!.branch!;
+    const wt = t!.app.hub.roomFolder(await room(team.id));
+    const lead = await connect(t!.app.hub.issueTurnToken('mock-a', team.id));
+    const remoteHas = (url: string, b: string) => git(project, 'ls-remote', url, b).trim() !== '';
+    const decide = async (id: string) => (await t!.api<Approval>('POST', `/api/approvals/${id}`, { decision: 'approve' })).body;
+
+    // Another team/... branch, or a detached commit, is refused before anything is committed.
+    git(wt, 'checkout', '-q', '-b', 'team/evil-branch');
+    writeFileSync(path.join(wt, 'evil.md'), 'evil\n');
+    const evil = await call(lead, 'share_branch', { message: 'evil' });
+    expect(evil.text).toMatch(new RegExp(`^wrong_branch: The worktree is on team/evil-branch, not on the team's branch ${branch}`));
+    git(wt, 'checkout', '-q', '--detach');
+    expect((await call(lead, 'share_branch', { message: 'evil' })).text).toMatch(/^wrong_branch: The worktree is on a detached commit/);
+    expect(git(wt, 'rev-list', '--count', 'team/evil-branch').trim()).toBe('1');
+    git(wt, 'checkout', '-q', branch);
+
+    // The approval records the exact URL. If origin changes before the owner decides, nothing is pushed.
+    const first = (await call(lead, 'share_branch', { message: 'one' })).json as Approval;
+    expect(first.push).toMatchObject({ branch, remote: bare });
+    git(project, 'remote', 'set-url', 'origin', other);
+    const failed = await decide(first.id);
+    expect(failed.status).toBe('failed');
+    expect(failed.note).toMatch(/now points at .*other\.git.*ask for a new approval/);
+    expect(remoteHas(bare, branch) || remoteHas(other, branch) || remoteHas(bare, 'team/evil-branch')).toBe(false);
+    git(project, 'remote', 'set-url', 'origin', bare);
+    await idle(t!, team.id);
+
+    // insteadOf or pushInsteadOf in the repository or the worktree config cannot redirect it.
+    writeFileSync(path.join(wt, 'two.md'), 'two\n');
+    const second = (await call(lead, 'share_branch', { message: 'two' })).json as Approval;
+    git(project, 'config', `url.${other}.pushInsteadOf`, bare);
+    let r = await decide(second.id);
+    expect(r.status).toBe('failed');
+    expect(r.note).toMatch(/rewrites .*remote\.git/);
+    git(project, 'config', '--unset', `url.${other}.pushInsteadOf`);
+    await idle(t!, team.id);
+    git(project, 'config', 'extensions.worktreeConfig', 'true');
+    git(wt, 'config', '--worktree', `url.${other}.insteadOf`, bare);
+    writeFileSync(path.join(wt, 'three.md'), 'three\n');
+    expect((await call(lead, 'share_branch', { message: 'three' })).text).toMatch(/^url_rewritten/);
+    expect((await call(lead, 'merge_bot_branch', { branch: 'grokbot/x', commit: 'a'.repeat(40) })).text).toMatch(/^url_rewritten/);
+    expect(remoteHas(other, branch)).toBe(false);
+    git(wt, 'config', '--worktree', '--unset', `url.${other}.insteadOf`);
+
+    // With the settings gone, the approved commit goes to the recorded URL, on the team branch.
+    const third = (await call(lead, 'share_branch', { message: 'three' })).json as Approval;
+    r = await decide(third.id);
+    expect(r.status, r.note ?? '').toBe('approved');
+    expect(git(project, 'ls-remote', bare, branch).trim().split(/\s+/)[0]).toBe(third.push!.commit);
+    expect(remoteHas(bare, 'team/evil-branch') || remoteHas(other, branch)).toBe(false);
+    // Branch names come from the agent's team name, so no system message contains one.
+    await idle(t!, team.id);
+    const system = [...(await messages(t!, team.id)), ...(await messages(t!, parent.id))].filter((m) => m.author.kind === 'system');
+    expect(system.length).toBeGreaterThan(3);
+    expect(system.filter((m) => m.text.includes(branch) || m.text.includes('team/'))).toEqual([]);
+    expect(system.some((m) => m.text.includes(`Committed ${third.push!.commit.slice(0, 12)} on the branch of team ${team.id} (1 file)`))).toBe(true);
+  });
+
   it('works in its own worktree, shares the branch only after approval, merges a bot branch, and protects uncommitted work', async () => {
     const { project, bare } = repoWithRemote();
     await start({ allowNonGitHubRemotes: true });
@@ -204,6 +296,8 @@ describe('team worktrees and GitHub sharing', () => {
     expect(diff).toMatchObject({ approvalId: approval.id, branch: team.team!.branch, commit: approval.push!.commit, truncated: false });
     expect(diff.files).toEqual([{ path: 'index.html', oldPath: null, status: 'added', additions: 1, deletions: 0, binary: false }]);
     expect(diff.patch).toContain('<h1>Hi</h1>');
+    // The team branch is not on the remote yet, so there is no base on it.
+    expect(diff.base).toBeNull();
 
     expect((await t!.api<Approval>('POST', `/api/approvals/${approval.id}`, { decision: 'approve' })).body.status).toBe('approved');
     expect(git(project, 'ls-remote', 'origin', team.team!.branch!).trim().split(/\s+/)[0]).toBe(approval.push!.commit);

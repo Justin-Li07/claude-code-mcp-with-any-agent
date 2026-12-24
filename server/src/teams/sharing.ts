@@ -27,6 +27,9 @@ export type TeamSharingErrorCode =
   | 'invalid_argument'
   | 'not_a_directory'
   | 'not_a_team_worktree'
+  | 'wrong_branch'
+  | 'remote_changed'
+  | 'url_rewritten'
   | 'no_identity'
   | 'nothing_to_commit'
   | 'secrets_found'
@@ -88,6 +91,11 @@ export interface RemoteTarget {
   repoPath: string;
   /** Name of a configured remote, such as `origin`. Its URL is used directly. */
   remote: string;
+  /**
+   * The exact URL recorded when the push was requested. When set, the push and diff go to this
+   * URL, and fail with `remote_changed` if the remote's URL is no longer exactly this.
+   */
+  url?: string;
   /** `team/...` branch on the remote. */
   branch: string;
   /** Full commit hash. */
@@ -299,12 +307,45 @@ export function isGitHubUrl(url: string): boolean {
   }
 }
 
+/**
+ * Refuses a URL that url.<base>.insteadOf or pushInsteadOf in the repository's or worktree's
+ * own Git config (including files they include) would rewrite, since Git applies those even to
+ * a URL given on the command line. The owner's global and system settings are theirs and apply.
+ */
+async function requireNoUrlRewrite(cwd: string, url: string): Promise<void> {
+  const result = await run(cwd, ['config', '--show-scope', '--get-regexp', '^url\\..*\\.(insteadof|pushinsteadof)$']);
+  if (result.code !== 0 && result.code !== 1) {
+    throw new TeamSharingError('git_failed', `git config failed: ${result.stderr.trim()}`);
+  }
+  for (const line of lines(result.stdout.toString('utf8'))) {
+    const m = /^(\S+)\s+url\..*\.(?:insteadof|pushinsteadof)\s(.*)$/i.exec(line);
+    if (!m) continue;
+    const [, scope, prefix] = m;
+    if (scope === 'global' || scope === 'system') continue;
+    if (prefix && url.startsWith(prefix)) {
+      throw new TeamSharingError(
+        'url_rewritten',
+        `The repository's Git config rewrites ${redactCredentials(url)} (url...insteadOf or pushInsteadOf), so the hub will not fetch from or push to it. Remove that setting from the project's Git config.`,
+      );
+    }
+  }
+}
+
+/** The current URL of a configured remote, checked as the hub will use it. */
+export async function currentRemoteUrl(repoPath: string, remote: string, requireGitHub = true): Promise<string> {
+  const dir = await requireDirectory(repoPath);
+  const url = await resolveRemoteUrl(dir, remote, requireGitHub);
+  await requireNoUrlRewrite(dir, url);
+  return url;
+}
+
 /** Resolves a configured remote's URL, ignoring push URLs and push settings. */
 async function resolveRemoteUrl(cwd: string, remote: unknown, requireGitHub: boolean): Promise<string> {
   if (typeof remote !== 'string' || !REMOTE_NAME_PATTERN.test(remote)) {
     throw new TeamSharingError('invalid_argument', 'remote must be the name of a configured remote, such as origin.');
   }
-  const result = await run(cwd, ['remote', 'get-url', '--', remote]);
+  // The URL as configured. `git remote get-url` would already apply insteadOf rewriting.
+  const result = await run(cwd, ['config', '--get', `remote.${remote}.url`]);
   const url = lines(result.stdout.toString('utf8'))[0];
   if (result.code !== 0 || !url) {
     throw new TeamSharingError('remote_not_found', `There is no remote named ${remote}.`);
@@ -328,7 +369,7 @@ interface TeamWorktreeInfo {
   objectFormat: string;
 }
 
-async function requireTeamWorktree(dir: string): Promise<TeamWorktreeInfo> {
+async function requireTeamWorktree(dir: string, expectedBranch?: string): Promise<TeamWorktreeInfo> {
   const out = await run(dir, [
     'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir', '--show-object-format',
   ]);
@@ -341,6 +382,14 @@ async function requireTeamWorktree(dir: string): Promise<TeamWorktreeInfo> {
   }
   const branchResult = await run(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
   const branch = lines(branchResult.stdout.toString('utf8'))[0];
+  if (expectedBranch !== undefined) {
+    if (branchResult.code !== 0 || !branch) {
+      throw new TeamSharingError('wrong_branch', `The worktree is on a detached commit, not on the team's branch ${expectedBranch}. Switch back to ${expectedBranch}; nothing was committed.`);
+    }
+    if (branch !== expectedBranch) {
+      throw new TeamSharingError('wrong_branch', `The worktree is on ${branch}, not on the team's branch ${expectedBranch}. Switch back to ${expectedBranch}; nothing was committed.`);
+    }
+  }
   if (branchResult.code !== 0 || !branch || !branch.startsWith('team/')) {
     throw new TeamSharingError('not_a_team_worktree', 'The worktree is not on a team/... branch.');
   }
@@ -581,12 +630,12 @@ export async function scanForSecrets(worktreePath: string): Promise<SecretFindin
  * Commits every non-ignored change in a team worktree with the owner's Git
  * identity. Commits nothing if the secret check finds anything.
  */
-export async function commitTeamWorktree(options: { worktreePath: string; message: string }): Promise<CommitResult> {
+export async function commitTeamWorktree(options: { worktreePath: string; message: string; /** The team's own branch; any other refuses. */ branch?: string }): Promise<CommitResult> {
   const message = options.message;
   if (typeof message !== 'string' || message.trim() === '' || message.length > MAX_MESSAGE_LENGTH || message.includes('\0')) {
     throw new TeamSharingError('invalid_argument', `The commit message must be 1 to ${MAX_MESSAGE_LENGTH} characters.`);
   }
-  const wt = await requireTeamWorktree(await requireDirectory(options.worktreePath));
+  const wt = await requireTeamWorktree(await requireDirectory(options.worktreePath), options.branch);
   const identity = await ownerIdentity(wt.root);
 
   const snapshot = await stageSnapshot(wt);
@@ -726,7 +775,15 @@ async function planPush(target: RemoteTarget): Promise<PushPlan> {
     throw new TeamSharingError('not_a_team_worktree', 'The folder is not inside a Git repository.');
   }
   await requireCommit(root, commit);
-  const url = await resolveRemoteUrl(root, target.remote, target.requireGitHub ?? true);
+  const current = await resolveRemoteUrl(root, target.remote, target.requireGitHub ?? true);
+  if (target.url !== undefined && current !== target.url) {
+    throw new TeamSharingError(
+      'remote_changed',
+      `The project's remote ${target.remote} now points at ${redactCredentials(current)}, not ${redactCredentials(target.url)} as when this was requested. Nothing was pushed; ask for a new approval.`,
+    );
+  }
+  const url = target.url ?? current;
+  await requireNoUrlRewrite(root, url);
   const state = await readRemoteState(root, url);
 
   const remoteTip = state.heads.get(branch) ?? null;
@@ -951,6 +1008,7 @@ export async function mergeBotBranch(target: MergeTarget): Promise<MergeResult> 
   const wt = await requireTeamWorktree(await requireDirectory(target.worktreePath));
   const branch = await requireBranch(wt.root, target.branch, 'grokbot/');
   const url = await resolveRemoteUrl(wt.root, target.remote, target.requireGitHub ?? true);
+  await requireNoUrlRewrite(wt.root, url);
   const remoteUrl = redactCredentials(url);
 
   const status = await git(wt.root, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=no']);

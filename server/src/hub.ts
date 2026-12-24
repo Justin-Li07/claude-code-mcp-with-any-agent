@@ -15,7 +15,7 @@ import { HubError } from './types.js';
 import { checkWebhookUrl } from './webhook-url.js';
 import type { TeamPromptInfo } from './prompt.js';
 import { teamRemote } from './teams/remote.js';
-import { commitTeamWorktree, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, pushTeamCommit, TeamSharingError } from './teams/sharing.js';
+import { commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, pushTeamCommit, redactCredentials, TeamSharingError } from './teams/sharing.js';
 import { createTeamWorktree, getTeamWorktreeStatus, inspectProject, isTeamWorktreeError, removeTeamWorktree } from './teams/worktrees.js';
 
 export const DEFAULT_TURN_LIMIT = 8;
@@ -154,6 +154,12 @@ function teamEnded(r: Room): boolean {
 function boolField(v: unknown, field: string): boolean {
   if (typeof v !== 'boolean') throw new HubError(400, 'invalid_request', `${field} must be true or false`);
   return v;
+}
+
+/** Agents never take API keys; free keys are later work (PROTOCOL: No paid usage). */
+function refuseApiKey(body: Record<string, unknown>): void {
+  if ('apiKey' in body || 'apiKeyIsFree' in body)
+    throw new HubError(400, 'api_key_not_supported', 'Agents cannot use API keys. Every agent uses its own CLI sign-in with your plan');
 }
 
 function nameField(v: unknown): string {
@@ -511,7 +517,8 @@ export class Hub extends EventEmitter {
     // Team names and goals are written by agents, so system messages leave them out.
     this.postSystem(parentId, `${startedBy.name} started a team (${id}) with ${agentIds.map((a) => this.record(a)?.name ?? a).join(', ')}. It is in this room's teams list.`);
     if (worktree) {
-      this.postSystem(id, `This team works in its own worktree on branch ${worktree.branch}, in the hub's data folder.`);
+      // Branch names come from the team name an agent chose, so system messages name the team room id.
+      this.postSystem(id, `Team ${id} works in its own worktree and branch, in the hub's data folder.`);
       if (worktree.uncommittedInParent)
         this.postSystem(id, 'The project has uncommitted changes. They are not in this team\'s worktree, which starts from the last commit.');
     }
@@ -522,13 +529,24 @@ export class Hub extends EventEmitter {
   /** Starts waiting teams, oldest first, while fewer than MAX_ACTIVE_TEAMS are working or paused. */
   private activateTeams(): void {
     const teams = this.store.listRooms().filter((r) => r.team);
-    let active = teams.filter((r) => r.team!.status === 'working' || r.team!.status === 'paused').length;
+    // Paused teams do not count: they run nothing until the owner continues them.
+    let active = teams.filter((r) => r.team!.status === 'working').length;
     for (const r of teams) {
       if (active >= this.maxActiveTeams) break;
       if (r.team!.status !== 'waiting') continue;
-      const lead = this.store.getTeamInternal(r.id)?.leadId;
+      const internal = this.store.getTeamInternal(r.id);
+      const lead = internal?.leadId;
       this.setTeam(r.id, { status: 'working' });
       active++;
+      // A paused team the owner continued while the running teams were full: answer that message.
+      const resume = internal?.resumeMessageId ? this.store.getMessage(internal.resumeMessageId) : null;
+      if (internal?.resumeMessageId) this.store.setTeamInternal({ ...internal, resumeMessageId: null });
+      if (resume) {
+        const { targets } = resolveMentions(resume.text, r.agentIds, null);
+        const queue = targets.length ? targets : r.agentIds.slice(0, 1);
+        this.enqueue(r.id, queue.map((agentId) => ({ agentId, triggerId: resume.id })));
+        continue;
+      }
       // The hub starts the team by giving the lead the goal.
       // The goal is the starter's words, so it is posted as theirs and not as a system message.
       const goal = this.insert(r.id, { kind: 'agent', id: r.team!.startedBy.id, name: r.team!.startedBy.name }, r.team!.goal, null);
@@ -611,29 +629,36 @@ export class Hub extends EventEmitter {
     const message = str(body.message, 'message', { max: 5000 }).trim();
     if (this.store.listApprovals('pending').some((a) => a.agentId === agentId && a.roomId === room.id))
       throw new HubError(409, 'approval_pending', 'You already have a request waiting for the owner in this room. Wait for the decision');
+    // Only the team's own branch, recorded when the team was made, and the exact remote URL now,
+    // which the approval stores and the push later uses.
+    const teamBranch = room.team!.branch;
+    if (!teamBranch) throw new HubError(409, 'not_a_team_worktree', 'This team has no branch of its own');
     let commit;
+    let pushUrl: string;
     try {
-      commit = await commitTeamWorktree({ worktreePath: internal.worktreePath!, message });
+      pushUrl = await currentRemoteUrl(internal.worktreePath!, internal.remoteName!, !this.allowNonGitHubRemotes);
+      commit = await commitTeamWorktree({ worktreePath: internal.worktreePath!, message, branch: teamBranch });
     } catch (err) {
       if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
       throw err;
     }
-    const remote = await teamRemote(internal.worktreePath!, this.allowNonGitHubRemotes);
     const n = commit.files.length;
-    this.postSystem(room.id, `Committed ${commit.commit.slice(0, 12)} on ${commit.branch} (${n} file${n === 1 ? '' : 's'}). The owner sees the files and the diff in the Approvals list.`);
-    return this.requestApproval(agentId, room.id, { title: `Push ${commit.branch}`, details: message }, {
-      remote: remote?.url ?? internal.remoteName!,
-      branch: commit.branch,
+    this.postSystem(room.id, `Committed ${commit.commit.slice(0, 12)} on the branch of team ${room.id} (${n} file${n === 1 ? '' : 's'}). The request in the Approvals list has the hub's own file list and diff.`);
+    return this.requestApproval(agentId, room.id, { title: `Push ${teamBranch}`, details: message }, {
+      remote: redactCredentials(pushUrl),
+      branch: teamBranch,
       commit: commit.commit,
       files: commit.files,
-    });
+    }, pushUrl);
   }
 
   private async pushTeamApproval(a: Approval): Promise<void> {
     const internal = this.store.getTeamInternal(a.roomId);
     if (!a.push || !internal?.worktreePath || !internal.remoteName) throw new Error('The team or its worktree no longer exists');
+    const url = this.store.getApprovalPushUrl(a.id);
+    if (!url) throw new Error('This request has no recorded remote URL. Nothing was pushed; ask for a new approval');
     try {
-      await pushTeamCommit({ repoPath: internal.worktreePath, remote: internal.remoteName, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
+      await pushTeamCommit({ repoPath: internal.worktreePath, remote: internal.remoteName, url, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
     } catch (err) {
       throw new Error((err as Error).message);
     }
@@ -644,7 +669,7 @@ export class Hub extends EventEmitter {
     if (!a.push || !internal?.worktreePath || !internal.remoteName) throw new HubError(404, 'no_diff', 'The team or its worktree no longer exists');
     let d;
     try {
-      d = await diffAgainstRemote({ repoPath: internal.worktreePath, remote: internal.remoteName, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
+      d = await diffAgainstRemote({ repoPath: internal.worktreePath, remote: internal.remoteName, url: this.store.getApprovalPushUrl(a.id) ?? undefined, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
     } catch (err) {
       if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
       throw err;
@@ -653,7 +678,9 @@ export class Hub extends EventEmitter {
       approvalId: a.id,
       remote: d.remoteUrl,
       branch: d.branch,
-      base: d.base,
+      // null when the team branch is not on the remote yet (the patch then starts from where it
+      // meets the remote's default branch, or from nothing).
+      base: d.baseSource === 'remote_branch' ? d.base : null,
       commit: d.commit,
       files: d.files.map((f) => ({
         path: f.path,
@@ -686,7 +713,7 @@ export class Hub extends EventEmitter {
     const review = files.filter((f) => f.review);
     // Branch and file names come from the bot, so the system message gives only counts.
     const lines = [
-      `Merged a Grok Bot branch at commit ${commit.slice(0, 12)} into ${room.team!.branch ?? 'the team branch'}: ${files.length} changed file${files.length === 1 ? '' : 's'}. This code is untrusted; the hub did not run it.`,
+      `Merged a Grok Bot branch at commit ${commit.slice(0, 12)} into the branch of team ${room.id}: ${files.length} changed file${files.length === 1 ? '' : 's'}. This code is untrusted; the hub did not run it.`,
     ];
     if (review.length) lines.push(`${review.length} of them need review before anything is run; the agent that merged has the list.`);
     this.postSystem(room.id, lines.join('\n'));
@@ -739,7 +766,7 @@ export class Hub extends EventEmitter {
    * An agent asks the owner to approve publishing. One pending approval per agent per room.
    * Asking ends the matter for that turn; the agent gets a turn after the decision.
    */
-  requestApproval(agentId: string, roomId: string, body: { title: unknown; details: unknown }, push: Approval['push'] = null): Approval {
+  requestApproval(agentId: string, roomId: string, body: { title: unknown; details: unknown }, push: Approval['push'] = null, pushUrl: string | null = null): Approval {
     const room = this.mustRoom(roomId);
     const agent = this.record(agentId);
     if (!agent || !room.agentIds.includes(agentId)) throw new HubError(400, 'invalid_agent', `${agentId} is not in this room`);
@@ -750,7 +777,7 @@ export class Hub extends EventEmitter {
     if (this.store.listApprovals('pending').some((a) => a.agentId === agentId && a.roomId === roomId))
       throw new HubError(409, 'approval_pending', 'You already have a request waiting for the owner in this room. Wait for the decision');
     const a: Approval = { id: newId('apr'), roomId, agentId, title, details, push, status: 'pending', note: null, createdAt: nowIso(), decidedAt: null };
-    this.store.insertApproval(a);
+    this.store.insertApproval(a, pushUrl);
     this.emitApproval(a);
     // The title is the agent's own text, so it stays out of the system message.
     this.postSystem(roomId, `${agent.name} asked the owner for an approval. The request is in the Approvals list.`);
@@ -825,7 +852,7 @@ export class Hub extends EventEmitter {
     if (!room) return;
     const what = a.status === 'approved' ? 'approved' : a.status === 'failed' ? 'approved, but the push failed' : 'rejected';
     const lines = [`The owner ${what} request ${a.id} from ${this.record(a.agentId)?.name ?? a.agentId}.`];
-    if (a.push && a.status === 'approved') lines.push(`The hub pushed commit ${a.push.commit} to ${a.push.branch}.`);
+    if (a.push && a.status === 'approved') lines.push(`The hub pushed commit ${a.push.commit} to the branch of team ${a.roomId}.`);
     if (failure) lines.push(`Reason: ${failure}`);
     if (a.note && !failure) lines.push(`The owner's note: ${a.note}`);
     const msg = this.postSystem(room.id, lines.join(' '));
@@ -973,6 +1000,7 @@ export class Hub extends EventEmitter {
   }
 
   async createAgent(body: Record<string, unknown>): Promise<Agent> {
+    refuseApiKey(body);
     const name = nameField(body.name);
     const provider = body.provider as Provider;
     if (!PROVIDERS.includes(provider) || (provider === 'mock' && !this.mockAgents))
@@ -1004,6 +1032,7 @@ export class Hub extends EventEmitter {
   }
 
   async updateAgent(id: string, body: Record<string, unknown>): Promise<Agent> {
+    refuseApiKey(body);
     const a = this.record(id);
     if (!a) throw new HubError(404, 'not_found', 'No such agent');
     if (a.provider === 'mock') throw new HubError(409, 'builtin_agent', 'Mock agents cannot be edited');
@@ -1289,8 +1318,20 @@ export class Hub extends EventEmitter {
       this.store.updateRoom(roomId, { paused: false });
       this.emitRoom(roomId);
     }
-    if (room.team?.status === 'paused') this.setTeam(roomId, { status: 'working' });
+    // A paused team continues now, or waits its turn if the running teams are full.
+    let waitForSlot = false;
+    if (room.team?.status === 'paused') {
+      const working = this.store.listRooms().filter((r) => r.team?.status === 'working').length;
+      waitForSlot = working >= this.maxActiveTeams;
+      this.setTeam(roomId, { status: waitForSlot ? 'waiting' : 'working' });
+    }
     const msg = this.insert(roomId, { kind: 'user', id: null, name: 'You' }, text, replyTo);
+    if (waitForSlot) {
+      const internal = this.store.getTeamInternal(roomId);
+      if (internal) this.store.setTeamInternal({ ...internal, resumeMessageId: msg.id });
+      this.postSystem(roomId, `${this.maxActiveTeams} teams are running. This team continues, starting with your message, when one of them pauses or ends.`);
+      return msg;
+    }
     if (room.team && (room.team.status === 'finished' || room.team.status === 'stopped')) {
       this.postSystem(roomId, `This team has ${room.team.status} and cannot be restarted, so no agent replies here.`);
       return msg;
@@ -1488,6 +1529,8 @@ export class Hub extends EventEmitter {
       this.setTeam(roomId, { status: 'paused' });
       this.postSystem(roomId, `Paused after ${room.team.turnLimit} agent turns, the team's limit. Post a message here to continue.`);
       this.postSystem(room.team.parentRoomId, `Team ${roomId} paused after its turn limit, without finishing. Open it and post a message there to continue.`);
+      // A paused team no longer counts toward the running teams, so a waiting one may start.
+      this.activateTeams();
       return;
     }
     if (!room.team && this.store.getStreak(roomId) >= this.turnLimit) {

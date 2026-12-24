@@ -237,15 +237,16 @@ function openBrowser(url) {
 }
 
 /**
- * Opens a new single-use sign-in page for a hub that is already running, with the server's own
- * command. It needs this interactive window; the code is never printed. Returns false if no page
- * was opened.
+ * For a hub that is already running: if the page says you are signed out, the server's own
+ * sign-in-link command opens a new single-use link after you type the confirmation word here.
+ * The code is never printed. Closing the window or pressing Enter skips it.
  */
-function openSignInLink() {
+function offerSignInLink() {
   const command = path.join(SERVER, 'dist', 'commands', 'sign-in-link.js');
-  if (!existsSync(command)) return false;
-  const result = spawnSync(process.execPath, [command, '--start-app'], { cwd: SERVER, stdio: 'inherit', env: { ...process.env, PORT: String(PORT) } });
-  return result.status === 0;
+  if (!existsSync(command) || !process.stdin.isTTY) return;
+  say('\nIf the page says you are signed out, you can open a new sign-in link from here:');
+  say('type the word  sign-in  below and press Enter. Otherwise just close this window.');
+  spawnSync(process.execPath, [command], { cwd: SERVER, stdio: 'inherit', env: { ...process.env, PORT: String(PORT) } });
 }
 
 // ---------------------------------------------------------------------------
@@ -323,9 +324,13 @@ async function main() {
 
   const appUrl = `http://${HOST}:${PORT}`;
   if (await isOurServer(PORT)) {
-    say('\nThe app is already running. Opening a new sign-in page in your browser.');
+    say('\nThe app is already running. Opening it in your browser.');
     say('(To restart it, close the window it is running in first.)');
-    if (!(await servesInterface(PORT)) || !openSignInLink()) openBrowser((await servesInterface(PORT)) ? appUrl : `http://${HOST}:${PREVIEW_PORT}`);
+    const serves = await servesInterface(PORT);
+    openBrowser(serves ? appUrl : `http://${HOST}:${PREVIEW_PORT}`);
+    // The page works while the browser's session is valid. If it shows "You are signed out",
+    // the owner can ask for a new link here, with the same typed word as npm run sign-in-link.
+    if (serves) offerSignInLink();
     return 'already-running';
   }
   if (await portInUse(PORT)) {

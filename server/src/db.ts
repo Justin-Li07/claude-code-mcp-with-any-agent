@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import type { Access, Approval, ApprovalPush, ApprovalStatus, Author, MemoryHit, Message, MessageStatus, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
 
 /** An agent as stored. Status is computed by the hub. */
@@ -76,6 +77,8 @@ export interface TeamInternal {
   baseCommit: string | null;
   /** Name of the Git remote for share_branch and merge_bot_branch, such as origin. */
   remoteName: string | null;
+  /** The owner's message that continued a paused team while the running teams were full. */
+  resumeMessageId?: string | null;
 }
 
 interface MessageRow {
@@ -218,7 +221,7 @@ export class Store {
       this.db.prepare('VACUUM INTO ?').run(backup);
       this.backupPath = backup;
     }
-    this.db.exec(`
+    const schema = `
       CREATE TABLE IF NOT EXISTS rooms (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         id TEXT NOT NULL UNIQUE,
@@ -326,11 +329,20 @@ export class Store {
         output_tokens INTEGER,
         PRIMARY KEY (room_id, agent_id)
       );
-    `);
-    this.db.transaction(() => {
-      this.migrate();
-      if ((this.db.pragma('user_version', { simple: true }) as number) < SCHEMA_VERSION) this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
-    })();
+    `;
+    // Every change is one transaction: if any step fails, the database is left as it was, and
+    // this attempt's backup is removed so failed starts do not pile up copies.
+    try {
+      this.db.transaction(() => {
+        this.db.exec(schema);
+        this.migrate();
+        if ((this.db.pragma('user_version', { simple: true }) as number) < SCHEMA_VERSION) this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
+      })();
+    } catch (err) {
+      if (this.backupPath) rmSync(this.backupPath, { force: true });
+      this.db.close();
+      throw err;
+    }
   }
 
   /** Adds columns that databases made by earlier builds lack. */
@@ -341,6 +353,9 @@ export class Store {
     if (!cols.includes('share_to_github')) this.db.exec('ALTER TABLE rooms ADD COLUMN share_to_github INTEGER NOT NULL DEFAULT 0');
     if (!cols.includes('web_access')) this.db.exec('ALTER TABLE rooms ADD COLUMN web_access INTEGER NOT NULL DEFAULT 1');
     if (!cols.includes('teams_since_owner')) this.db.exec('ALTER TABLE rooms ADD COLUMN teams_since_owner INTEGER NOT NULL DEFAULT 0');
+    const approvalCols = (this.db.prepare('PRAGMA table_info(approvals)').all() as { name: string }[]).map((c) => c.name);
+    // The exact remote URL a push was requested for. Never returned by the API.
+    if (!approvalCols.includes('push_url')) this.db.exec('ALTER TABLE approvals ADD COLUMN push_url TEXT');
   }
 
   // Notes ----------------------------------------------------------------------------------------
@@ -407,10 +422,16 @@ export class Store {
 
   // Approvals ----------------------------------------------------------------------------------
 
-  insertApproval(a: Approval): void {
+  insertApproval(a: Approval, pushUrl: string | null = null): void {
     this.db
-      .prepare('INSERT INTO approvals (id, room_id, agent_id, title, details, push, status, note, created_at, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(a.id, a.roomId, a.agentId, a.title, a.details, a.push ? JSON.stringify(a.push) : null, a.status, a.note, a.createdAt, a.decidedAt);
+      .prepare('INSERT INTO approvals (id, room_id, agent_id, title, details, push, status, note, created_at, decided_at, push_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(a.id, a.roomId, a.agentId, a.title, a.details, a.push ? JSON.stringify(a.push) : null, a.status, a.note, a.createdAt, a.decidedAt, pushUrl);
+  }
+
+  /** The exact remote URL recorded when a push was requested, or null. */
+  getApprovalPushUrl(id: string): string | null {
+    const r = this.db.prepare('SELECT push_url FROM approvals WHERE id = ?').get(id) as { push_url: string | null } | undefined;
+    return r?.push_url ?? null;
   }
 
   getApproval(id: string): Approval | null {
