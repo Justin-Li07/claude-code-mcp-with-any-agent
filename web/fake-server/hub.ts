@@ -330,6 +330,11 @@ export class FakeHub {
     throw new HubError(400, 'invalid_access', 'access must be "read" or "edit"');
   }
 
+  private checkRecall(v: unknown): boolean {
+    if (typeof v === 'boolean') return v;
+    throw new HubError(400, 'invalid_recall', 'recall must be true or false');
+  }
+
   createRoom(body: Record<string, unknown>): Room {
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     if (!name || name.length > 80) throw new HubError(400, 'invalid_name', 'A name needs 1 to 80 characters');
@@ -341,6 +346,7 @@ export class FakeHub {
     }
     const agentIds = this.checkAgentIds(body.agentIds);
     const access = body.access === undefined ? 'read' : this.checkAccess(body.access);
+    const recall = body.recall === undefined ? true : this.checkRecall(body.recall);
     const id = this.nextId('room');
     const room: Room = {
       id,
@@ -350,6 +356,7 @@ export class FakeHub {
       paused: false,
       createdAt: new Date().toISOString(),
       access,
+      recall,
       shareToGitHub: false,
       team: null,
     };
@@ -372,6 +379,7 @@ export class FakeHub {
     }
     if (body.agentIds !== undefined) next.agentIds = this.checkAgentIds(body.agentIds);
     if (body.access !== undefined) next.access = this.checkAccess(body.access);
+    if (body.recall !== undefined) next.recall = this.checkRecall(body.recall);
     const removed = room.agentIds.filter((a) => !next.agentIds.includes(a));
     const rt = this.runtime.get(id)!;
     if (removed.length) {
