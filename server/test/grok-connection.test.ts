@@ -257,7 +257,7 @@ describe('Grok Bot connection', () => {
     ['signed_out', 'ngrok_signed_out', /not signed in/],
     ['busy', 'ngrok_busy', /only one at a time/],
     ['offline', 'no_internet', /internet/],
-    ['other', 'ngrok_failed', /ERR_NGROK_9999/],
+    ['other', 'ngrok_failed', /stopped with its error ERR_NGROK_9999[\s\S]*ngrok\.com\/docs\/errors\/err_ngrok_9999/],
   ])('ngrok %s gives %s in plain words, never ngrok text', async (mode, code, words) => {
     const s = await setup({ mode });
     const r = await on(s.t);
@@ -268,6 +268,28 @@ describe('Grok Bot connection', () => {
     expect(s.logs.join('\n')).not.toContain('FAKE-AUTHTOKEN');
     expect(s.t.app.gateway).toBeNull();
     expect(r.body.autoStart).toBe(false);
+  });
+
+  it('ngrok that stops at once, or never shows an address, gets what is known and a next step', async () => {
+    let s = await setup({ mode: 'silent_exit' });
+    let r = await on(s.t);
+    expect(r.body.error?.code).toBe('ngrok_failed');
+    expect(r.body.error?.message).toMatch(/stopped as soon as it started, without saying why[\s\S]*try again[\s\S]*ngrok http \d+/);
+    expect(r.body.error?.message).not.toMatch(/ERR_NGROK|internet/);
+    s = await setup({ mode: 'hang' });
+    r = await on(s.t);
+    expect(r.body.error?.code).toBe('ngrok_failed');
+    expect(r.body.error?.message).toMatch(/no public address appeared within 3 seconds, and ngrok reported no error[\s\S]*ngrok http \d+/);
+    expect(r.body.error?.message).not.toMatch(/internet/);
+  });
+
+  it('a wrong NGROK_PATH says the path is wrong', async () => {
+    const t = await startTestApp({ env: { NGROK_PATH: 'C:\\nowhere\\ngrok.exe' }, grokConnection: { apiPorts: [], port: await freePort() } });
+    cleanups.push(() => t.close());
+    const r = await on(t);
+    expect(r.body.error?.code).toBe('ngrok_missing');
+    expect(r.body.error?.message).toMatch(/NGROK_PATH is set to C:\\nowhere\\ngrok\.exe, but there is no ngrok program there/);
+    expect(r.body.error?.message).not.toMatch(/not installed/);
   });
 
   it('ngrok missing', async () => {
@@ -497,7 +519,8 @@ describe('Connect Grok Bot command', () => {
     const token = (await s.t.secrets.get(CONNECTION_ACCOUNT))!;
     expect(r.copied).toEqual([`Bearer ${token}`]);
     expect(r.out).not.toContain(token);
-    for (const w of ['Connect apps', 'Add a custom connector', 'Agent hub', 'Remote HTTPS', `https://${s.host}/mcp`, 'Authorization', 'Ctrl+V']) expect(r.out).toContain(w);
+    for (const w of ['Connect apps', 'Add a custom connector', 'Agent hub', 'Remote HTTPS', `https://${s.host}/mcp`, 'Authorization', 'Ctrl+V', 'Add plugin']) expect(r.out).toContain(w);
+    expect(r.out).not.toMatch(/\bSave\b/);
     expect(await conn(s.t)).toMatchObject({ state: 'waiting', autoStart: true });
     const notices = (await s.t.api<{ kind: string }[]>('GET', '/api/notices')).body;
     expect(notices.some((n) => n.kind === 'grokbot_connection')).toBe(true);

@@ -319,7 +319,7 @@ type GrokBotConnectionError =
   | 'tunnel_lost' // the tunnel was working and then stopped
   | 'credential_store' // the password could not be read or saved
   | 'environment_invalid' // GATEWAY_TOKEN / GATEWAY_PUBLIC_HOST are set but not valid
-  | 'ngrok_failed'; // anything else; the message gives ngrok's error code (ERR_NGROK_...), never ngrok's own text, which can repeat its authtoken
+  | 'ngrok_failed'; // anything else: names ngrok's error code (ERR_NGROK_...) only when ngrok gave one, otherwise says what is known (stopped at once, or no address in time), always with a next step; never ngrok's own text, which can repeat its authtoken
 ```
 
 States: `off`, nothing listens and no tunnel is open. `starting`, the hub is working through the steps below. `waiting`, the gateway and tunnel work and the address check passed, but no authorised Grok Bot request has arrived since this start or since the address or password changed. `connected`, an authorised request (correct password and `Host`) really arrived; it stays `connected` until the connection is turned off, fails, or its address or password changes. `failed`, with `error` set; the gateway and any tunnel the hub started are closed.

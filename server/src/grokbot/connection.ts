@@ -247,9 +247,21 @@ export class GrokBotConnectionManager {
     return this.attempt;
   }
 
-  private setFailed(code: GrokBotConnectionError, detail?: string): void {
+  /** `detail` is added to the code's message; `{ message }` replaces it. */
+  private setFailed(code: GrokBotConnectionError, detail?: string | { message: string }): void {
     this.state = 'failed';
-    this.error = { code, message: detail ? `${MESSAGES[code]} ${detail}` : MESSAGES[code] };
+    const message = typeof detail === 'object' ? detail.message : detail ? `${MESSAGES[code]} ${detail}` : MESSAGES[code];
+    this.error = { code, message };
+  }
+
+  /** Plain words for an ngrok start that failed without a known cause, with a next step. */
+  private ngrokFailedMessage(f: NgrokFailure): string {
+    const look = `To see ngrok's own message, open a Command Prompt, type  ngrok http ${this.o.port}  and press Enter (close it again afterwards).`;
+    if (f.ngrokCode)
+      return `ngrok stopped with its error ${f.ngrokCode}. Look it up at https://ngrok.com/docs/errors/${f.ngrokCode.toLowerCase()} , fix what it says, then try again.`;
+    if (f.how === 'timeout')
+      return `ngrok started, but no public address appeared within ${Math.round((this.o.startTimeoutMs ?? 30_000) / 1000)} seconds, and ngrok reported no error. Close any other ngrok window, then try again. ${look}`;
+    return `ngrok stopped as soon as it started, without saying why. Close any other ngrok window, then try again. ${look}`;
   }
 
   private async doTurnOn(atStartup: boolean): Promise<void> {
@@ -259,7 +271,7 @@ export class GrokBotConnectionManager {
     this.o.onGateway(false, this.offReason());
     this.emit();
     await this.teardown();
-    const failed = async (code: GrokBotConnectionError, detail?: string) => {
+    const failed = async (code: GrokBotConnectionError, detail?: string | { message: string }) => {
       await this.teardown();
       if (this.closed) return;
       this.setFailed(code, detail);
@@ -291,6 +303,10 @@ export class GrokBotConnectionManager {
         const f = findNgrok(this.o.env);
         return f ? { file: f } : null;
       })();
+      if (!cmd && this.o.ngrok === undefined && this.o.env.NGROK_PATH)
+        return failed('ngrok_missing', {
+          message: `NGROK_PATH is set to ${this.o.env.NGROK_PATH}, but there is no ngrok program there. Correct NGROK_PATH or remove it (the app then finds ngrok by itself), restart the app, then try again.`,
+        });
       if (!cmd) return failed('ngrok_missing');
     }
 
@@ -333,13 +349,17 @@ export class GrokBotConnectionManager {
           this.emit();
           return;
         }
-        return failed(f.code ?? 'ngrok_failed', f.code === 'ngrok_failed' && f.ngrokCode ? `ngrok reported ${f.ngrokCode}.` : undefined);
+        const code = f.code ?? 'ngrok_failed';
+        return failed(code, code === 'ngrok_failed' ? { message: this.ngrokFailedMessage(f) } : undefined);
       }
       if (this.closed) return this.teardown();
       this.tunnel = 'hub';
       const list = await readTunnels(this.ngrok.apiPort);
       const t = list?.find((x) => x.port === this.o.port);
-      if (!t) return failed('ngrok_failed', 'Its local API did not list the tunnel.');
+      if (!t)
+        return failed('ngrok_failed', {
+          message: `ngrok started, but its local status page did not list a public address for the Grok Bot port. Close any other ngrok window, then try again. To see ngrok's own message, open a Command Prompt, type  ngrok http ${this.o.port}  and press Enter (close it again afterwards).`,
+        });
       host = t.host;
       await this.gateway.close();
       try {
