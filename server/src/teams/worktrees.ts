@@ -19,6 +19,7 @@
  * own config that would make Git run a program or send data elsewhere are
  * refused (`unsafe_git_config`), since agents can write that config.
  */
+import { showInvisible as vis } from '../names.js';
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { promises as fs, rmdirSync } from 'node:fs';
@@ -904,7 +905,7 @@ export async function createTeamWorktree(options: CreateTeamWorktreeOptions): Pr
 
   const check = await runGit(project.root, ['check-ref-format', '--branch', branch]);
   if (check.code !== 0) {
-    throw new TeamWorktreeError('invalid_name', `"${branch}" is not a valid branch name.`, { branch });
+    throw new TeamWorktreeError('invalid_name', `"${vis(branch)}" is not a valid branch name.`, { branch });
   }
 
   await fs.mkdir(path.resolve(options.worktreesDir), { recursive: true });
@@ -928,7 +929,7 @@ export async function createTeamWorktree(options: CreateTeamWorktreeOptions): Pr
     }
     const existing = await runGit(project.root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
     if (existing.code === 0) {
-      throw new TeamWorktreeError('already_exists', `The branch ${branch} already exists.`, { branch });
+      throw new TeamWorktreeError('already_exists', `The branch ${vis(branch)} already exists.`, { branch });
     }
 
     // `-b` creates the branch; the base is a full commit hash, so nothing here is read as an option.

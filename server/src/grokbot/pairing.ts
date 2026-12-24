@@ -4,6 +4,7 @@
  * Everything here lives in memory only: the join window, its code (as a hash), and pending bots
  * with any key they have. A pending bot's webhook is never called; only Allow makes it an agent.
  */
+import { cleanName } from '../names.js';
 import { createHash, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Agent, GrokBotInvite, PendingGrokBot } from '../types.js';
 import { HubError } from '../types.js';
@@ -172,8 +173,9 @@ export class GrokBotPairing {
       throw new JoinError(`invalid_code: that pairing code is wrong. ${inv.triesLeft} tries left`);
     }
     if (this.pending.size >= MAX_PENDING) throw new JoinError('too_many_pending: too many Grok Bots are already waiting for the owner. Ask the owner to accept or refuse them first');
-    const name = typeof args.name === 'string' ? args.name.trim() : '';
-    if (!name || name.length > 80) throw new JoinError('invalid_name: name must be 1 to 80 characters');
+    // The bot chose this name: invisible and direction characters are removed, not refused.
+    const name = typeof args.name === 'string' ? cleanName(args.name) : '';
+    if (!name || Array.from(name).length > 80) throw new JoinError('invalid_name: name must be 1 to 80 visible characters');
     let url: string | null = null;
     if (args.webhookUrl !== undefined && args.webhookUrl !== null && args.webhookUrl !== '') {
       try {

@@ -34,6 +34,7 @@ import {
   type AfkInternal,
   type ReportContext,
 } from './afk.js';
+import { cleanName, firstUnsafeChar, unsafeNameMessage } from './names.js';
 import { noKeepAwake, type KeepAwake } from './awake.js';
 import { HubError } from './types.js';
 import { checkWebhookUrl } from './webhook-url.js';
@@ -219,15 +220,24 @@ function refuseApiKey(body: Record<string, unknown>): void {
     throw new HubError(400, 'api_key_not_supported', 'Agents cannot use API keys. Every agent uses its own CLI sign-in with your plan');
 }
 
-/** Characters never allowed in a helper's name: controls, separators, direction and zero-width marks. */
-const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/;
+/**
+ * The one check for a name the owner types or an agent chooses (PROTOCOL: Names and invisible
+ * characters): 1 to `max` characters, with no control, line-separator, direction or invisible
+ * characters, refused with plain words.
+ */
+function checkedName(v: unknown, max: number, label = 'The name'): string {
+  if (typeof v !== 'string') throw new HubError(400, 'invalid_name', `${label} must be text of 1 to ${max} characters`);
+  const bad = firstUnsafeChar(v.trim());
+  if (bad) throw new HubError(400, 'invalid_name', unsafeNameMessage(bad, label));
+  const name = v.trim();
+  const n = Array.from(name).length;
+  if (n < 1 || n > max) throw new HubError(400, 'invalid_name', `${label} must be 1 to ${max} characters`);
+  return name;
+}
 
-/** A helper's name, chosen by whoever starts the team (possibly an agent): one plain line of at most 60 characters. */
+/** A helper's name, chosen by whoever starts the team (possibly an agent): at most 60 characters. */
 function helperNameField(v: unknown): string {
-  if (typeof v === 'string' && UNSAFE_NAME_CHARS.test(v))
-    throw new HubError(400, 'invalid_request', 'A helper name cannot contain control, line-break, direction or zero-width characters');
-  if (typeof v !== 'string' || !v.trim() || v.trim().length > 60) throw new HubError(400, 'invalid_name', 'A helper name must be 1 to 60 characters');
-  return v.trim();
+  return checkedName(v, 60, 'A helper name');
 }
 
 /** A push whose result the hub could not confirm: the commit may or may not be on the remote. */
@@ -241,10 +251,14 @@ function cap(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** Agent and team names: at most 80 characters. */
 function nameField(v: unknown): string {
-  if (typeof v !== 'string' || !v.trim() || v.trim().length > 80)
-    throw new HubError(400, 'invalid_name', 'name must be 1 to 80 characters');
-  return v.trim();
+  return checkedName(v, 80);
+}
+
+/** Room names: at most 200 characters. */
+function roomNameField(v: unknown): string {
+  return checkedName(v, 200, 'The room name');
 }
 
 /**
@@ -1931,7 +1945,7 @@ export class Hub extends EventEmitter {
     if (a.provider === 'mock' && !a.teamRoomId) throw new HubError(409, 'builtin_agent', 'Mock agents cannot be deleted');
     // An AFK session it leads cannot finish without it: it ends as stopped, as if the owner had
     // stopped it (its turns are cancelled and its teams stop), and the report says why.
-    for (const sess of this.store.listAfk<AfkInternal>()) {
+    for (const sess of [...this.afkRunning.values()]) {
       if (sess.status !== 'running' || sess.leadId !== id) continue;
       await this.endAfk(sess, 'stopped', `The owner deleted its lead, ${this.sysName(id)}, so the session could not go on.`, true);
     }
@@ -2071,7 +2085,7 @@ export class Hub extends EventEmitter {
   }
 
   createRoom(body: Record<string, unknown>): Room {
-    const name = str(body.name, 'name', { max: 200 }).trim();
+    const name = roomNameField(body.name);
     const agentIds = this.agentIdsField(body.agentIds);
     const projectPath = body.projectPath == null || body.projectPath === '' ? null : validateProjectPath(body.projectPath);
     const access = body.access === undefined ? 'read' : this.accessField(body.access);
@@ -2101,7 +2115,7 @@ export class Hub extends EventEmitter {
   updateRoom(id: string, body: Record<string, unknown>): Room {
     const room = this.mustRoom(id);
     const fields: { name?: string; agentIds?: string[]; access?: Access; recall?: boolean; shareToGitHub?: boolean; webAccess?: boolean } = {};
-    if (body.name !== undefined) fields.name = str(body.name, 'name', { max: 200 }).trim();
+    if (body.name !== undefined) fields.name = roomNameField(body.name);
     if (body.agentIds !== undefined) fields.agentIds = this.agentIdsField(body.agentIds, id);
     if (body.shareToGitHub !== undefined) fields.shareToGitHub = boolField(body.shareToGitHub, 'shareToGitHub');
     if (body.webAccess !== undefined) fields.webAccess = boolField(body.webAccess, 'webAccess');
@@ -2739,7 +2753,7 @@ export class Hub extends EventEmitter {
   }
 }
 
-/** An MCP client's self-chosen name on one line: control characters removed, at most 60 characters. */
+/** An MCP client's self-chosen name: invisible and direction characters removed, at most 60 characters. */
 function cleanClientName(name: string): string {
-  return name.replace(new RegExp(UNSAFE_NAME_CHARS.source + '+', 'g'), ' ').replace(/\s+/g, ' ').trim().slice(0, 60).trim();
+  return cleanName(name, 60);
 }

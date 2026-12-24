@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { cleanName } from './names.js';
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import type { Access, Approval, ApprovalPush, ApprovalStatus, Author, MemoryHit, Message, MessageStatus, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
@@ -27,10 +28,15 @@ interface AgentRow {
   created_at: string;
 }
 
+/** A stored name as the API returns it (PROTOCOL: Names and invisible characters). */
+function readName(name: string, fallback: string): string {
+  return cleanName(name) || fallback;
+}
+
 function toAgent(r: AgentRow): AgentRecord {
   return {
     id: r.id,
-    name: r.name,
+    name: readName(r.name, r.id),
     provider: r.provider,
     model: r.model,
     instructions: r.instructions,
@@ -118,10 +124,15 @@ interface UsageRow {
   output_tokens: number | null;
 }
 
+function readTeam(json: string): Team {
+  const team = JSON.parse(json) as Team;
+  return team.startedBy ? { ...team, startedBy: { ...team.startedBy, name: readName(team.startedBy.name, team.startedBy.id ?? 'MCP client') } } : team;
+}
+
 function toRoom(r: RoomRow): Room {
   return {
     id: r.id,
-    name: r.name,
+    name: readName(r.name, 'Unnamed room'),
     projectPath: r.project_path,
     agentIds: JSON.parse(r.agent_ids) as string[],
     paused: r.paused === 1,
@@ -130,7 +141,7 @@ function toRoom(r: RoomRow): Room {
     recall: r.recall === 1,
     shareToGitHub: r.share_to_github === 1,
     webAccess: r.web_access !== 0,
-    team: r.team ? (JSON.parse(r.team) as Team) : null,
+    team: r.team ? readTeam(r.team) : null,
   };
 }
 
@@ -138,7 +149,7 @@ function toMessage(r: MessageRow): Message {
   return {
     id: r.id,
     roomId: r.room_id,
-    author: { kind: r.author_kind, id: r.author_id, name: r.author_name },
+    author: { kind: r.author_kind, id: r.author_id, name: readName(r.author_name, r.author_id ?? 'Unknown') },
     text: r.text,
     status: r.status,
     error: r.error,
@@ -171,7 +182,7 @@ interface NoteRow {
 }
 
 function toNote(r: NoteRow): Note {
-  return { id: r.id, roomId: r.room_id, author: { kind: r.author_kind, id: r.author_id, name: r.author_name }, text: r.text, createdAt: r.created_at, updatedAt: r.updated_at, lesson: !!r.lesson };
+  return { id: r.id, roomId: r.room_id, author: { kind: r.author_kind, id: r.author_id, name: readName(r.author_name, r.author_id ?? 'Unknown') }, text: r.text, createdAt: r.created_at, updatedAt: r.updated_at, lesson: !!r.lesson };
 }
 
 interface ApprovalRow {
@@ -469,8 +480,8 @@ export class Store {
       kind: r.kind,
       id: r.id,
       roomId: r.room_id,
-      roomName: r.room_name,
-      author: { kind: r.author_kind, id: r.author_id, name: r.author_name },
+      roomName: readName(r.room_name, 'Unnamed room'),
+      author: { kind: r.author_kind, id: r.author_id, name: readName(r.author_name, r.author_id ?? 'Unknown') },
       text: r.text,
       createdAt: r.created_at,
     }));
