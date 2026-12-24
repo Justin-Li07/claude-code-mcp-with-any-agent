@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.14)
+# Backend/frontend contract (v1.15)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -8,6 +8,8 @@ This file is the source of truth. The backend owns it; propose changes to the ba
 ## The owner's test of success
 
 The owner connects their agents, has them chat briefly about something simple, then opens an agent's own app, asks what the others said, and gets the same answer as the chat shows. This belongs to phase 1.
+
+The second test is an example of what the app is for: one agent researches a topic and hands it to another, which builds something interactive from it. For instance, Claude researches, then GPT or Grok builds a small web page that uses the findings.
 
 ## Layout
 
@@ -163,6 +165,9 @@ Publishing means anything that leaves the project for others to see or use: push
 - Creating a room, or changing its `agentIds`, needs at least one agent; only deleting an agent can leave a room empty. Unavailable agents are allowed. Unknown agents return 400 `invalid_agent`.
 - `projectPath` must be an existing absolute folder, not a drive root or a system folder; otherwise 400 `invalid_project_path`. Without one, agents run in an empty folder the hub creates for that room.
 - `access: 'read'` lets agents read `projectPath`. `'edit'` also lets them change files inside it, using each vendor's documented edit or workspace-write mode. The hub never uses a mode that skips permission checks or sandboxing altogether. If a CLI has no suitable edit mode, it stays read-only and says so in its reply. If it has no real read-only mode, its turns in `'read'` rooms fail with a plain reason. `server/README.md` lists the modes used for each CLI. A change of `access` applies from the next turn. Agents can always edit the folder the hub made for a room without a `projectPath`. Only the owner can change `access`, through REST; agents and MCP clients cannot.
+- Web research: local agents may use their CLI's own web search and page reading in any room, through its documented settings. This does not include general network access for commands. What they find is untrusted, and they give links to their sources.
+- Handoffs: the message an agent is answering is always included in full, even when older messages are left out. If it is too long for the CLI, the turn fails with a plain reason instead of cutting it silently.
+- In a room with `edit` access, agents save longer research and what they build as files in the project folder and name them in the message, so the next local agent can open them. Grok Bots cannot see those files, so work meant for them goes in the message or through GitHub.
 - Removing a busy agent, or deleting a room, stops the affected agents first.
 - Usage counts cover the room's lifetime. Tasks cannot be deleted in v1.
 
