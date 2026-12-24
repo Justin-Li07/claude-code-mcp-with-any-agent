@@ -20,7 +20,7 @@
  * refused (`unsafe_git_config`), since agents can write that config.
  */
 import { showInvisible as vis } from '../names.js';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { promises as fs, rmdirSync } from 'node:fs';
 import os from 'node:os';
@@ -205,8 +205,54 @@ export function nonInteractiveGitEnv(base: NodeJS.ProcessEnv = process.env): Nod
   env.SSH_ASKPASS_REQUIRE = 'never';
   env.GCM_INTERACTIVE = 'never';
   env.GCM_GUI_PROMPT = 'false';
-  if (!env.GIT_SSH_COMMAND && !env.GIT_SSH) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+  // Git takes GIT_SSH_COMMAND first, then GIT_SSH, then core.sshCommand. The owner's own command
+  // (and so their key or program) is kept, with batch mode added to it.
+  if (env.GIT_SSH_COMMAND) env.GIT_SSH_COMMAND = withBatchMode(env.GIT_SSH_COMMAND);
+  else if (!env.GIT_SSH) env.GIT_SSH_COMMAND = withBatchMode(ownerSshCommand(env) ?? 'ssh');
   return env;
+}
+
+/** An SSH command with batch mode added: `-o BatchMode=yes` for OpenSSH, `-batch` for PuTTY's plink. */
+export function withBatchMode(command: string): string {
+  const first = (/^\s*("[^"]*"|'[^']*'|\S+)/.exec(command)?.[1] ?? '').replace(/^["']|["']$/g, '');
+  const name = path.basename(first.replace(/\\/g, '/')).toLowerCase().replace(/\.exe$/, '');
+  if (/batchmode/i.test(command) || /(^|\s)-batch(\s|$)/.test(command)) return command;
+  if (name === 'ssh') return `${command} -o BatchMode=yes`;
+  if (name === 'plink' || name === 'tortoiseplink') return `${command} -batch`;
+  return command; // another program of the owner's: kept as it is
+}
+
+let sshCache: { key: string; at: number; value: string | null } | null = null;
+
+/**
+ * The owner's core.sshCommand from their global or system Git config. Repository-level values
+ * are never read here (the hub refuses them), and relative programs are refused by
+ * findUnsafeGitConfig before a team's Git runs.
+ */
+function ownerSshCommand(env: NodeJS.ProcessEnv): string | null {
+  const key = [env.GIT_CONFIG_GLOBAL, env.GIT_CONFIG_SYSTEM, env.GIT_CONFIG_NOSYSTEM, env.HOME, env.USERPROFILE].join('\0');
+  if (sshCache && sshCache.key === key && Date.now() - sshCache.at < 2_000) return sshCache.value;
+  let value: string | null = null;
+  for (const scope of ['--global', '--system']) {
+    try {
+      const out = execFileSync('git', ['config', scope, '--get', 'core.sshCommand'], {
+        cwd: os.tmpdir(),
+        env: { ...env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_TERMINAL_PROMPT: '0' },
+        encoding: 'utf8',
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 5_000,
+      }).trim();
+      if (out) {
+        value = out;
+        break;
+      }
+    } catch {
+      // Not set at this level, or Git could not be run.
+    }
+  }
+  sshCache = { key, at: Date.now(), value };
+  return value;
 }
 
 /** `-c` settings with the same purpose: an askpass program set in any Git config is not used. */

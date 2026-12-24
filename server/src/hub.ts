@@ -40,7 +40,7 @@ import { HubError } from './types.js';
 import { checkWebhookUrl } from './webhook-url.js';
 import type { TeamPromptInfo } from './prompt.js';
 import { teamRemote } from './teams/remote.js';
-import { commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, pushTeamCommit, redactCredentials, remoteBranchHasCommit, TeamSharingError } from './teams/sharing.js';
+import { commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, pushTeamCommit, headContains, redactCredentials, remoteBranchHasCommit, TeamSharingError } from './teams/sharing.js';
 import { createTeamWorktree, findTeamGitDirs, getTeamWorktreeStatus, inspectProject, isTeamWorktreeError, removeTeamWorktree, sessionWork, teamHead, worktreeFingerprint, type TeamGitDirs } from './teams/worktrees.js';
 
 export const DEFAULT_TURN_LIMIT = 8;
@@ -238,6 +238,22 @@ function checkedName(v: unknown, max: number, label = 'The name'): string {
 /** A helper's name, chosen by whoever starts the team (possibly an agent): at most 60 characters. */
 function helperNameField(v: unknown): string {
   return checkedName(v, 60, 'A helper name');
+}
+
+/** A push under a standing approval whose session ended before it started sending. */
+class StandingEndedError extends Error {}
+
+/** Where the unreviewed Grok Bot commits are kept, in the meta table. */
+const UNREVIEWED_KEY = 'unreviewed_grokbot_commits';
+
+interface UnreviewedCommit {
+  commit: string;
+  /** The project's common Git folder, so only worktrees of that repository are checked. */
+  commonDir: string;
+  branch: string;
+  mergedBy: string;
+  roomId: string;
+  at: string;
 }
 
 /** A push whose result the hub could not confirm: the commit may or may not be on the remote. */
@@ -906,13 +922,28 @@ export class Hub extends EventEmitter {
       return this.requestApproval(agentId, room.id, { title: `Push ${teamBranch}`, details: message }, push, pushUrl);
     }
     let a = this.requestApproval(agentId, room.id, { title: `Push ${teamBranch}`, details: message }, push, pushUrl, standing);
+    const session = afk!;
     try {
-      await this.pushTeamApproval(a);
+      // After the owner's Stop no new push starts: checked again right before `git push`. A push
+      // already sending then is allowed to finish, and the session's report says so.
+      await this.pushTeamApproval(a, () => {
+        if (session.status !== 'running') throw new StandingEndedError();
+        const set = this.standingPushes.get(session.id) ?? new Set<string>();
+        set.add(a.id);
+        this.standingPushes.set(session.id, set);
+      });
       this.store.setApprovalStatus(a.id, 'approved', a.note);
       a = this.store.getApproval(a.id)!;
       this.emitApproval(a);
       this.postSystem(room.id, `Committed ${commit.commit.slice(0, 12)} on the branch of ${where} (${n} file${n === 1 ? '' : 's'}) and pushed it under the AFK session's standing approval ${standing}. Request ${a.id} in the Approvals list has the hub's own file list.`);
     } catch (err) {
+      if (err instanceof StandingEndedError) {
+        this.store.setApprovalStatus(a.id, 'failed', `${a.note}\n\nNot pushed: the AFK session ended before the push started, so its standing approval no longer covered it. Nothing was sent.`);
+        a = this.store.getApproval(a.id)!;
+        this.emitApproval(a);
+        this.postSystem(room.id, `Committed ${commit.commit.slice(0, 12)} on the branch of ${where}, but the AFK session ended before the push started, so nothing was pushed. Request ${a.id} in the Approvals list says so.`);
+        return a;
+      }
       const failure = (err as Error).message || 'The push failed';
       const unconfirmed = err instanceof PushUnconfirmedError;
       this.store.setApprovalStatus(a.id, 'failed', `${a.note}\n\n${unconfirmed ? 'Push not confirmed' : 'Push failed'}: ${failure}`);
@@ -924,9 +955,14 @@ export class Hub extends EventEmitter {
           ? `Committed ${commit.commit.slice(0, 12)} on the branch of ${where}, but the hub could not confirm whether the push under the standing approval reached the remote. Check the remote branch before asking again. Request ${a.id} in the Approvals list has the reason.`
           : `Committed ${commit.commit.slice(0, 12)} on the branch of ${where}, but the push under the standing approval failed. Request ${a.id} in the Approvals list has the reason.`,
       );
+    } finally {
+      this.standingPushes.get(session.id)?.delete(a.id);
     }
     return a;
   }
+
+  /** Pushes under a standing approval that have started sending, by session id. */
+  private readonly standingPushes = new Map<string, Set<string>>();
 
   /** The worktree and remote a push approval belongs to: a team's, or an AFK session's. */
   private async pushTarget(a: Approval): Promise<{ git: TeamGitDirs; remoteName: string } | null> {
@@ -938,16 +974,17 @@ export class Hub extends EventEmitter {
     return null;
   }
 
-  private async pushTeamApproval(a: Approval): Promise<void> {
+  private async pushTeamApproval(a: Approval, beforePush?: () => void): Promise<void> {
     if (!a.push) throw new Error('The team or its worktree no longer exists');
     const url = this.store.getApprovalPushUrl(a.id);
     if (!url) throw new Error('This request has no recorded remote URL. Nothing was pushed; ask for a new approval');
     const target = await this.pushTarget(a);
     if (!target) throw new Error('The team or its worktree no longer exists');
-    const remote = { git: target.git, remote: target.remoteName, url, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes };
+    const remote = { git: target.git, remote: target.remoteName, url, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes, beforePush };
     try {
       await pushTeamCommit(remote);
     } catch (err) {
+      if (err instanceof StandingEndedError) throw err;
       if (err instanceof TeamSharingError) this.afkGitProblem(a.roomId, err.code, 'push');
       // A push stopped by the time limit, or failing for an unclear reason, may still have arrived.
       if (err instanceof TeamSharingError && (err.code === 'timeout' || err.code === 'push_failed')) {
@@ -1016,10 +1053,14 @@ export class Hub extends EventEmitter {
       }
       throw err;
     }
-    // Until a local agent reviews this code, turns in this worktree get no allowed commands.
-    if (afk && afk.status === 'running' && r.merged) {
-      afk.pendingReviews.push({ roomId: room.id, mergedBy: agentId, branch, commit, at: nowIso() });
-      this.saveAfk(afk);
+    // Until a local agent reviews this code, every turn whose worktree contains this commit, in
+    // any room or team, gets no allowed commands. The commit is tracked, not the room.
+    if (r.merged) {
+      this.addUnreviewed({ commit, commonDir: git.commonDir, branch, mergedBy: agentId, roomId: room.id, at: nowIso() });
+      if (afk && afk.status === 'running') {
+        afk.pendingReviews.push({ roomId: room.id, mergedBy: agentId, branch, commit, at: nowIso() });
+        this.saveAfk(afk);
+      }
     }
     const files = r.files.map((f) => ({ path: f.path, status: f.status, review: f.category }));
     const review = files.filter((f) => f.review);
@@ -1187,6 +1228,13 @@ export class Hub extends EventEmitter {
         `AFK session ${s.id} started. The agents work on branch ${s.branch} in a separate worktree in the hub's data folder, not in the project folder. It runs until the lead finishes, you stop it, it is stuck, or every agent is resting at its usage limit.`,
       );
       if (wt.uncommittedInParent) this.postSystem(roomId, "The project has uncommitted changes. They are not in the session's worktree, which starts from the last commit.");
+      if (now.agentIds.some((x) => this.record(x)?.provider === 'grokbot'))
+        this.postSystem(
+          roomId,
+          s.publish === 'hold'
+            ? "This room has a Grok Bot. With hold, no code is pushed and nothing else is published, but each Grok Bot turn still sends the room's recent conversation to Grok's cloud."
+            : "This room has a Grok Bot. Each Grok Bot turn sends the room's recent conversation to Grok's cloud, and the hub cannot check what a Grok Bot pushes to its own branches.",
+        );
       const msg = this.insert(roomId, { kind: 'user', id: null, name: 'You' }, `AFK goal: ${goal}`, null);
       this.enqueue(roomId, [{ agentId: leadId, triggerId: msg.id }]);
       return publicAfk(s);
@@ -1377,6 +1425,8 @@ export class Hub extends EventEmitter {
     if (s.status !== 'running') return publicAfk(s);
     s.status = status;
     s.endReason = reason;
+    const sending = [...(this.standingPushes.get(s.id) ?? [])];
+    if (sending.length) s.pushesAtEnd = sending;
     s.endedAt = nowIso();
     if (ownerStop) {
       // The owner's stop really stops: turns in the room and the session's teams are cancelled
@@ -1479,20 +1529,84 @@ export class Hub extends EventEmitter {
     return note;
   }
 
+  // Unreviewed Grok Bot commits ---------------------------------------------------------------
+
+  /** Grok Bot commits merged by merge_bot_branch and not yet reviewed, kept across restarts. */
+  private unreviewed(): UnreviewedCommit[] {
+    try {
+      const v = JSON.parse(this.store.getMeta(UNREVIEWED_KEY) ?? '[]') as UnreviewedCommit[];
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private saveUnreviewed(list: UnreviewedCommit[]): void {
+    this.store.setMeta(UNREVIEWED_KEY, JSON.stringify(list));
+  }
+
+  private addUnreviewed(u: UnreviewedCommit): void {
+    const list = this.unreviewed().filter((x) => x.commit !== u.commit);
+    list.push(u);
+    this.saveUnreviewed(list);
+  }
+
+  /** The worktree a room's turns run in: an AFK session's, or a team's. */
+  private async worktreeOf(room: Room): Promise<TeamGitDirs | null> {
+    const own = this.afkRunning.get(room.id);
+    if (own) return own.git;
+    const internal = room.team ? this.store.getTeamInternal(room.id) : null;
+    if (internal?.worktreePath) return this.teamGit(room, internal);
+    return null;
+  }
+
+  /** The unreviewed commits a worktree's HEAD contains. Throws if that cannot be read. */
+  private async unreviewedIn(git: TeamGitDirs): Promise<UnreviewedCommit[]> {
+    const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+    const list = this.unreviewed().filter((u) => same(u.commonDir, git.commonDir));
+    if (!list.length) return [];
+    const found = new Set(await headContains(git, list.map((u) => u.commit)));
+    return list.filter((u) => found.has(u.commit));
+  }
+
+  /** Whether a turn in this room must go without allowed commands. Held when it cannot be told. */
+  private async reviewHoldFor(room: Room): Promise<boolean> {
+    if (!this.unreviewed().length) return false;
+    try {
+      const git = await this.worktreeOf(room);
+      if (!git) return true;
+      return (await this.unreviewedIn(git)).length > 0;
+    } catch {
+      return true;
+    }
+  }
+
   /** MCP record_review: a local agent reviewed the Grok Bot code merged in this room. */
-  recordReview(caller: Caller, body: Record<string, unknown>): { ok: true } {
+  async recordReview(caller: Caller, body: Record<string, unknown>): Promise<{ ok: true; commits: string[] }> {
     const { s, roomId, agentId } = this.afkCall(caller, body.roomId);
     const a = this.record(agentId);
     if (!a || a.provider === 'grokbot') throw new HubError(403, 'not_a_local_agent', 'Only a local agent, not a Grok Bot, can record a review');
     const summary = textField(body.summary, 'summary', MAX_REVIEW);
-    const waiting = s.pendingReviews.filter((p) => p.roomId === roomId);
-    if (!waiting.length) throw new HubError(409, 'no_review_needed', 'No merged Grok Bot code is waiting for a review in this room');
+    // The review covers exactly the unreviewed Grok Bot commits this room's worktree contains now.
+    const room = this.mustRoom(roomId);
+    const git = await this.worktreeOf(room).catch(() => null);
+    const covered = git ? await this.unreviewedIn(git).catch(() => null) : null;
+    if (covered === null) throw new HubError(409, 'review_unknown', "The hub could not read this room's worktree, so it cannot tell which Grok Bot commits it contains. Nothing was recorded");
+    if (!covered.length) throw new HubError(409, 'no_review_needed', "This room's worktree contains no Grok Bot code waiting for a review");
+    const commits = new Set(covered.map((u) => u.commit));
+    this.saveUnreviewed(this.unreviewed().filter((u) => !commits.has(u.commit)));
     const at = nowIso();
-    for (const p of waiting) s.reviews.push({ roomId, agentId, branch: p.branch, commit: p.commit, summary, at });
-    s.pendingReviews = s.pendingReviews.filter((p) => p.roomId !== roomId);
+    for (const u of covered) s.reviews.push({ roomId, agentId, branch: u.branch, commit: u.commit, summary, at });
+    for (const other of this.afkRunning.values()) {
+      other.pendingReviews = other.pendingReviews.filter((p) => !commits.has(p.commit));
+      if (other !== s) this.saveAfk(other);
+    }
     this.saveAfk(s);
-    this.postSystem(roomId, `${cap(this.sysName(a.id))} recorded a review of the merged Grok Bot code here. The session's allowed commands apply again from the next turn.`);
-    return { ok: true };
+    this.postSystem(
+      roomId,
+      `${cap(this.sysName(a.id))} recorded a review of ${covered.length === 1 ? 'the Grok Bot commit' : `${covered.length} Grok Bot commits`} in this room's worktree (${covered.map((u) => u.commit.slice(0, 12)).join(', ')}). The session's allowed commands apply again from the next turn wherever no other unreviewed Grok Bot commit remains.`,
+    );
+    return { ok: true, commits: [...commits] };
   }
 
   /** DELETE /api/rooms/:id/lessons. */
@@ -2148,10 +2262,11 @@ export class Hub extends EventEmitter {
       if (st && !st.clean)
         throw new HubError(409, 'uncommitted_changes', `Team "${r.name}" has uncommitted changes in its worktree ${wt}. Commit or remove them first; nothing was deleted`);
     }
-    for (const t of teams) await this.deleteRoom(t.id);
-    if (room.team) await this.removeTeamParts(room);
+    // The session ends first, while its teams still exist, so the report lists their cancelled turns.
     const afk = this.afkRunning.get(id);
     if (afk) await this.endAfk(afk, 'stopped', 'The owner deleted the room.', true);
+    for (const t of teams) await this.deleteRoom(t.id);
+    if (room.team) await this.removeTeamParts(room);
     this.stopRoom(id);
     this.runtimes.delete(id);
     this.store.deleteRoom(id);
@@ -2538,7 +2653,9 @@ export class Hub extends EventEmitter {
       }
       // AFK mode: the session this turn belongs to, its allowed commands and lessons.
       const afk = this.afkFor(room.id);
-      const reviewHold = !!afk?.pendingReviews.some((p) => p.roomId === room.id);
+      // Decided now, just before the turn: held if its worktree contains an unreviewed Grok Bot
+      // commit, or if the hub cannot tell.
+      const reviewHold = afk ? await this.reviewHoldFor(current) : false;
       const allNotes = this.store.listNotes(room.id);
       const msg = this.insert(room.id, author, '', trigger.id, 'streaming');
       running.messageId = msg.id;

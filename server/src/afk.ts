@@ -47,6 +47,8 @@ export interface AfkInternal extends AfkSession {
   lessonIds: string[];
   /** Turns cancelled or dropped by the owner's stop. Missing in sessions stored before it existed. */
   cancelled?: { roomId: string; agentId: string; running: boolean }[];
+  /** Pushes under the standing approval that were already sending when the session ended. */
+  pushesAtEnd?: string[];
   /** Pushes and fetches that failed because Git was not signed in to the remote, or timed out. */
   gitProblems?: { roomId: string; code: 'not_signed_in' | 'timeout'; what: 'push' | 'fetch'; at: string }[];
 }
@@ -96,6 +98,9 @@ export function commandsField(v: unknown): string[] {
     if (!cmd || cmd.length > MAX_COMMAND) throw bad(`each allowed command must be 1 to ${MAX_COMMAND} characters`);
     if (/[\u0000-\u001f\u007f()]/.test(c) || cmd.startsWith('-'))
       throw bad('an allowed command cannot contain line breaks, control characters or parentheses, or start with -');
+    // Exact commands only: Claude Code reads `*` as a wildcard and `cmd:*` as a prefix rule.
+    if (cmd.includes('*'))
+      throw bad(`"${cmd}" contains *, which Claude Code would read as a wildcard or prefix rule. Allowed commands must be exact, such as "npm test"; list each command you allow on its own`);
     if (!out.includes(cmd)) out.push(cmd);
   }
   return out;
@@ -174,6 +179,8 @@ export function buildHubReport(s: AfkInternal, ctx: ReportContext): AfkHubReport
   add('ending', s.publish === 'hold' ? 'Publishing: everything was held for the owner.' : "Publishing: pushing this session's team branches was approved in advance.");
   add('ending', s.allowedCommands.length ? `Allowed commands: ${s.allowedCommands.join(', ')}.` : 'Allowed commands: none.');
   add('ending', `Started ${s.startedAt}, ended ${s.endedAt ?? 'not yet'}.`);
+  for (const id of s.pushesAtEnd ?? [])
+    add('ending', `Request ${id} was already pushing when the session ended. It was allowed to finish; its result is in the Approvals list. No other push started after the end.`);
   for (const c of s.cancelled ?? [])
     add('ending', c.running ? `A running turn in room ${c.roomId} was cancelled by the owner's stop. The agent:` : `A queued turn in room ${c.roomId} was dropped by the owner's stop. The agent:`, agent(c.agentId, ''));
 
