@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.16)
+# Backend/frontend contract (v1.17)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -243,7 +243,7 @@ Official references: `docs.grok.com/grok-bot/routine-triggers`, `/mcp`, `/comput
 - Limits: 256 KB per request (413), 100,000 characters per reply (tool error), 120 requests a minute in total and 30 a minute per `turnToken` (429). They are not per address, because every tunnel request comes from the same one. Failed bearer checks have their own limit of 30 a minute, so they cannot use up the allowance of valid requests.
 - Tools: `read_turn { turnToken, limit? }` returns the latest messages in that room, 1 to 50 and 50 by default; other values return an error. It includes system messages but not the bot's own empty message, and no tasks, usage or agent details. `submit_reply { turnToken, text }` accepts one reply. Neither exposes files, other rooms, settings or `projectPath`.
 - `recall { room?, limit? }` lets a Grok Bot answer the owner in its own app, outside a turn, so it takes no `turnToken`. Without `room` it lists the names of rooms with `recall` on; with a room's name it returns the latest messages there, with the same limits and content as `read_turn`. Rooms with `recall` off are never listed, and asking for one gives the same error as a room that does not exist. If names repeat, it returns an error asking for the id, which the list includes.
-- All Grok Bots on the owner's account share one connector, so any of them can look up a room with `recall` on. The setting says so. It is on by default, because the owner wants every agent to remember what the others said. It has no effect until a room has had a `grokbot`: rooms that never had one are never listed. Only the owner can change it.
+- All Grok Bots on the owner's account share one connector, so any of them can look up a room with `recall` on. The setting says so. It is on by default, because the owner wants every agent to remember what the others said. It works only while a room has a `grokbot` in it. When the last one is removed from the room or deleted, `recall` stops at once and the room is no longer listed or readable. The setting is kept, and applies again if a `grokbot` is added later. Only the owner can change it.
 
 ### Setup
 
