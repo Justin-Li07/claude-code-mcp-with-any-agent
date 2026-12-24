@@ -6,7 +6,7 @@ import { GROKBOT_CONNECT_ID } from '../grokbot/GrokBotConnect';
 import { AgentForm, providerLabel } from './AgentForm';
 import { toFieldError } from './errors';
 import { ConfirmDelete, focusSoon } from './formParts';
-import { GrokBotCardConnect, GrokBotConnect, plainAgentReason, type GrokConnectionController } from '../grokbot';
+import { GrokBotCardConnect, GrokBotConnect, GrokBotJoin, plainAgentReason, type GrokConnectionController, type GrokPairingController } from '../grokbot';
 import './agents.css';
 
 export interface AgentsScreenProps {
@@ -24,6 +24,10 @@ export interface AgentsScreenProps {
   /** For the delete confirmation: rooms and teams it is in, and its waiting approvals. */
   rooms?: Room[];
   approvals?: Approval[];
+  /** Contract v1.22: adding a Grok Bot by one message. */
+  pairing?: GrokPairingController;
+  /** Adds an agent to a room (offered after a Grok Bot is allowed). */
+  onAddToRoom?: (roomId: string, agentId: string) => Promise<unknown>;
 }
 
 /** Bring the New password button into view (or the connection part, if the button is not shown). */
@@ -95,6 +99,9 @@ export function AgentsScreen(props: AgentsScreenProps) {
       </div>
 
       {props.grokConnect && !(adding && grokInAdd) ? <GrokBotConnect controller={props.grokConnect} /> : null}
+      {props.pairing && !(adding && grokInAdd) ? (
+        <GrokBotJoin pairing={props.pairing} rooms={props.rooms} onAddToRoom={props.onAddToRoom} pendingOnly />
+      ) : null}
 
       {adding && oneButton ? (
         <AddAgentPanel
@@ -103,6 +110,8 @@ export function AgentsScreen(props: AgentsScreenProps) {
           onQuickAdd={props.onQuickAdd!}
           onCreate={props.onCreate}
           grokConnect={props.grokConnect ? <GrokBotConnect controller={props.grokConnect} /> : undefined}
+          grokJoin={props.pairing ? <GrokBotJoin pairing={props.pairing} rooms={props.rooms} onAddToRoom={props.onAddToRoom} /> : undefined}
+          onAddGrokBot={props.pairing ? () => void props.pairing!.addGrokBot() : undefined}
           onGrokOpen={onGrokOpen}
           onClose={() => setAdding(false)}
         />

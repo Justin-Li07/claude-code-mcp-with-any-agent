@@ -63,6 +63,14 @@ npm run dev:fake      # fake hub + Vite on http://127.0.0.1:5173
 
 `POST /__fake/agent-options` changes what the next check finds: `{ provider, state, reason?, version? }` (`ready`, `not_installed`, `not_signed_in` or `error`), `refreshMs`, `failRefresh: true` (the next refresh gets 500), `recheck: true` (check now, like the five-minute recheck).
 
+## ngrok token and adding a Grok Bot by one message (contracts v1.21 and v1.22)
+
+- `PUT` and `DELETE /api/grokbot/connection/ngrok-token` follow the hub's rules (the token alone, or the whole `ngrok config add-authtoken` line). The token is kept only in memory and never logged or returned.
+  `POST /__fake/grokbot-connection { "refuseToken": true }` makes the next turn-on fail as if ngrok refused the stored token; `{ "failTokenStore": true }` makes the next save or removal fail with 503.
+- `/api/grokbot/invite` and `/api/grokbot/pending/...` follow the contract, with the events `grokbot.invite`, `grokbot.pending` and `grokbot.pending.deleted`. Nothing ever calls a pending bot's webhook.
+- `POST /__fake/grokbot-join { "code": "current" | "ABCD-2345", "name", "webhookUrl"?, "webhookKey"? }` acts as a bot calling the gateway tool `join_hub`, and returns `{ text }` or `{ error }`.
+- `POST /__fake/grokbot-pairing` with `{ "expireInvite": true }`, `{ "expirePending": "<id>" | true }`, `{ "inviteMs": n }`, or `{ "restart": true }` (drops waiting bots and every socket, like a restart of the app).
+
 ## Test controls
 
 `/__fake/*` (same Host and Origin checks as `/api`):

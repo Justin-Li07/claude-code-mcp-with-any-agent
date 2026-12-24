@@ -27,6 +27,10 @@ export interface AddAgentPanelProps {
   onCreate: (body: AgentCreate) => Promise<unknown>;
   /** The Connect Grok Bot part, shown when the owner presses Add Grok Bot. */
   grokConnect?: ReactNode;
+  /** Contract v1.22: adding a Grok Bot by one message (the GrokBotJoin part). */
+  grokJoin?: ReactNode;
+  /** Starts Add Grok Bot (turns the connection on if needed, then copies the message). */
+  onAddGrokBot?: () => void;
   /** Told when the Grok Bot section opens or closes, so the page shows the connect part only once. */
   onGrokOpen?: (open: boolean) => void;
   onClose?: () => void;
@@ -128,18 +132,26 @@ export function AddAgentPanel(props: AddAgentPanelProps) {
         </div>
         {!grokOpen ? (
           <div className="tf-actions aa-start">
-            <button type="button" className="tf-btn tf-btn-primary" onClick={() => setGrokOpen(true)}>
+            <button
+              type="button"
+              className="tf-btn tf-btn-primary"
+              onClick={() => {
+                setGrokOpen(true);
+                props.onAddGrokBot?.();
+              }}
+            >
               Add Grok Bot
             </button>
           </div>
         ) : (
           <div className="aa-grok-body">
-            <p>First connect Grok Bots to this app. It is one button, below.</p>
+            {props.grokJoin ?? <p>First connect Grok Bots to this app. It is one button, below.</p>}
             {props.grokConnect}
-            {/* Room for adding a bot from one pasted message (contract: planned, step 3). Not built until the contract defines it. */}
-            <p className="aa-muted">
-              Once connected, add each bot with its webhook from Grok, under Set up by hand.
-            </p>
+            {props.grokJoin ? (
+              <p className="aa-muted">If the bot cannot use the message, you can still add it with its webhook from Grok, under Set up by hand.</p>
+            ) : (
+              <p className="aa-muted">Once connected, add each bot with its webhook from Grok, under Set up by hand.</p>
+            )}
             <div className="tf-actions aa-start">
               <button
                 type="button"

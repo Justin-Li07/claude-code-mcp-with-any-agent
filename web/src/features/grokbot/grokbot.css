@@ -358,6 +358,87 @@
   display: none;
 }
 
+/* Adding a Grok Bot by one message (contract v1.22). */
+.gj,
+.gj-window,
+.gj-message,
+.gj-added {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+.gj p,
+.gj-row p {
+  margin: 0;
+}
+.gj-text {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--t-font-mono, monospace);
+  font-size: var(--t-text-sm);
+  color: var(--t-text);
+  background: var(--t-bg-sunken);
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  padding: var(--t-space-2);
+  resize: vertical;
+}
+.gj-text:focus-visible,
+.gj-added:focus-visible {
+  outline: 2px solid var(--t-focus);
+  outline-offset: 2px;
+}
+.gj-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-3);
+}
+.gj-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  padding: var(--t-space-3);
+  border: 1px solid var(--t-border-strong);
+  border-left: 3px solid var(--t-warn);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-raised, transparent);
+  min-width: 0;
+}
+.gj-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.gj-name {
+  unicode-bidi: isolate;
+}
+.gj-asks {
+  font-weight: 400;
+  color: var(--t-text-muted);
+}
+.gj-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.gj-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  align-items: baseline;
+}
+.gj-room {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  align-items: center;
+}
+.gj-select {
+  flex: 1 1 12rem;
+}
+
 @media (max-width: 480px) {
   .gc {
     padding: var(--t-space-3);

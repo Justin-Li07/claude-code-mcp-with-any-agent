@@ -10,6 +10,7 @@ import { EXPIRED_SIGN_IN_CODE } from './seed2';
 import { DEFAULT_NAMES, FakeAgentOptions, OPTION_PROVIDERS } from './agentOptions';
 import type { OptionProvider } from '../src/api/types';
 import { FakeGrokConnection, type ConnectionStart } from './grokbotConnection';
+import { FakeGrokPairing } from './grokbotPairing';
 import { chunkText, parseMentions, slugifyAgentId, validProjectPath, webhookHostOf } from './util';
 
 export interface HubOptions {
@@ -159,7 +160,17 @@ export class FakeHub {
         for (const [id, s] of this.agents) if (s.agent.provider === 'grokbot') this.emitAgent(id);
       },
     });
+    this.pairing = new FakeGrokPairing({
+      connection: () => ({ on: this.grokbot.gatewayOn, serverUrl: this.grokbot.view().serverUrl }),
+      createAgent: (b) => this.createAgent(b),
+      onInvite: (invite) => this.emit({ type: 'grokbot.invite', invite }, { kind: 'app' }),
+      onPending: (pending) => this.emit({ type: 'grokbot.pending', pending }, { kind: 'app' }),
+      onPendingDeleted: (id) => this.emit({ type: 'grokbot.pending.deleted', id }, { kind: 'app' }),
+    });
   }
+
+  /** Contract v1.22: adding a Grok Bot by one message (REST under /api/grokbot/invite and /pending). */
+  readonly pairing: FakeGrokPairing;
 
   /** Contract v1.19: the Grok Bot connection (REST under /api/grokbot/connection). */
   readonly grokbot: FakeGrokConnection;
@@ -1463,6 +1474,7 @@ export class FakeHub {
   /** Stop every turn and timer. */
   shutdown() {
     this.grokbot.shutdown();
+    this.pairing.shutdown();
     this.agentOptions.shutdown();
     for (const id of this.runtime.keys()) this.stopRoom(id);
     this.tokens.clear();
