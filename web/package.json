@@ -11,6 +11,7 @@
     "dev": "vite",
     "fake-server": "tsx fake-server/main.ts",
     "dev:fake": "node scripts/dev-fake.mjs",
+    "serve:fake": "vite build && node scripts/serve-fake.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "build": "tsc -p tsconfig.json --noEmit && vite build",
     "preview": "vite preview",

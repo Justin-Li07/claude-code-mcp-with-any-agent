@@ -6,6 +6,8 @@ const target = process.env.HUB_URL ?? 'http://127.0.0.1:4317';
 
 export default defineConfig({
   plugins: [react()],
+  // Relative asset paths, so the hub can serve web/dist from its own address.
+  base: './',
   server: {
     host: '127.0.0.1',
     port: 5173,
@@ -17,6 +19,8 @@ export default defineConfig({
       '/ws': { target: target.replace(/^http/, 'ws'), ws: true, changeOrigin: true },
     },
   },
+  // `vite preview` serves the built app and uses the same proxy, so the build can be checked from one address.
+  preview: { host: '127.0.0.1', port: 4173, strictPort: true },
   test: {
     environment: 'jsdom',
     globals: true,

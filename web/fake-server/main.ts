@@ -1,6 +1,7 @@
 // Run the fake hub alone: `npm run fake-server`.
 // Environment: PORT (default 4317), FAKE_CHUNK_MS, FAKE_SLOW_MS, FAKE_GROKBOT_DELAY_MS,
-// FAKE_GROKBOT_TIMEOUT_MS, FAKE_MOCK_AGENTS (default 1), FAKE_GATEWAY (default 1), FAKE_QUIET=1.
+// FAKE_GROKBOT_TIMEOUT_MS, FAKE_MOCK_AGENTS (default 1), FAKE_GATEWAY (default 1), FAKE_QUIET=1,
+// FAKE_STATIC=<folder> to serve a built app (e.g. dist) from the hub's own address.
 
 import { startFakeServer } from './server';
 
@@ -24,6 +25,7 @@ const server = await startFakeServer({
   grokbotTimeoutMs: num('FAKE_GROKBOT_TIMEOUT_MS'),
   mockAgents: process.env.FAKE_MOCK_AGENTS !== '0',
   gatewayOn: process.env.FAKE_GATEWAY !== '0',
+  staticDir: process.env.FAKE_STATIC || undefined,
   log: quiet ? () => {} : (line) => console.log(`[fake-hub] ${line}`),
 }).catch((err: NodeJS.ErrnoException) => {
   if (err.code === 'EADDRINUSE') console.error(`Port ${num('PORT') ?? 4317} is in use. Is the real hub running? Set PORT to use another.`);

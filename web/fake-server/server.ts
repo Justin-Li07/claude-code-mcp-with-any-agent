@@ -1,7 +1,9 @@
 // HTTP and WebSocket front for the fake hub: REST under /api, live events at /ws,
 // the contract's Host/Origin/proxy checks, and /__fake controls for testing failures.
 
+import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { extname, join, normalize, resolve, sep } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { HubEvent } from '../src/api/types';
@@ -29,6 +31,8 @@ export interface FakeServerOptions extends HubOptions {
   host?: string;
   /** Serve /__fake test controls. Default true. */
   controls?: boolean;
+  /** Serve this folder (e.g. web/dist) at `/`, as the real hub serves the built app. */
+  staticDir?: string;
 }
 
 export interface FakeServer {
@@ -184,6 +188,11 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     const isApi = path.startsWith('/api/') || path === '/api';
     const isControl = controls && path.startsWith('/__fake/');
     let status = 500;
+    if (!isApi && !isControl && options.staticDir && (method === 'GET' || method === 'HEAD')) {
+      status = await serveStatic(options.staticDir, path, res);
+      log(`${method} ${path} ${status}`);
+      return;
+    }
     try {
       if (!isApi && !isControl) throw new HubError(404, 'not_found', 'Not found');
       const bad = headerCheck(req);
@@ -313,4 +322,40 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
       await new Promise<void>((r) => server.close(() => r()));
     },
   };
+}
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+/** Serve a file from `dir`, never outside it. Unknown paths get index.html (hash routes need no fallback, but it is harmless). */
+async function serveStatic(dir: string, path: string, res: ServerResponse): Promise<number> {
+  const root = resolve(dir);
+  let rel: string;
+  try {
+    rel = decodeURIComponent(path);
+  } catch {
+    rel = '/';
+  }
+  if (rel.endsWith('/')) rel += 'index.html';
+  const file = resolve(join(root, normalize(rel)));
+  if (file !== root && !file.startsWith(root + sep)) {
+    res.writeHead(404).end();
+    return 404;
+  }
+  try {
+    const body = await readFile(file);
+    res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
+    res.end(body);
+    return 200;
+  } catch {
+    res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
+    return 404;
+  }
 }
