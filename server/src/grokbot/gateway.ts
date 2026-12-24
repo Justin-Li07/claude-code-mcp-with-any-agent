@@ -22,6 +22,8 @@ export interface GatewayOptions {
    * check, with whether its Host was right. The request itself still needs the bearer token.
    */
   onProbe?: (nonce: string, hostOk: boolean) => void;
+  /** The join_hub tool: returns text for the bot, or throws an Error whose message is the tool error. */
+  join?: (args: { code: unknown; name: unknown; webhookUrl?: unknown; webhookKey?: unknown }) => Promise<string>;
 }
 
 /** Header the hub sends when it calls its own public address to check it. */
@@ -128,8 +130,30 @@ function toolError(text: string) {
   return { content: [{ type: 'text' as const, text }], isError: true };
 }
 
-function buildServer(hub: Hub, tokens: TurnTokens, recallLimit: Window): McpServer {
+function buildServer(hub: Hub, tokens: TurnTokens, recallLimit: Window, join?: GatewayOptions['join']): McpServer {
   const server = new McpServer({ name: 'agent-hub-grokbot-gateway', version: '1.0.0' });
+  server.registerTool(
+    'join_hub',
+    {
+      description:
+        'Asks to join the owner\'s agent hub as a Grok Bot, with the pairing code from the owner\'s message. Only works for 10 minutes after the owner clicked Add Grok Bot. ' +
+        'The owner then pastes your webhook routine\'s details in the app and clicks Allow. Give webhookUrl and webhookKey only if you can see them.',
+      inputSchema: {
+        code: z.string().describe('The pairing code from the owner\'s message, such as ABCD-2345'),
+        name: z.string().describe('Your name, 1 to 80 characters'),
+        webhookUrl: z.string().optional().describe('Your webhook routine\'s POST to address, if you can see it'),
+        webhookKey: z.string().optional().describe('Your webhook routine\'s key, if you can see it'),
+      },
+    },
+    async (args) => {
+      if (!join) return toolError('pairing_closed: no Grok Bot can join right now');
+      try {
+        return { content: [{ type: 'text' as const, text: await join(args) }] };
+      } catch (err) {
+        return toolError((err as Error).message);
+      }
+    },
+  );
   server.registerTool(
     'read_turn',
     {
@@ -314,7 +338,7 @@ export async function startGateway(opts: GatewayOptions): Promise<GatewayHandle>
       w.hit(now);
     }
 
-    const server = buildServer(hub, tokens, recallLimit);
+    const server = buildServer(hub, tokens, recallLimit, opts.join);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     const pair = {
       async close() {

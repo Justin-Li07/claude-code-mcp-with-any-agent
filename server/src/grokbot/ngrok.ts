@@ -150,12 +150,14 @@ export interface StartedNgrok {
  * Starts `ngrok http 127.0.0.1:<port> --inspect=false` and waits for its tunnel. Resolves with the
  * running process, or rejects with an NgrokFailure (the process is stopped first).
  */
-export function startNgrok(cmd: NgrokCommand, port: number, timeoutMs: number): Promise<StartedNgrok> {
+export function startNgrok(cmd: NgrokCommand, port: number, timeoutMs: number, authtoken: string | null = null): Promise<StartedNgrok> {
   return new Promise((resolve, reject) => {
     const args = [...(cmd.pre ?? []), 'http', `127.0.0.1:${port}`, '--inspect=false', '--log=stdout', '--log-format=json'];
     let child: ChildProcess;
     try {
-      child = spawn(cmd.file, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false });
+      // A token pasted in the app reaches ngrok only through its environment, never its arguments.
+      const env = authtoken ? { ...process.env, NGROK_AUTHTOKEN: authtoken } : process.env;
+      child = spawn(cmd.file, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false, env });
     } catch {
       reject({ code: 'ngrok_failed', ngrokCode: null } satisfies NgrokFailure);
       return;
@@ -209,4 +211,26 @@ export function startNgrok(cmd: NgrokCommand, port: number, timeoutMs: number): 
     child.on('exit', () => fail(ngrokCode ? { code: classifyNgrokCode(ngrokCode), ngrokCode } : { code: network ? 'no_internet' : 'ngrok_failed', ngrokCode: null }));
     const timer = setTimeout(() => fail({ code: network || !tunnelSeen ? 'no_internet' : 'ngrok_failed', ngrokCode }), timeoutMs);
   });
+}
+
+/**
+ * The authtoken in what the owner pasted: the token alone, or the dashboard's whole command,
+ * `ngrok config add-authtoken <token>` (with quotes, ngrok.exe or a path). Null if none.
+ */
+export function parseNgrokToken(text: unknown): string | null {
+  if (typeof text !== 'string' || text.length > 1000) return null;
+  const words = text
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.replace(/^["']+|["']+$/g, ''))
+    .filter(Boolean);
+  let token: string | undefined;
+  const i = words.findIndex((w) => w.toLowerCase() === 'add-authtoken');
+  if (i >= 0) {
+    if (i < 2 || words[i - 1]!.toLowerCase() !== 'config' || !/(^|[\\/])ngrok(\.exe)?$/i.test(words[i - 2]!) || words.length !== i + 2) return null;
+    token = words[i + 1];
+  } else if (words.length === 1) {
+    token = words[0];
+  }
+  return token && /^[A-Za-z0-9_-]{20,200}$/.test(token) ? token : null;
 }

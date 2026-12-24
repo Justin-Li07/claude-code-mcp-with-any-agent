@@ -61,8 +61,9 @@ const EXTRA: Partial<Record<string, string[]>> = {
   ],
   ngrok_signed_out: [
     'How to fix it:',
-    '  1. Sign in at https://ngrok.com (a free account is enough) and open "Your Authtoken".',
-    '  2. Copy the line that starts with "ngrok config add-authtoken", paste it in a Command Prompt and press Enter.',
+    '  1. Sign in at https://ngrok.com (a free account is enough) and open "Your Authtoken"',
+    '     (https://dashboard.ngrok.com/get-started/your-authtoken).',
+    '  2. Copy the token and paste it in the app under Grok Bot connection.',
     '  3. Double-click this file again.',
   ],
   ngrok_busy: ['Close the other ngrok window (or stop the other program that uses ngrok), then double-click this file again.'],

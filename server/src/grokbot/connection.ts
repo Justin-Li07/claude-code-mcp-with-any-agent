@@ -11,10 +11,12 @@ import type { SecretStore } from '../secrets.js';
 import type { GrokBotConnection, GrokBotConnectionError } from '../types.js';
 import { HubError } from '../types.js';
 import { startGateway, PROBE_HEADER, type GatewayHandle, type GatewayOptions } from './gateway.js';
-import { DEFAULT_API_PORTS, findNgrok, findTunnelTo, readTunnels, startNgrok, type NgrokCommand, type NgrokFailure, type StartedNgrok } from './ngrok.js';
+import { DEFAULT_API_PORTS, findNgrok, findTunnelTo, parseNgrokToken, readTunnels, startNgrok, type NgrokCommand, type NgrokFailure, type StartedNgrok } from './ngrok.js';
 
 /** Credential-store account for the connection password. Agent ids cannot contain `_`. */
 export const CONNECTION_ACCOUNT = '__grokbot_gateway__';
+/** Credential-store account for an ngrok authtoken the owner pasted in the app. */
+export const NGROK_TOKEN_ACCOUNT = '__ngrok_authtoken__';
 /** Key in the meta table. Holds no secret. */
 const META_KEY = 'grokbot_connection';
 
@@ -51,7 +53,7 @@ const MESSAGES: Record<GrokBotConnectionError, string> = {
   ngrok_missing:
     'ngrok is not installed. Install it from the Microsoft Store (search for "ngrok") or from ngrok.com/download, sign in once as ngrok.com explains, then try again.',
   ngrok_signed_out:
-    'ngrok is not signed in. Make a free account at ngrok.com, copy the "ngrok config add-authtoken ..." command from its "Your Authtoken" page, run it once in a terminal, then try again.',
+    'ngrok is not signed in yet. Make a free account at ngrok.com, open "Your Authtoken" (dashboard.ngrok.com/get-started/your-authtoken), copy the token and paste it in the app under Grok Bot connection, then try again.',
   ngrok_busy:
     'ngrok is already running for something else, and a free ngrok account allows only one at a time. Close the other ngrok window, then try again.',
   ngrok_inspecting:
@@ -72,6 +74,7 @@ export class GrokBotConnectionManager {
   private host: string | null = null;
   private token: string | null = null;
   private hasPassword = false;
+  private hasNgrokToken = false;
   private tunnel: GrokBotConnection['tunnel'] = null;
   private notice: string | null = null;
   private gateway: GatewayHandle | null = null;
@@ -127,6 +130,7 @@ export class GrokBotConnectionManager {
       serverUrl,
       headerName: 'Authorization',
       hasPassword: this.hasPassword,
+      hasNgrokToken: this.hasNgrokToken,
       autoStart: this.setBy === 'app' && this.saved.autoStart,
       setBy: this.setBy,
       tunnel: this.tunnel,
@@ -175,6 +179,7 @@ export class GrokBotConnectionManager {
     }
     try {
       this.hasPassword = !!(await this.o.secrets.get(CONNECTION_ACCOUNT));
+      this.hasNgrokToken = !!(await this.o.secrets.get(NGROK_TOKEN_ACCOUNT));
     } catch {
       this.hasPassword = false;
     }
@@ -304,10 +309,30 @@ export class GrokBotConnectionManager {
       this.tunnel = 'owner';
       this.ownerApiPort = existing.apiPort;
     } else {
+      let authtoken: string | null = null;
       try {
-        this.ngrok = await startNgrok(cmd!, this.o.port, this.o.startTimeoutMs ?? 30_000);
+        authtoken = await this.o.secrets.get(NGROK_TOKEN_ACCOUNT);
+      } catch {
+        return failed('credential_store');
+      }
+      this.hasNgrokToken = !!authtoken;
+      try {
+        this.ngrok = await startNgrok(cmd!, this.o.port, this.o.startTimeoutMs ?? 30_000, authtoken);
       } catch (e) {
         const f = e as NgrokFailure;
+        if (f.code === 'ngrok_signed_out' && authtoken) {
+          await this.teardown();
+          if (this.closed) return;
+          this.state = 'failed';
+          this.error = {
+            code: 'ngrok_signed_out',
+            message:
+              'ngrok did not accept the token you pasted in the app. Copy it again from "Your Authtoken" (dashboard.ngrok.com/get-started/your-authtoken), paste it under Grok Bot connection, then try again.',
+          };
+          this.o.onGateway(false, this.offReason());
+          this.emit();
+          return;
+        }
         return failed(f.code ?? 'ngrok_failed', f.code === 'ngrok_failed' && f.ngrokCode ? `ngrok reported ${f.ngrokCode}.` : undefined);
       }
       if (this.closed) return this.teardown();
@@ -457,6 +482,35 @@ export class GrokBotConnectionManager {
       }
       if (this.state === 'connected') this.state = 'waiting';
     }
+    this.emit();
+    return this.view();
+  }
+
+  /** Stores the ngrok authtoken the owner pasted (the token, or the dashboard's whole command). */
+  async setNgrokToken(text: unknown): Promise<GrokBotConnection> {
+    if (this.o.fixed) throw this.fixedError();
+    const token = parseNgrokToken(text);
+    // The message never repeats what was pasted.
+    if (!token)
+      throw new HubError(400, 'invalid_ngrok_token', 'That does not look like an ngrok authtoken. Copy the token, or the whole "ngrok config add-authtoken" line, from your ngrok dashboard');
+    try {
+      await this.o.secrets.set(NGROK_TOKEN_ACCOUNT, token);
+    } catch {
+      throw new HubError(503, 'credential_store_unavailable', MESSAGES.credential_store);
+    }
+    this.hasNgrokToken = true;
+    this.emit();
+    return this.view();
+  }
+
+  async deleteNgrokToken(): Promise<GrokBotConnection> {
+    if (this.o.fixed) throw this.fixedError();
+    try {
+      await this.o.secrets.delete(NGROK_TOKEN_ACCOUNT);
+    } catch {
+      throw new HubError(503, 'credential_store_unavailable', MESSAGES.credential_store);
+    }
+    this.hasNgrokToken = false;
     this.emit();
     return this.view();
   }
