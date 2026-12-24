@@ -9,7 +9,7 @@ import {
   type CopyResult,
   type GrokConnectionController,
 } from './connectionController';
-import { errorHelp, looksLikeServerUrl, NGROK_LINKS, plainText } from './help';
+import { errorHelp, looksLikeServerUrl, NGROK_LINKS, offerNgrokInstall, plainText } from './help';
 import './grokbot.css';
 
 /** The id of the part's heading, so other buttons (such as on a Grok Bot card) can bring it into view. */
@@ -248,14 +248,14 @@ function Starting({ since, nowMs }: { since: number; nowMs: number }) {
 
 function Failed({ conn, s, controller }: { conn: GrokBotConnection; s: ConnectionViewState; controller: GrokConnectionController }) {
   const code = conn.error?.code ?? '';
-  const help = errorHelp(code);
+  const help = errorHelp(code, conn.error?.message);
   const env = conn.setBy === 'environment';
-  const details = plainText(conn.error?.message, 300);
+  const details = plainText(conn.error?.message, help.hubWords ? 700 : 300);
   return (
     <div className="gc-body">
       <div className="gc-box gc-box-error" role="alert">
         <p className="gc-strong">{help.title}</p>
-        <p>{help.what}</p>
+        {help.hubWords && details ? <p className="gc-wrap">{details}</p> : <p>{help.what}</p>}
         {help.showDetails && details ? (
           <p className="gc-details">
             <span className="gc-muted">Details: </span>
@@ -265,7 +265,7 @@ function Failed({ conn, s, controller }: { conn: GrokBotConnection; s: Connectio
         <p>
           <strong>What to do:</strong> {help.next}
         </p>
-        {code === 'ngrok_missing' && !env ? <NgrokInstall /> : null}
+        {offerNgrokInstall(code, conn.error?.message) && !env ? <NgrokInstall /> : null}
         {code === 'ngrok_signed_out' && !env ? <NgrokTokenBox s={s} controller={controller} refused={conn.hasNgrokToken} /> : null}
         {!env ? <AutoStart s={s} controller={controller} /> : null}
         <div className="tf-actions gc-actions-start">

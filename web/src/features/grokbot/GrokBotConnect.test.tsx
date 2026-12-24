@@ -320,13 +320,13 @@ describe('Connect Grok Bot: errors', () => {
     const help = ERROR_HELP[code];
     expect(alert).toHaveTextContent(help.title);
     expect(alert).toHaveTextContent(`What to do: ${help.next}`);
+    if (help.hubWords) expect(alert).toHaveTextContent('ngrok said <b>no</b>');
     expect(alert.textContent).not.toMatch(/[A-Z]+_[A-Z_]+/);
     // No invented commands or links: only the contract's links, for ngrok missing or signed out.
     const allowed = ['https://apps.microsoft.com/detail/9mvs1j51gmk6', 'https://ngrok.com/download', 'https://dashboard.ngrok.com/get-started/your-authtoken'];
     for (const a of Array.from(alert.querySelectorAll('a'))) expect(allowed).toContain(a.getAttribute('href'));
     if (code !== 'ngrok_missing' && code !== 'ngrok_signed_out') expect(alert.querySelector('a')).toBeNull();
-    if (code === 'ngrok_failed') expect(alert).toHaveTextContent('ngrok said <b>no</b>');
-    else expect(alert).not.toHaveTextContent('ngrok said');
+    if (code !== 'ngrok_failed') expect(alert).not.toHaveTextContent('ngrok said');
     await user.click(within(alert).getByRole('button', { name: help.retry }));
     expect(d.calls[0]).toMatch(/^on:/);
   });
@@ -626,5 +626,31 @@ describe('ngrok sign-in in the app (contract v1.21)', () => {
     await user.click(await screen.findByRole('button', { name: 'Remove token' }));
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove token' }));
     expect(await screen.findByText(/could not use Windows Credential Manager/)).toBeInTheDocument();
+  });
+});
+
+describe('hub messages from server 4fe0e5f, shown as they are', () => {
+  const MESSAGES = [
+    'ngrok stopped with its error ERR_NGROK_108. Look it up at https://ngrok.com/docs/errors/err_ngrok_108 , fix what it says, then try again.',
+    "ngrok started, but no public address appeared within 30 seconds, and ngrok reported no error. Close any other ngrok window, then try again. To see ngrok's own message, open a Command Prompt, type  ngrok http 4318  and press Enter (close it again afterwards).",
+    "ngrok stopped as soon as it started, without saying why. Close any other ngrok window, then try again. To see ngrok's own message, open a Command Prompt, type  ngrok http 4318  and press Enter (close it again afterwards).",
+    "ngrok started, but its local status page did not list a public address for the Grok Bot port. Close any other ngrok window, then try again. To see ngrok's own message, open a Command Prompt, type  ngrok http 4318  and press Enter (close it again afterwards).",
+  ];
+  it.each(MESSAGES)('ngrok_failed shows the whole message, with no advice that contradicts it: %s', async (message) => {
+    setup(conn({ state: 'failed', error: { code: 'ngrok_failed', message } }));
+    const alert = (await screen.findAllByRole('alert'))[0]!;
+    expect(alert.textContent!.replace(/\s+/g, ' ')).toContain(message.replace(/\s+/g, ' '));
+    expect(alert).toHaveTextContent('Do what the message above says, then press Try again.');
+    expect(alert).not.toHaveTextContent(/restart the computer/i);
+    expect(alert.querySelector('a')).toBeNull();
+  });
+
+  it('ngrok_missing because of NGROK_PATH shows the hub words and no Microsoft Store button', async () => {
+    const message =
+      'NGROK_PATH is set to C:\\Tools\\ngrok.exe, but there is no ngrok program there. Correct NGROK_PATH or remove it (the app then finds ngrok by itself), restart the app, then try again.';
+    setup(conn({ state: 'failed', error: { code: 'ngrok_missing', message } }));
+    const alert = (await screen.findAllByRole('alert'))[0]!;
+    expect(alert).toHaveTextContent('there is no ngrok program there');
+    expect(screen.queryByRole('link', { name: /Microsoft Store/ })).toBeNull();
   });
 });

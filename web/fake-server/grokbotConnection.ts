@@ -81,7 +81,7 @@ const DEFAULT_MESSAGES: Record<GrokBotConnectionError, string> = {
   tunnel_lost: 'The tunnel stopped.',
   credential_store: 'The password could not be read from the credential store.',
   environment_invalid: 'The gateway settings in the environment are not valid.',
-  ngrok_failed: 'ngrok reported ERR_NGROK_9999.',
+  ngrok_failed: 'ngrok stopped with its error ERR_NGROK_9999. Look it up at https://ngrok.com/docs/errors/err_ngrok_9999 , fix what it says, then try again.',
 };
 
 export class FakeGrokConnection {

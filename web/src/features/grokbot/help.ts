@@ -7,8 +7,13 @@ export interface ErrorHelp {
   next: string;
   /** Label of the button that tries again. */
   retry: string;
-  /** Show the hub's own message as details (ngrok_failed and unknown codes). */
+  /** Show the hub's own message as details (unknown codes). */
   showDetails?: boolean;
+  /**
+   * The hub's message is the explanation and holds the next step (ngrok_failed since server
+   * 4fe0e5f): it is shown as it is, in place of `what`.
+   */
+  hubWords?: boolean;
 }
 
 /** Links from the contract, section "ngrok sign-in in the app". Opened in a new tab with noopener noreferrer. */
@@ -83,11 +88,11 @@ export const ERROR_HELP: Record<GrokBotConnectionError, ErrorHelp> = {
     retry: 'Check again',
   },
   ngrok_failed: {
-    title: 'ngrok reported a problem',
-    what: 'ngrok stopped with a problem. Its error code is below, in case someone helping you asks for it.',
-    next: 'Press Try again. If it keeps failing, restart the computer and try again.',
+    title: 'ngrok could not make the web address',
+    what: 'ngrok stopped before the web address was ready.',
+    next: 'Do what the message above says, then press Try again.',
     retry: 'Try again',
-    showDetails: true,
+    hubWords: true,
   },
 };
 
@@ -99,8 +104,18 @@ export const UNKNOWN_ERROR_HELP: ErrorHelp = {
   showDetails: true,
 };
 
-export function errorHelp(code: string): ErrorHelp {
-  return (ERROR_HELP as Record<string, ErrorHelp | undefined>)[code] ?? UNKNOWN_ERROR_HELP;
+export function errorHelp(code: string, hubMessage?: string | null): ErrorHelp {
+  const h = (ERROR_HELP as Record<string, ErrorHelp | undefined>)[code] ?? UNKNOWN_ERROR_HELP;
+  // ngrok_missing because NGROK_PATH names no program (server 4fe0e5f): the hub's words say what to
+  // fix; the Microsoft Store advice would contradict them.
+  if (code === 'ngrok_missing' && hubMessage && /\bNGROK_PATH\b/.test(hubMessage))
+    return { ...h, title: 'ngrok was not found where the app was told to look', next: 'Do what the message above says, then press Try again.', hubWords: true };
+  return h;
+}
+
+/** Whether ngrok_missing should offer the Microsoft Store (not when NGROK_PATH is the problem). */
+export function offerNgrokInstall(code: string, hubMessage?: string | null): boolean {
+  return code === 'ngrok_missing' && !errorHelp(code, hubMessage).hubWords;
 }
 
 // Control characters and bidirectional overrides, which could disguise untrusted text.
