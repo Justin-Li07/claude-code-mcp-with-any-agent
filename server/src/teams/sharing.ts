@@ -20,7 +20,8 @@ import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findUnsafeGitConfig, gitInvocation, teamGitDirsProblem, unsafeConfigMessage, type TeamGitDirs } from './worktrees.js';
+import { killTree } from '../spawn.js';
+import { findUnsafeGitConfig, gitInvocation, looksLikeMissingSignIn, notSignedInMessage, teamGitDirsProblem, unsafeConfigMessage, type TeamGitDirs } from './worktrees.js';
 
 // ---------------------------------------------------------------------------
 // Errors and public types
@@ -50,6 +51,7 @@ export type TeamSharingErrorCode =
   | 'fetch_failed'
   | 'push_failed'
   | 'timeout'
+  | 'not_signed_in'
   | 'git_unavailable'
   | 'git_failed';
 
@@ -182,7 +184,10 @@ export const MAX_PATCH_BYTES = 2 * 1024 * 1024;
 export const MAX_SCANNED_COMMITS = 2000;
 const MAX_SCANNED_BLOB_BYTES = 2 * 1024 * 1024;
 const MAX_MESSAGE_LENGTH = 10_000;
-const NETWORK_TIMEOUT_MS = 120_000;
+/** Time limit for a command that reaches a remote (ls-remote, fetch, push). */
+export const NETWORK_TIMEOUT_MS = 120_000;
+/** The limit in use; tests lower it. */
+export const gitNetworkLimit = { ms: NETWORK_TIMEOUT_MS };
 const LOCAL_TIMEOUT_MS = 120_000;
 const SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const REMOTE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -206,6 +211,10 @@ interface RunOptions {
   env?: Record<string, string>;
   input?: string;
   timeoutMs?: number;
+  /** For commands that reach a remote: its URL, for plain sign-in and time-limit errors. */
+  remoteUrl?: string;
+  /** What did not happen, for the sign-in error, such as "nothing was pushed". */
+  remoteWhat?: string;
 }
 
 interface RunResult {
@@ -226,13 +235,21 @@ async function run(t: TeamGitDirs, args: string[], options: RunOptions = {}): Pr
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let timedOut = false;
+    let settled = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill();
+      // Git's helper processes (such as git-remote-https) hold the pipes open, so the whole
+      // tree is stopped and the call ends now instead of waiting for them to close.
+      killTree(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      finish(null);
     }, options.timeoutMs ?? LOCAL_TIMEOUT_MS);
     child.stdout.on('data', (d: Buffer) => out.push(d));
     child.stderr.on('data', (d: Buffer) => err.push(d));
     child.on('error', (error: NodeJS.ErrnoException) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       reject(
         error.code === 'ENOENT'
@@ -240,14 +257,29 @@ async function run(t: TeamGitDirs, args: string[], options: RunOptions = {}): Pr
           : new TeamSharingError('git_failed', `Could not run git: ${error.message}`),
       );
     });
-    child.on('close', (code) => {
+    child.on('close', (code) => finish(code));
+    function finish(code: number | null): void {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       if (timedOut) {
-        reject(new TeamSharingError('timeout', `git ${args[0] ?? ''} took too long and was stopped.`));
+        const limit = Math.round((options.timeoutMs ?? LOCAL_TIMEOUT_MS) / 1000);
+        reject(
+          new TeamSharingError(
+            'timeout',
+            options.remoteUrl
+              ? `Git took longer than ${limit} seconds to reach the remote and was stopped. Check the connection, and that Git is signed in to that host (for GitHub: \`gh auth login\`, then \`gh auth setup-git\`).`
+              : `git ${args[0] ?? ''} took longer than ${limit} seconds and was stopped.`,
+          ),
+        );
+        return;
+      }
+      if (code !== 0 && options.remoteUrl && looksLikeMissingSignIn(Buffer.concat(err).toString('utf8'))) {
+        reject(new TeamSharingError('not_signed_in', notSignedInMessage(options.remoteUrl, options.remoteWhat ?? 'Git could not reach the remote')));
         return;
       }
       resolve({ code: code ?? 1, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString('utf8') });
-    });
+    }
     child.stdin.on('error', () => undefined);
     child.stdin.end(options.input ?? '');
   });
@@ -712,7 +744,7 @@ interface RemoteState {
 }
 
 async function readRemoteState(cwd: TeamGitDirs, url: string): Promise<RemoteState> {
-  const result = await run(cwd, ['ls-remote', '--quiet', '--', url, 'HEAD', 'refs/heads/*'], { timeoutMs: NETWORK_TIMEOUT_MS });
+  const result = await run(cwd, ['ls-remote', '--quiet', '--', url, 'HEAD', 'refs/heads/*'], { timeoutMs: gitNetworkLimit.ms, remoteUrl: url, remoteWhat: 'the hub could not read the remote' });
   if (result.code !== 0) {
     throw new TeamSharingError('fetch_failed', `Could not read the remote ${url}: ${result.stderr.trim()}`, {
       stderr: redactCredentials(result.stderr.trim()),
@@ -759,7 +791,7 @@ async function fetchObjects(cwd: TeamGitDirs, url: string, branch: string): Prom
       'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--no-prune',
       '--', url, `refs/heads/${branch}`,
     ],
-    { timeoutMs: NETWORK_TIMEOUT_MS },
+    { timeoutMs: gitNetworkLimit.ms, remoteUrl: url, remoteWhat: 'nothing was fetched' },
   );
   if (result.code !== 0) {
     throw new TeamSharingError('fetch_failed', `Could not fetch ${branch} from ${url}: ${result.stderr.trim()}`, {
@@ -951,7 +983,7 @@ export async function pushTeamCommit(target: RemoteTarget): Promise<PushResult> 
       'push', '--porcelain', '--no-verify', '--no-follow-tags', '--no-signed', '--recurse-submodules=no', '--no-atomic',
       '--', plan.url, `${target.commit}:refs/heads/${target.branch}`,
     ],
-    { timeoutMs: NETWORK_TIMEOUT_MS },
+    { timeoutMs: gitNetworkLimit.ms, remoteUrl: plan.url, remoteWhat: 'nothing was pushed' },
   );
   if (result.code !== 0) {
     const output = `${result.stdout.toString('utf8')}\n${result.stderr}`;

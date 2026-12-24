@@ -189,6 +189,50 @@ export interface GitTarget {
   root?: string;
 }
 
+/**
+ * Settings that keep every Git process the hub starts from waiting on a person: no terminal
+ * prompt, no askpass program (Git's, SSH's or Git Credential Manager's window), and SSH in batch
+ * mode unless the owner set their own SSH command. Credential helpers stay on, so a stored
+ * sign-in (such as Git Credential Manager's or `gh auth setup-git`) still works silently; a
+ * missing sign-in fails at once instead of opening a window.
+ */
+export function nonInteractiveGitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base };
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_ASKPASS = '';
+  env.SSH_ASKPASS = '';
+  env.SSH_ASKPASS_REQUIRE = 'never';
+  env.GCM_INTERACTIVE = 'never';
+  env.GCM_GUI_PROMPT = 'false';
+  if (!env.GIT_SSH_COMMAND && !env.GIT_SSH) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+  return env;
+}
+
+/** `-c` settings with the same purpose: an askpass program set in any Git config is not used. */
+export const NON_INTERACTIVE_GIT_ARGS = ['-c', 'core.askPass='];
+
+/** Plain words for a remote that needs a sign-in Git does not have. */
+export function notSignedInMessage(url: string, what: string): string {
+  let host = 'that host';
+  const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/\/)/.exec(url);
+  try {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) host = new URL(url).host || host;
+    else if (scp) host = scp[1]!;
+  } catch {
+    // keep the general words
+  }
+  return (
+    `Git is not signed in to ${host}, so ${what}. Sign in once in a terminal, for example with ` +
+    '`gh auth login` and then `gh auth setup-git` for GitHub (or add your SSH key for an SSH address), then try again. ' +
+    'The hub never opens a sign-in window itself.'
+  );
+}
+
+/** Whether Git's error output means the remote wanted a sign-in that Git could not give. */
+export function looksLikeMissingSignIn(stderr: string): boolean {
+  return /could not read (?:Username|Password)|terminal prompts disabled|Authentication failed|Invalid username or password|HTTP Basic: Access denied|returned error: 40[13]|Permission denied \((?:publickey|password|keyboard-interactive)|Host key verification failed|unable to get password|No anonymous write access|fatal: authentication/i.test(stderr);
+}
+
 let noHooksDir: Promise<string> | undefined;
 
 /** An empty folder used as `core.hooksPath` so no repository hook can run. */
@@ -223,11 +267,10 @@ export async function gitInvocation(
   target?: GitTarget,
 ): Promise<{ args: string[]; env: NodeJS.ProcessEnv }> {
   const hooks = await getNoHooksDir();
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const env: NodeJS.ProcessEnv = nonInteractiveGitEnv(process.env);
   for (const name of Object.keys(env)) {
     if (STRIPPED_GIT_ENV.includes(name.toUpperCase())) delete env[name];
   }
-  env.GIT_TERMINAL_PROMPT = '0';
   // Read-only commands must not take the index lock or rewrite the index.
   env.GIT_OPTIONAL_LOCKS = '0';
   // English messages, so failures can be recognised.
@@ -240,6 +283,7 @@ export async function gitInvocation(
   return {
     args: [
       '-c', `core.hooksPath=${hooks}`,
+      ...NON_INTERACTIVE_GIT_ARGS,
       '-c', 'core.fsmonitor=false',
       '-c', 'core.longpaths=true',
       '-c', 'core.quotepath=false',
@@ -253,6 +297,8 @@ export async function gitInvocation(
   };
 }
 
+const LOCAL_GIT_TIMEOUT_MS = 120_000;
+
 async function runGit(cwd: string, args: string[], target?: GitTarget): Promise<GitResult> {
   const { args: fullArgs, env } = await gitInvocation(args, {}, target);
 
@@ -260,9 +306,14 @@ async function runGit(cwd: string, args: string[], target?: GitTarget): Promise<
     execFile(
       'git',
       fullArgs,
-      { cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' },
+      // Commands here are local; the limit only stops one that hangs.
+      { cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8', timeout: LOCAL_GIT_TIMEOUT_MS },
       (error, stdout, stderr) => {
         if (error) {
+          if ((error as { killed?: boolean }).killed) {
+            reject(new TeamWorktreeError('git_failed', `git ${args[0] ?? ''} took longer than ${LOCAL_GIT_TIMEOUT_MS / 1000} seconds and was stopped.`, { args }));
+            return;
+          }
           const errno = (error as NodeJS.ErrnoException).code;
           if (typeof errno === 'string') {
             if (errno === 'ENOENT') {

@@ -47,6 +47,8 @@ export interface AfkInternal extends AfkSession {
   lessonIds: string[];
   /** Turns cancelled or dropped by the owner's stop. Missing in sessions stored before it existed. */
   cancelled?: { roomId: string; agentId: string; running: boolean }[];
+  /** Pushes and fetches that failed because Git was not signed in to the remote, or timed out. */
+  gitProblems?: { roomId: string; code: 'not_signed_in' | 'timeout'; what: 'push' | 'fetch'; at: string }[];
 }
 
 /** The public shape, without internal fields. */
@@ -175,6 +177,13 @@ export function buildHubReport(s: AfkInternal, ctx: ReportContext): AfkHubReport
   for (const c of s.cancelled ?? [])
     add('ending', c.running ? `A running turn in room ${c.roomId} was cancelled by the owner's stop. The agent:` : `A queued turn in room ${c.roomId} was dropped by the owner's stop. The agent:`, agent(c.agentId, ''));
 
+  for (const g of s.gitProblems ?? [])
+    add(
+      'work',
+      g.code === 'not_signed_in'
+        ? `A ${g.what} in room ${g.roomId} at ${g.at} failed because Git is not signed in to the remote's host. Sign in once in a terminal (for GitHub: gh auth login, then gh auth setup-git); the session carried on.`
+        : `A ${g.what} in room ${g.roomId} at ${g.at} took too long and was stopped; the session carried on.`,
+    );
   if (!ctx.work) add('work', `The hub could not read the worktree${ctx.workProblem ? `: ${ctx.workProblem}` : '.'}`);
   else {
     const w = ctx.work;

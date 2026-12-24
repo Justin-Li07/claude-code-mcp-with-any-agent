@@ -789,6 +789,7 @@ export class Hub extends EventEmitter {
     try {
       await pushTeamCommit({ git: target.git, remote: target.remoteName, url, branch: a.push.branch, commit: a.push.commit, requireGitHub: !this.allowNonGitHubRemotes });
     } catch (err) {
+      if (err instanceof TeamSharingError) this.afkGitProblem(a.roomId, err.code, 'push');
       throw new Error((err as Error).message);
     }
   }
@@ -839,7 +840,10 @@ export class Hub extends EventEmitter {
     try {
       r = await mergeBotBranchGit({ git, remote: remoteName, branch, commit, requireGitHub: !this.allowNonGitHubRemotes });
     } catch (err) {
-      if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
+      if (err instanceof TeamSharingError) {
+        this.afkGitProblem(room.id, err.code, 'fetch');
+        throw new HubError(409, err.code, err.message);
+      }
       throw err;
     }
     // Until a local agent reviews this code, turns in this worktree get no allowed commands.
@@ -1148,6 +1152,18 @@ export class Hub extends EventEmitter {
     this.saveAfk(s);
     const msg = this.postSystem(s.roomId, `${this.record(agentId)?.name ?? agentId} is back from its usage limit.`);
     this.afkNudge(s, msg.id);
+  }
+
+  /**
+   * A push or fetch that failed because Git is not signed in to the remote, or took too long.
+   * The session records it for the report and carries on; the agent's tool call gets the error.
+   */
+  private afkGitProblem(roomId: string, code: string, what: 'push' | 'fetch'): void {
+    if (code !== 'not_signed_in' && code !== 'timeout') return;
+    const s = this.afkFor(roomId);
+    if (!s) return;
+    (s.gitProblems ??= []).push({ roomId, code, what, at: nowIso() });
+    this.saveAfk(s);
   }
 
   /** Whether an agent is resting in the session this room belongs to. */

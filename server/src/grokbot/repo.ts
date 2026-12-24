@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
-import { findUnsafeGitConfig, teamGitDirsProblem, type TeamGitDirs } from '../teams/worktrees.js';
+import { findUnsafeGitConfig, NON_INTERACTIVE_GIT_ARGS, nonInteractiveGitEnv, teamGitDirsProblem, type TeamGitDirs } from '../teams/worktrees.js';
 
 /** What a Grok Bot is told about the project's GitHub repository. See "Setup" in docs/PROTOCOL.md. */
 export interface RepoInfo {
@@ -24,18 +24,14 @@ function git(cwd: string, args: string[], team?: TeamGitDirs): Promise<string | 
   return new Promise((resolve) => {
     execFile(
       'git',
-      ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false', '-c', 'credential.helper=', '-c', 'submodule.recurse=false', ...pinned, ...args],
+      ['-c', `core.hooksPath=${NO_HOOKS}`, ...NON_INTERACTIVE_GIT_ARGS, '-c', 'core.fsmonitor=false', '-c', 'credential.helper=', '-c', 'submodule.recurse=false', ...pinned, ...args],
       {
         cwd,
         timeout: 10_000,
         windowsHide: true,
         maxBuffer: 4 * 1024 * 1024,
         env: {
-          ...process.env,
-          GIT_TERMINAL_PROMPT: '0',
-          GIT_ASKPASS: '',
-          SSH_ASKPASS: '',
-          GCM_INTERACTIVE: 'never',
+          ...nonInteractiveGitEnv(process.env),
           GIT_OPTIONAL_LOCKS: '0',
           ...(team ? { GIT_COMMON_DIR: team.commonDir } : {}),
         },
