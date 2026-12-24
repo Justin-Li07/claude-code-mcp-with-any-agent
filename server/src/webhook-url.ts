@@ -38,6 +38,22 @@ function lookupAll(host: string): Promise<LookupAddress[]> {
 }
 
 /** Checks a webhook URL when it is entered. Returns a plain problem, or null if it is fine. */
+/**
+ * The one address tests may use when local webhooks are allowed: http://127.0.0.1:<port>.
+ * Anything else still gets the full checks.
+ */
+export function isTestLocalWebhook(u: URL): boolean {
+  return u.protocol === 'http:' && u.hostname === '127.0.0.1' && u.port !== '' && !u.username && !u.password;
+}
+
+/**
+ * Whether local test webhooks are allowed: only when both MOCK_AGENTS=1 and
+ * TEST_ALLOW_LOCAL_WEBHOOKS=1 are set. Either one alone is not enough.
+ */
+export function localWebhooksAllowed(env: NodeJS.ProcessEnv): boolean {
+  return env.MOCK_AGENTS === '1' && env.TEST_ALLOW_LOCAL_WEBHOOKS === '1';
+}
+
 export async function checkWebhookUrl(raw: string, allowUnsafe = false): Promise<string | null> {
   let u: URL;
   try {
@@ -45,8 +61,8 @@ export async function checkWebhookUrl(raw: string, allowUnsafe = false): Promise
   } catch {
     return 'webhookUrl is not a valid URL';
   }
-  if (u.protocol !== 'https:' && !(allowUnsafe && u.protocol === 'http:')) return 'webhookUrl must use HTTPS';
-  if (allowUnsafe) return null;
+  if (allowUnsafe && isTestLocalWebhook(u)) return null;
+  if (u.protocol !== 'https:') return 'webhookUrl must use HTTPS';
   const host = u.hostname.replace(/^\[|\]$/g, '');
   if (isIP(host)) return isPrivateAddress(host) ? 'webhookUrl must not point to a private or local address' : null;
   if (/^localhost$|\.localhost$|\.local$|\.internal$/i.test(host)) return 'webhookUrl must not point to a private or local address';

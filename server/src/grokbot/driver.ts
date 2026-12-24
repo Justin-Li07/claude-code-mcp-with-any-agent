@@ -3,7 +3,7 @@ import https from 'node:https';
 import { isIP } from 'node:net';
 import { AdapterError, abortError, type Detection, type Driver, type TurnInput, type TurnResult } from '../adapters/types.js';
 import { PUBLISH_RULE } from '../prompt.js';
-import { checkWebhookUrl, guardedLookup, isPrivateAddress } from '../webhook-url.js';
+import { checkWebhookUrl, guardedLookup, isPrivateAddress, isTestLocalWebhook } from '../webhook-url.js';
 import { inspectRepo, type RepoInfo } from './repo.js';
 import type { TurnTokens } from './tokens.js';
 
@@ -157,7 +157,6 @@ export class GrokBotDriver implements Driver {
 
   /** POSTs the turn to the routine webhook. Resolves when it accepts (2xx). Never follows redirects. */
   private async post(webhook: { url: string; key: string }, body: WebhookBody, signal: AbortSignal): Promise<void> {
-    const allowUnsafe = !!this.opts.allowUnsafeWebhooks;
     const timeoutMs = this.opts.webhookTimeoutMs ?? 15_000;
     let u: URL;
     try {
@@ -165,7 +164,8 @@ export class GrokBotDriver implements Driver {
     } catch {
       throw new AdapterError('The webhook URL for this Grok Bot is not valid. Edit the agent and enter it again');
     }
-    const problem = await checkWebhookUrl(webhook.url, allowUnsafe);
+    const allowUnsafe = !!this.opts.allowUnsafeWebhooks && isTestLocalWebhook(u);
+    const problem = await checkWebhookUrl(webhook.url, !!this.opts.allowUnsafeWebhooks);
     if (problem) throw new AdapterError(`The hub did not call the Grok Bot webhook: ${problem}`);
     // guardedLookup is not consulted for IP literals, so check those here too.
     const host = u.hostname.replace(/^\[|\]$/g, '');

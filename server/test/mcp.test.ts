@@ -1,4 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
+import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -244,6 +247,38 @@ describe('MCP over Streamable HTTP', () => {
 });
 
 describe('MCP over stdio', () => {
+  it('works when started from any folder, as Claude Code and Codex do', async () => {
+    // Build the stdio entry the way the README tells owners to run it.
+    execFileSync(process.execPath, [path.join(SERVER_DIR, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', 'tsconfig.build.json'], { cwd: SERVER_DIR });
+    t = await startTestApp();
+    const room = await createRoom(t);
+    const elsewhere = mkdtempSync(path.join(tmpdir(), 'agent-hub-cwd-'));
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+    env.PORT = String(t.port);
+    const c = new Client({ name: 'elsewhere', version: '1.0.0' });
+    try {
+      await c.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(SERVER_DIR, 'dist', 'mcp-stdio.js')], cwd: elsewhere, env, stderr: 'pipe' }));
+      clients.push(c);
+      const rooms = await call<Room[]>(c, 'list_rooms');
+      expect(rooms.json.map((r) => r.id)).toEqual([room.id]);
+      const tools = (await c.listTools()).tools;
+      expect(tools.find((x) => x.name === 'list_rooms')!.description).toMatch(/what another agent/);
+      expect(tools.find((x) => x.name === 'read_messages')!.description).toMatch(/what another agent said/);
+    } finally {
+      await c.close().catch(() => {});
+      // The child may take a moment to exit and release the folder.
+      for (let i = 0; i < 20; i++) {
+        try {
+          rmSync(elsewhere, { recursive: true, force: true });
+          break;
+        } catch {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      }
+    }
+  }, 120_000);
+
   it('forwards to the running hub with the stdio client name', async () => {
     t = await startTestApp();
     const room = await createRoom(t);

@@ -33,6 +33,7 @@ const log = (extra) => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ 
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const auth = process.env.FAKE_AUTH || 'sub';
 if (name === 'claude' && args[0] === 'auth') { log({}); if (auth === 'none') { out({ authMethod: 'none' }); process.exit(1); } out({ authMethod: auth === 'sub' ? 'claude.ai' : auth, email: 'someone@example.com' }); process.exit(0); }
+if (name === 'codex' && args[0] === 'debug') { if (process.env.FAKE_MODELS === 'fail') process.exit(2); out({ models: [{ slug: 'hidden-1', visibility: 'hide', priority: 1 }, { slug: 'vis-b', visibility: 'list', priority: 4 }, { slug: 'vis-a', visibility: 'list', priority: 2 }] }); process.exit(0); }
 if (name === 'codex' && args[0] === 'login') { log({}); if (auth === 'none') { console.error('Not logged in'); process.exit(1); } console.error(auth === 'sub' ? 'Logged in using ChatGPT' : 'Logged in using an API key - sk-proj-***'); process.exit(0); }
 let stdin = '';
 process.stdin.setEncoding('utf8');
@@ -96,6 +97,7 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return {
     ...BILLING,
     KEEP_ME: 'yes',
+    CODEX_HOME: path.join(work, 'no-codex-home'),
     PATH: bin,
     PATHEXT: '.COM;.EXE;.BAT;.CMD',
     SystemRoot: process.env.SystemRoot,
@@ -200,7 +202,7 @@ describe('vendor adapters with fake CLIs', () => {
     expect(r).toEqual({ inputTokens: 15, outputTokens: 7 });
     const run = logLines().filter((l) => l.name === 'claude' && l.stdin !== undefined).at(-1)!;
     expect(run.stdin).toBe(NASTY);
-    expect(run.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'plan']);
+    expect(run.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'plan', '--allowedTools', 'WebSearch', 'WebFetch']);
     expect(run.args.join(' ')).not.toContain('calc');
     expect(run.billing).toEqual([]);
     expect((run as unknown as { keep: string }).keep).toBe('yes');
@@ -241,11 +243,11 @@ describe('vendor adapters with fake CLIs', () => {
     expect(t.deltas.join('')).toBe('Done from Codex');
     let run = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
     expect(run.stdin).toBe(NASTY);
-    expect(run.args).toEqual(['exec', '--json', '--cd', work, '--sandbox', 'read-only', '-c', 'model_provider="openai"', '-']);
+    expect(run.args).toEqual(['exec', '--json', '--cd', work, '--sandbox', 'read-only', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-']);
     expect(run.billing).toEqual([]);
     await a.run(turn({ access: 'edit', hubFolder: true }));
     run = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
-    expect(run.args).toEqual(['exec', '--json', '--cd', work, '--sandbox', 'workspace-write', '--skip-git-repo-check', '-c', 'model_provider="openai"', '-']);
+    expect(run.args).toEqual(['exec', '--json', '--cd', work, '--sandbox', 'workspace-write', '--skip-git-repo-check', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-']);
     expect(run.args.join(' ')).not.toMatch(/dangerously|bypass/);
   });
 
@@ -286,6 +288,25 @@ describe('vendor adapters with fake CLIs', () => {
     expect(codexSignInProblem(0, 'Logged in using ChatGPT')).toBeNull();
     expect(codexSignInProblem(0, 'Logged in using an API key - sk-***')).toMatch(/API key/);
     expect(codexSignInProblem(0, 'something else')).toMatch(/Could not tell/);
+  });
+
+  it('gpt: picks the first visible model when the configured one is not usable', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'hub-codexhome-'));
+    try {
+      writeFileSync(path.join(home, 'config.toml'), 'model = "not-allowed"\n[profiles.x]\nmodel = "vis-b"\n');
+      expect((await new GptAdapter(env({ CODEX_HOME: home })).detect()).model).toBe('vis-a');
+      writeFileSync(path.join(home, 'config.toml'), 'model = "vis-b"\n');
+      expect((await new GptAdapter(env({ CODEX_HOME: home })).detect()).model).toBeNull();
+      expect((await new GptAdapter(env({ CODEX_HOME: home, FAKE_MODELS: 'fail' })).detect())).toMatchObject({ available: true, model: null });
+      const a = new GptAdapter(env({ CODEX_HOME: path.join(home, 'missing') }));
+      expect((await a.detect()).model).toBe('vis-a');
+      await a.run(turn());
+      expect(logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!.args).toContain('vis-a');
+      await a.run(turn({ model: 'chosen' }));
+      expect(logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!.args).toContain('chosen');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('stop kills the whole process tree', async () => {

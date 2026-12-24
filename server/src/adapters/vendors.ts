@@ -13,6 +13,9 @@
  * stored credentials. The prompt goes over stdin where the CLI supports it, so message text never
  * appears on a command line.
  */
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { Launch } from '../spawn.js';
 import { runQuick } from '../spawn.js';
 import { subscriptionEnv } from './billing.js';
@@ -113,6 +116,9 @@ export class ClaudeAdapter extends VendorDriver {
     // their normal checks. Read access: plan mode, Claude Code's read-only mode, which reads and
     // analyses but does not change files or run commands, whatever the user's allow rules say.
     args.push('--permission-mode', input.access === 'edit' ? 'acceptEdits' : 'plan');
+    // Web research: let its own WebSearch and WebFetch tools run without a prompt. This gives
+    // shell commands no network access; Bash still needs approval, which -p cannot give.
+    args.push('--allowedTools', 'WebSearch', 'WebFetch');
     if (model) args.push('--model', model);
     const out = new TextJoiner(input.onDelta);
     let partial = false;
@@ -247,12 +253,60 @@ function codexMessage(raw: unknown): string {
   return inner?.error?.message ?? s;
 }
 
+/** Model slugs from `codex debug models` that are visible to the account, by priority. */
+export function visibleCodexModels(stdout: string): string[] {
+  const data = json(stdout.trim()) as { models?: { slug?: unknown; visibility?: unknown; priority?: unknown }[] } | null;
+  if (!data || !Array.isArray(data.models)) return [];
+  return data.models
+    .filter((m) => typeof m.slug === 'string' && m.visibility === 'list')
+    .sort((a, b) => (Number(a.priority) || 0) - (Number(b.priority) || 0))
+    .map((m) => m.slug as string);
+}
+
+/** The top-level `model` in Codex's config.toml, or null. */
+export function configuredCodexModel(env: Env): string | null {
+  const home = env.CODEX_HOME || path.join(env.USERPROFILE || env.HOME || os.homedir(), '.codex');
+  let text: string;
+  try {
+    text = readFileSync(path.join(home, 'config.toml'), 'utf8');
+  } catch {
+    return null;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) break; // top-level keys only
+    const m = line.match(/^\s*model\s*=\s*"([^"]+)"/);
+    if (m) return m[1]!;
+  }
+  return null;
+}
+
 export class GptAdapter extends VendorDriver {
   readonly label = 'GPT';
   readonly provider = 'gpt' as const;
 
-  detect(): Promise<Detection> {
-    return this.detectCli('codex', 'Codex CLI', this.env.CODEX_MODEL || null);
+  async detect(): Promise<Detection> {
+    const d = await this.detectCli('codex', 'Codex CLI', this.env.CODEX_MODEL || null);
+    if (d.available && !this.model && this.launch) {
+      this.model = await this.usableDefaultModel(this.launch);
+      return { ...d, model: this.model };
+    }
+    return d;
+  }
+
+  /**
+   * When the model set in Codex's config.toml is not one the account can use, picks the first
+   * model `codex debug models` lists as visible. That command is not documented as stable, so
+   * any failure means "no information" and the CLI's own default is kept (returns null).
+   * Only the top-level `model` setting is read from config.toml, never credentials.
+   */
+  private async usableDefaultModel(launch: Launch): Promise<string | null> {
+    const st = await runQuick(launch, ['debug', 'models'], this.env);
+    if (st.code !== 0) return null;
+    const visible = visibleCodexModels(st.stdout);
+    if (!visible.length) return null;
+    const configured = configuredCodexModel(this.env);
+    if (configured && visible.includes(configured)) return null;
+    return visible[0]!;
   }
 
   protected async checkSignIn(launch: Launch, cwd: string): Promise<string | null> {
@@ -271,6 +325,9 @@ export class GptAdapter extends VendorDriver {
     // Use the OpenAI provider with the ChatGPT sign-in, whatever config.toml says, so a custom
     // paid provider set there is never used.
     args.push('-c', 'model_provider="openai"');
+    // Web research with Codex's own search tool. This is separate from the sandbox's network
+    // access, which stays off.
+    args.push('--web-search', 'live');
     if (model) args.push('--model', model);
     args.push('-');
     const out = new TextJoiner(input.onDelta);
@@ -342,8 +399,9 @@ export class GrokAdapter extends VendorDriver {
   protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
     // `grok -p` takes the prompt as an argument. It is passed as one array element, never through
     // a shell, and a batch-file install is refused in detect().
-    let prompt = input.prompt;
-    if (prompt.length > GROK_PROMPT_MAX) prompt = '…' + prompt.slice(-GROK_PROMPT_MAX);
+    const prompt = input.prompt;
+    if (prompt.length > GROK_PROMPT_MAX)
+      throw new AdapterError(`The conversation is too long for Grok CLI, which takes it on the command line (at most ${GROK_PROMPT_MAX.toLocaleString('en-US')} characters). Save long work as a file and name it instead`);
     const args = ['-p', prompt, '--output-format', 'plain', '--no-auto-update'];
     if (model) args.push('--model', model);
     // Grok CLI documents no per-run mode that allows file edits but keeps other checks, so it

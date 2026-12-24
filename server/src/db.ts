@@ -55,6 +55,8 @@ interface RoomRow {
   paused: number;
   streak: number;
   access: Access;
+  recall: number;
+  had_grokbot: number;
   team: string | null;
   created_at: string;
 }
@@ -98,6 +100,7 @@ function toRoom(r: RoomRow): Room {
     paused: r.paused === 1,
     createdAt: r.created_at,
     access: r.access,
+    recall: r.recall === 1,
     shareToGitHub: false,
     team: r.team ? (JSON.parse(r.team) as Team) : null,
   };
@@ -145,6 +148,8 @@ export class Store {
         paused INTEGER NOT NULL DEFAULT 0,
         streak INTEGER NOT NULL DEFAULT 0,
         access TEXT NOT NULL DEFAULT 'read',
+        recall INTEGER NOT NULL DEFAULT 1,
+        had_grokbot INTEGER NOT NULL DEFAULT 0,
         team TEXT,
         created_at TEXT NOT NULL
       );
@@ -196,6 +201,23 @@ export class Store {
         PRIMARY KEY (room_id, agent_id)
       );
     `);
+    this.migrate();
+  }
+
+  /** Adds columns that databases made by earlier builds lack. */
+  private migrate(): void {
+    const cols = (this.db.prepare('PRAGMA table_info(rooms)').all() as { name: string }[]).map((c) => c.name);
+    if (!cols.includes('recall')) this.db.exec('ALTER TABLE rooms ADD COLUMN recall INTEGER NOT NULL DEFAULT 1');
+    if (!cols.includes('had_grokbot')) this.db.exec('ALTER TABLE rooms ADD COLUMN had_grokbot INTEGER NOT NULL DEFAULT 0');
+  }
+
+  /** Rooms that have recall on and have had a Grok Bot, for the gateway's recall tool. */
+  listRecallRooms(): Room[] {
+    return (this.db.prepare('SELECT * FROM rooms WHERE recall = 1 AND had_grokbot = 1 ORDER BY seq').all() as RoomRow[]).map(toRoom);
+  }
+
+  markHadGrokBot(id: string): void {
+    this.db.prepare('UPDATE rooms SET had_grokbot = 1 WHERE id = ?').run(id);
   }
 
   close(): void {
@@ -272,7 +294,7 @@ export class Store {
   insertRoom(room: Room): void {
     this.db
       .prepare(
-        'INSERT INTO rooms (id, name, project_path, agent_ids, paused, access, team, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO rooms (id, name, project_path, agent_ids, paused, access, recall, team, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .run(
         room.id,
@@ -281,6 +303,7 @@ export class Store {
         JSON.stringify(room.agentIds),
         room.paused ? 1 : 0,
         room.access,
+        room.recall ? 1 : 0,
         room.team ? JSON.stringify(room.team) : null,
         room.createdAt,
       );
@@ -288,8 +311,9 @@ export class Store {
 
   updateRoom(
     id: string,
-    fields: { name?: string; agentIds?: string[]; paused?: boolean; access?: Access; team?: Team | null },
+    fields: { name?: string; agentIds?: string[]; paused?: boolean; access?: Access; recall?: boolean; team?: Team | null },
   ): void {
+    if (fields.recall !== undefined) this.db.prepare('UPDATE rooms SET recall = ? WHERE id = ?').run(fields.recall ? 1 : 0, id);
     if (fields.access !== undefined) this.db.prepare('UPDATE rooms SET access = ? WHERE id = ?').run(fields.access, id);
     if (fields.team !== undefined)
       this.db.prepare('UPDATE rooms SET team = ? WHERE id = ?').run(fields.team ? JSON.stringify(fields.team) : null, id);

@@ -53,10 +53,13 @@ export interface AppOptions {
   gateway?: GatewayConfig | string;
   grokBotTimeoutMs?: number;
   webhookTimeoutMs?: number;
-  /** Tests only. */
+  /**
+   * Tests only: also accept http://127.0.0.1:<port> webhooks. Has no effect without mockAgents;
+   * index.ts sets it only when both MOCK_AGENTS=1 and TEST_ALLOW_LOCAL_WEBHOOKS=1.
+   */
   allowUnsafeWebhooks?: boolean;
   /** Gateway rate limits (tests can lower them). */
-  gatewayLimits?: { perMinute?: number; perToken?: number; failedAuth?: number };
+  gatewayLimits?: { perMinute?: number; perToken?: number; failedAuth?: number; recall?: number };
   log?: (line: string) => void;
   /** Built web app to serve. Default: ../web/dist next to server/, if it exists. null turns it off. */
   webDist?: string | null;
@@ -101,6 +104,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
   const store = new Store(path.join(opts.dataDir, 'hub.sqlite'));
   const secrets = opts.secrets ?? new KeyringStore();
   const tokens = new TurnTokens();
+  const allowUnsafeWebhooks = !!opts.allowUnsafeWebhooks && !!opts.mockAgents;
   const real = opts.realAgents ?? true;
   const drivers: Partial<Record<Provider, Driver>> = {
     claude: real ? new ClaudeAdapter(env) : new DisabledDriver('claude'),
@@ -111,7 +115,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
       tokens,
       timeoutMs: opts.grokBotTimeoutMs,
       webhookTimeoutMs: opts.webhookTimeoutMs,
-      allowUnsafeWebhooks: opts.allowUnsafeWebhooks,
+      allowUnsafeWebhooks,
     }),
   };
   if (opts.mockAgents) drivers.mock = new MockDriver(opts.mockChunkMs ?? 40, opts.mockSlowMs ?? 30_000);
@@ -125,7 +129,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     mockAgents: !!opts.mockAgents,
     gatewayEnabled: false,
     gatewayOffReason: typeof gatewayCfg === 'string' ? gatewayCfg : undefined,
-    allowUnsafeWebhooks: opts.allowUnsafeWebhooks,
+    allowUnsafeWebhooks,
   });
   await hub.init();
 

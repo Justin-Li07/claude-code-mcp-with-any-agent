@@ -47,8 +47,10 @@ export class MockDriver implements Driver {
     }
     if (m?.[3]) {
       const steps = Math.max(1, Math.round(this.slowMs / 500));
+      // Sleep to fixed points from the start, so per-step overhead never adds up.
+      const start = Date.now();
       for (let i = 0; i < steps; i++) {
-        await sleep(this.slowMs / steps, input.signal);
+        await sleep(Math.max(0, start + ((i + 1) * this.slowMs) / steps - Date.now()), input.signal);
         input.onDelta(i === 0 ? 'slow' : '.');
       }
       return { inputTokens: null, outputTokens: null };
