@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.6)
+# Backend/frontend contract (v1.7)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -44,7 +44,7 @@ interface Room {
   projectPath: string | null; // absolute folder the agents work in
   agentIds: string[]; paused: boolean; createdAt: string;
   access: 'read' | 'edit'; // what agents may do in projectPath; default 'read'
-  shareToGitHub: boolean; // phase 2; default false
+  shareToGitHub: boolean; // always false in phase 1; phase 2 adds it to POST and PATCH rooms
   team: Team | null; // null for an ordinary room
 }
 interface Team {
@@ -223,7 +223,17 @@ A team lets Claude, or any other local agent, start helpers that work with Grok 
 
 - For each turn, the hub gives a local agent its MCP tools through that CLI's own per-run MCP configuration, with a random token that expires when the turn ends. The token is kept out of command-line arguments where the CLI allows it, and never written into the project folder.
 - With a token, a caller is that agent: its messages carry its id and name, it can use only its own room and the teams that room started, and only a team's lead can finish it.
-- MCP clients without a token, such as Claude Code, can start teams in any room. `start_team` also returns a random `finishKey` to them once, and `finish_team` needs it.
+- MCP clients the owner connects, such as Claude Code, use the owner key below and can start teams in any room. `start_team` also returns a random `finishKey` to them once, and `finish_team` needs it.
+
+### Owner key
+
+Phase 2 closes a gap: without it, an agent able to run network commands on this computer could call the hub as if it were the owner.
+
+- On first run the hub creates a random owner key and keeps it in the credential store. All of `/api` except `/api/health` and `/api/session`, plus `/ws` and `/mcp`, then need either the owner key or, for `/mcp` only, a turn token. Anything else gets 401 `not_signed_in`.
+- The hub opens the browser with a single-use code in the URL fragment. The page sends it to `POST /api/session` as `{ code }`, gets an `HttpOnly`, `SameSite=Strict` cookie, and removes it from the address bar. A command in `server/` opens a new link.
+- MCP clients send the owner key as a bearer token. The stdio server reads it from the credential store itself. A command shows the key for setting up a client.
+- The key is never given to agents, or put in their environment, prompts or project folders.
+- This is not a complete barrier. Agents run under the owner's own computer account, so the CLIs' permission checks and sandboxes remain the main protection. `server/README.md` says so plainly.
 
 ### Limits
 
@@ -237,8 +247,13 @@ A team lets Claude, or any other local agent, start helpers that work with Grok 
 - A team starts with its parent's `access` and `shareToGitHub`. Only the owner can change either, through REST.
 - If `projectPath` is a Git repository and access is `edit`, the team works in its own worktree on branch `team/<name>-<short id>`, with the name cleaned like an agent id. Worktrees live in the hub's data folder, never inside the project. Uncommitted work in the project is not included, and the hub says so in the team's room.
 - Local agents cannot normally commit or push, because the CLIs' permission checks stay on. When `shareToGitHub` is on, the hub offers a team's local agents two tools instead:
-  - `share_branch { roomId, message }` commits the worktree's changes, leaving out ignored files, and pushes the team branch. It never force-pushes and never pushes another branch.
+  - `share_branch { roomId, message }` commits the worktree's changes, leaving out ignored files, and pushes the team branch.
+    - It first checks changed and new files for likely secrets, by file name (such as `.env` and key files) and content. If it finds any, it commits nothing and names the files, but never shows the secret.
+    - It pushes only the team branch, only to the remote shown in `repo`, giving both explicitly so that upstream settings are ignored. It never force-pushes, and Git hooks do not run.
+    - It posts the list of committed files in the team's room.
   - `merge_bot_branch { roomId, branch }` fetches a `grokbot/...` branch and merges it into the team branch. On a conflict it undoes the merge and returns an error.
+    - The merged code is untrusted. The hub does not run it, and Git hooks do not run.
+    - It posts the list of changed files, with scripts, package files, CI workflows and Git configuration listed first, and tells the lead to review those before running anything.
 - The lead is told to use `share_branch` before asking a Grok Bot for code work. Without `shareToGitHub`, Grok Bots can still discuss and review text, and see the usual warning about code that is not up to date.
 - Bringing a team branch into the project's main branch is always the owner's decision.
 - Deleting a team room removes its worktree only if it has no uncommitted changes; otherwise nothing is deleted and it returns 409 `uncommitted_changes`. The branch is kept. Deleting a parent room deletes its team rooms too, and is refused the same way if any of them has uncommitted changes.
