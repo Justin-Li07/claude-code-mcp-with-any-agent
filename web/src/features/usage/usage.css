@@ -1,0 +1,103 @@
+.up-panel {
+  font-family: var(--t-font);
+  font-size: var(--t-text-base);
+  color: var(--t-text);
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+.up-title {
+  margin: 0;
+  font-size: var(--t-text-base);
+}
+
+.up-empty,
+.up-note {
+  margin: 0;
+  color: var(--t-text-muted);
+  font-size: var(--t-text-sm);
+}
+
+.up-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+}
+
+.up-scroll:focus-visible {
+  outline: 2px solid var(--t-focus);
+  outline-offset: 2px;
+  box-shadow: var(--t-focus-ring);
+}
+
+.up-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-text-sm);
+}
+
+.up-table th,
+.up-table td {
+  padding: var(--t-space-1) var(--t-space-3);
+  text-align: left;
+  border-bottom: 1px solid var(--t-border);
+  white-space: nowrap;
+}
+
+.up-table thead th {
+  color: var(--t-text-muted);
+  font-weight: 600;
+  background: var(--t-surface-2);
+}
+
+.up-table tfoot th,
+.up-table tfoot td {
+  font-weight: 600;
+  border-bottom: none;
+}
+
+.up-agent {
+  font-weight: 400;
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.up-table .up-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.up-unknown {
+  color: var(--t-text-faint);
+  font-style: italic;
+}
+
+/* Fit the side panel (about 330px) without sideways scrolling. */
+.up-table {
+  table-layout: fixed;
+}
+.up-table th,
+.up-table td {
+  padding: var(--t-space-1) var(--t-space-2);
+}
+.up-table thead th {
+  white-space: normal;
+  line-height: 1.25;
+  vertical-align: bottom;
+}
+.up-table thead th:first-child {
+  width: 34%;
+}
+.up-table thead th:nth-child(2) {
+  width: 16%;
+}
+.up-table th[scope='row'] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.up-table tfoot td {
+  white-space: normal;
+}

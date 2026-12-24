@@ -1,0 +1,68 @@
+import type { Detection, Driver, TurnInput, TurnResult } from './types.js';
+import { AdapterError, abortError } from './types.js';
+
+const DIRECTIVE = /\[mock:(?:say ([^\]]*)|(loop)|(slow)|(fail))\]/;
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(abortError());
+    const t = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(abortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function chunks(text: string, n: number): string[] {
+  if (text.length <= 1) return [text];
+  const size = Math.max(1, Math.ceil(text.length / n));
+  const out: string[] = [];
+  for (let i = 0; i < text.length; i += size) out.push(text.slice(i, i + size));
+  return out;
+}
+
+/** Scriptable test agent. See "Mock agents" in docs/PROTOCOL.md. */
+export class MockDriver implements Driver {
+  readonly provider = 'mock' as const;
+
+  constructor(
+    private readonly chunkMs: number,
+    private readonly slowMs = 30_000,
+  ) {}
+
+  async detect(): Promise<Detection> {
+    return { available: true, reason: null, model: null };
+  }
+
+  async run(input: TurnInput): Promise<TurnResult> {
+    const m = DIRECTIVE.exec(input.trigger.text);
+    if (m?.[4]) {
+      await sleep(this.chunkMs, input.signal);
+      throw new AdapterError('mock failure');
+    }
+    if (m?.[3]) {
+      const steps = Math.max(1, Math.round(this.slowMs / 500));
+      // Sleep to fixed points from the start, so per-step overhead never adds up.
+      const start = Date.now();
+      for (let i = 0; i < steps; i++) {
+        await sleep(Math.max(0, start + ((i + 1) * this.slowMs) / steps - Date.now()), input.signal);
+        input.onDelta(i === 0 ? 'slow' : '.');
+      }
+      return { inputTokens: null, outputTokens: null };
+    }
+    let reply: string;
+    if (m?.[1] !== undefined) reply = m[1];
+    else if (m?.[2]) reply = `@${input.agentId === 'mock-a' ? 'mock-b' : 'mock-a'} [mock:loop]`;
+    else reply = 'echo: ' + input.trigger.text.replace(/@/g, '');
+    for (const part of chunks(reply, 4)) {
+      await sleep(this.chunkMs, input.signal);
+      input.onDelta(part);
+    }
+    return { inputTokens: null, outputTokens: null };
+  }
+}

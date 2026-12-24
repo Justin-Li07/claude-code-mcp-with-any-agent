@@ -1,0 +1,95 @@
+/*
+ * Tessera theme tokens. Every component (including src/features/*) should use these
+ * custom properties rather than raw colours, so light and dark stay in step.
+ */
+:root {
+  color-scheme: dark;
+  /* Surfaces */
+  --t-bg: #15161a;
+  --t-bg-sunken: #101114;
+  --t-surface: #1c1d22;
+  --t-surface-2: #24262c;
+  --t-surface-3: #2d3037;
+  --t-border: #33363e;
+  --t-border-strong: #464a54;
+  /* Text */
+  --t-text: #ece8e1;
+  --t-text-muted: #a6a29b;
+  --t-text-faint: #77746f;
+  --t-text-on-accent: #17130f;
+  /* Mosaic accents (the four tiles of the logo) */
+  --t-clay: #e2775a;
+  --t-sea: #3fa597;
+  --t-ochre: #e2b33f;
+  --t-iris: #7c86e0;
+  --t-accent: var(--t-clay);
+  --t-accent-hover: #ec8b70;
+  --t-accent-soft: rgba(226, 119, 90, 0.14);
+  /* Status */
+  --t-ok: #5fbf7f;
+  --t-busy: var(--t-ochre);
+  --t-danger: #ef6b6b;
+  --t-danger-soft: rgba(239, 107, 107, 0.12);
+  --t-warn: #e8b04a;
+  --t-warn-soft: rgba(232, 176, 74, 0.13);
+  --t-info-soft: rgba(124, 134, 224, 0.14);
+  /* Focus */
+  --t-focus: #8fb7ff;
+  --t-focus-ring: 0 0 0 2px var(--t-bg), 0 0 0 4px var(--t-focus);
+  /* Shape and type */
+  --t-radius-sm: 6px;
+  --t-radius: 10px;
+  --t-radius-lg: 16px;
+  --t-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  --t-font: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --t-font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, Consolas, monospace;
+  --t-text-sm: 0.8125rem;
+  --t-text-base: 0.9375rem;
+  --t-text-lg: 1.125rem;
+  /* Spacing */
+  --t-space-1: 4px;
+  --t-space-2: 8px;
+  --t-space-3: 12px;
+  --t-space-4: 16px;
+  --t-space-5: 24px;
+  --t-space-6: 32px;
+  /* Provider tile colours (our own palette, not vendor branding) */
+  --t-provider-claude: var(--t-clay);
+  --t-provider-gemini: var(--t-iris);
+  --t-provider-grok: var(--t-ochre);
+  --t-provider-grokbot: #c9a13a;
+  --t-provider-gpt: var(--t-sea);
+  --t-provider-mock: #8a8f99;
+  --t-provider-user: #5d6470;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --t-bg: #f7f4ef;
+    --t-bg-sunken: #efebe4;
+    --t-surface: #fffdf9;
+    --t-surface-2: #f3efe8;
+    --t-surface-3: #e9e4db;
+    --t-border: #e0dbd2;
+    --t-border-strong: #c9c2b6;
+    --t-text: #1f1d1a;
+    --t-text-muted: #5f5a52;
+    --t-text-faint: #8c867c;
+    --t-text-on-accent: #fffdf9;
+    --t-clay: #c4573a;
+    --t-sea: #237d71;
+    --t-ochre: #a87a12;
+    --t-iris: #4f5bc4;
+    --t-accent-hover: #ad4a30;
+    --t-accent-soft: rgba(196, 87, 58, 0.1);
+    --t-ok: #2f8a4c;
+    --t-danger: #c53b3b;
+    --t-danger-soft: rgba(197, 59, 59, 0.08);
+    --t-warn: #9a6a0c;
+    --t-warn-soft: rgba(168, 122, 18, 0.1);
+    --t-focus: #2f6fdf;
+    --t-shadow: 0 8px 30px rgba(40, 30, 20, 0.12);
+    --t-provider-grokbot: #8c6a14;
+  }
+}

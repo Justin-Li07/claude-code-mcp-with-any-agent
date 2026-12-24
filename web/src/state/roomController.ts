@@ -1,0 +1,151 @@
+import { ApiError, type Api } from '../api/client';
+import type { HubEvent, Task } from '../api/types';
+import { LiveSocket, type WebSocketCtor } from './liveSocket';
+import { applyEvent, applySnapshot, initialRoomState, prependOlder, upsertMessage, type RoomState } from './roomState';
+import { Store } from './store';
+
+export interface RoomControllerDeps {
+  api: Api;
+  /** Builds the WebSocket URL; `roomId` undefined means the app-wide feed. */
+  wsUrl: (roomId?: string) => string;
+  WebSocketImpl?: WebSocketCtor;
+  pageSize?: number;
+  delays?: number[];
+}
+
+let tempSeq = 0;
+
+/** Owns one room's live state: socket, sync, sending and paging. */
+export class RoomController {
+  readonly store: Store<RoomState>;
+  private socket: LiveSocket;
+  private readonly pageSize: number;
+
+  constructor(
+    readonly roomId: string,
+    private readonly deps: RoomControllerDeps,
+  ) {
+    this.pageSize = deps.pageSize ?? 50;
+    this.store = new Store(initialRoomState(roomId));
+    this.socket = new LiveSocket({
+      url: deps.wsUrl(roomId),
+      WebSocketImpl: deps.WebSocketImpl,
+      delays: deps.delays,
+      onOpen: () => this.sync(),
+      onEvent: (e) => this.onEvent(e),
+      onStatus: (conn, detail) =>
+        this.store.update((s) => {
+          if (s.deleted) return { ...s, conn: 'gone' };
+          if (conn === 'gone') return { ...s, conn, deleted: true };
+          return { ...s, conn, syncError: detail ?? (conn === 'live' ? null : s.syncError) };
+        }),
+    });
+  }
+
+  get state() {
+    return this.store.get();
+  }
+
+  start() {
+    this.socket.start();
+  }
+
+  dispose() {
+    this.socket.dispose();
+  }
+
+  private onEvent(e: HubEvent): boolean {
+    const { state, refetch } = applyEvent(this.store.get(), e);
+    this.store.set(state);
+    return refetch;
+  }
+
+  private async sync() {
+    const { api } = this.deps;
+    const id = this.roomId;
+    const [rooms, agents, messages, tasks, usage] = await Promise.all([
+      api.rooms(),
+      api.agents(),
+      api.messages(id, { limit: this.pageSize }),
+      api.tasks(id),
+      api.usage(id),
+    ]);
+    const room = rooms.find((r) => r.id === id);
+    if (!room) {
+      this.store.update((s) => ({ ...s, deleted: true, conn: 'gone' }));
+      return;
+    }
+    this.store.update((s) => applySnapshot(s, { room, agents, messages, tasks, usage, pageSize: this.pageSize }));
+  }
+
+  async loadOlder() {
+    const s = this.store.get();
+    if (s.loadingOlder || !s.hasMore || s.messages.length === 0) return;
+    this.store.set({ ...s, loadingOlder: true });
+    try {
+      const older = await this.deps.api.messages(this.roomId, { before: s.messages[0].id, limit: this.pageSize });
+      this.store.update((st) => prependOlder(st, older, this.pageSize));
+    } catch (err) {
+      this.store.update((st) => ({ ...st, loadingOlder: false }));
+      if (err instanceof ApiError && err.code === 'invalid_cursor') this.socket.resync();
+      throw err;
+    }
+  }
+
+  /** Send a user message. Shows a local bubble until the hub confirms it. */
+  async send(text: string, replyTo?: string) {
+    const tempId = `local-${++tempSeq}`;
+    this.store.update((s) => ({
+      ...s,
+      pending: [...s.pending, { tempId, text, state: 'sending', error: null, createdAt: new Date().toISOString() }],
+    }));
+    await this.deliver(tempId, text, replyTo);
+  }
+
+  async retry(tempId: string) {
+    const p = this.store.get().pending.find((x) => x.tempId === tempId);
+    if (!p) return;
+    this.store.update((s) => ({
+      ...s,
+      pending: s.pending.map((x) => (x.tempId === tempId ? { ...x, state: 'sending', error: null } : x)),
+    }));
+    await this.deliver(tempId, p.text);
+  }
+
+  discard(tempId: string) {
+    this.store.update((s) => ({ ...s, pending: s.pending.filter((x) => x.tempId !== tempId) }));
+  }
+
+  private async deliver(tempId: string, text: string, replyTo?: string) {
+    try {
+      const msg = await this.deps.api.sendMessage(this.roomId, replyTo ? { text, replyTo } : { text });
+      this.store.update((s) => ({
+        ...s,
+        pending: s.pending.filter((x) => x.tempId !== tempId),
+        messages: upsertMessage(s.messages, msg, 'created'),
+      }));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.store.update((s) => ({
+        ...s,
+        pending: s.pending.map((x) => (x.tempId === tempId ? { ...x, state: 'error', error: message } : x)),
+      }));
+    }
+  }
+
+  stop() {
+    return this.deps.api.stop(this.roomId);
+  }
+
+  async createTask(title: string, assigneeId?: string) {
+    const t = await this.deps.api.createTask(this.roomId, assigneeId ? { title, assigneeId } : { title });
+    this.onEvent({ type: 'task.updated', task: t });
+    return t;
+  }
+
+  async updateTask(id: string, patch: { title?: string; assigneeId?: string | null; status?: Task['status'] }) {
+    const t = await this.deps.api.updateTask(id, patch);
+    this.onEvent({ type: 'task.updated', task: t });
+    return t;
+  }
+}

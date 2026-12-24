@@ -1,0 +1,427 @@
+/**
+ * Adapters for the vendor agents. Each runs the vendor's official CLI, signed in by the owner
+ * with their subscription. Under "No paid usage" (docs/PROTOCOL.md) there is no API-key fallback:
+ * billing variables are removed from every CLI's environment (see billing.ts), and an agent is
+ * unavailable when its CLI reports an API-key or cloud-provider sign-in, or when the hub cannot
+ * tell how it is signed in. The sign-in is checked again in the room's folder before each turn,
+ * because project settings can change it. Flags follow the vendors' docs:
+ *  - Claude Code: https://code.claude.com/docs/en/headless , /cli-reference , /authentication
+ *  - Gemini CLI:  https://geminicli.com/docs/cli/headless , /get-started/authentication
+ *  - Codex CLI:   https://developers.openai.com/codex/noninteractive , /codex/auth
+ *  - Grok CLI:    https://docs.grok.com/build/cli/reference , /build/cli/headless-scripting
+ * No adapter passes a flag that bypasses the CLI's permission checks, and none reads a CLI's
+ * stored credentials. The prompt goes over stdin where the CLI supports it, so message text never
+ * appears on a command line.
+ */
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { Launch } from '../spawn.js';
+import { runQuick } from '../spawn.js';
+import { subscriptionEnv } from './billing.js';
+import { json, locate, runCliTurn, TextJoiner, type Env } from './cli.js';
+import type { Detection, Driver, TurnInput, TurnResult } from './types.js';
+import { AdapterError, isAbort } from './types.js';
+
+const SHIM_REASON = (name: string) =>
+  `${name} is installed as a Windows batch file that cannot be started safely. Reinstall it with npm`;
+
+function num(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function sum(...v: (number | null)[]): number | null {
+  const known = v.filter((x): x is number => x !== null);
+  return known.length ? known.reduce((a, b) => a + b, 0) : null;
+}
+
+abstract class VendorDriver implements Driver {
+  abstract readonly provider: 'claude' | 'gemini' | 'grok' | 'gpt';
+  abstract readonly label: string;
+  protected launch: Launch | null = null;
+  /** Default model when the agent has none set. */
+  protected model: string | null = null;
+  /** The hub's environment without any billing variable. Used for every CLI process. */
+  protected readonly env: Env;
+
+  constructor(env: Env) {
+    this.env = subscriptionEnv(env);
+  }
+
+  abstract detect(): Promise<Detection>;
+  /** Null when the CLI is signed in with the owner's subscription; otherwise a plain reason. */
+  protected abstract checkSignIn(launch: Launch, cwd: string): Promise<string | null>;
+  protected abstract runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult>;
+
+  async run(input: TurnInput): Promise<TurnResult> {
+    const launch = this.launch;
+    if (!launch) throw new AdapterError(`${this.label} is not available`);
+    const problem = await this.checkSignIn(launch, input.cwd);
+    if (problem) throw new AdapterError(problem, true);
+    return this.runCli(input, input.model ?? this.model, launch, this.env);
+  }
+
+  /** Locates the CLI and checks its sign-in. */
+  protected async detectCli(binary: string, name: string, model: string | null): Promise<Detection> {
+    const cli = locate(binary, this.env);
+    if (!cli) return this.no(`${name} is not installed`);
+    if (!cli.launch) return this.no(SHIM_REASON(name));
+    const problem = await this.checkSignIn(cli.launch, process.cwd());
+    if (problem) return this.no(problem);
+    this.launch = cli.launch;
+    this.model = model;
+    return { available: true, reason: null, model };
+  }
+
+  protected no(reason: string): Detection {
+    this.launch = null;
+    return { available: false, reason, model: null };
+  }
+}
+
+// Claude ---------------------------------------------------------------------------------------
+
+/** Reason for a `claude auth status` result, or null for a Claude subscription sign-in. */
+export function claudeSignInProblem(code: number | null, stdout: string): string | null {
+  if (code === 1) return 'Claude Code is not signed in. Run `claude` once and sign in with your Claude plan';
+  if (code !== 0) return 'Could not tell how Claude Code is signed in, so it is not used';
+  const method = json(stdout.trim())?.authMethod;
+  if (method === 'claude.ai' || method === 'oauth_token') return null;
+  if (method === 'api_key' || method === 'api_key_helper')
+    return 'Claude Code is set up to use an API key, which may be billed. Remove the key or apiKeyHelper from its settings and sign in with your Claude plan';
+  if (method === 'third_party')
+    return 'Claude Code is set up for a cloud provider such as Bedrock, Vertex AI or Foundry, which is billed. Remove that setting and sign in with your Claude plan';
+  if (method === 'none') return 'Claude Code is not signed in. Run `claude` once and sign in with your Claude plan';
+  return 'Could not tell how Claude Code is signed in, so it is not used';
+}
+
+export class ClaudeAdapter extends VendorDriver {
+  readonly label = 'Claude';
+  readonly provider = 'claude' as const;
+
+  detect(): Promise<Detection> {
+    return this.detectCli('claude', 'Claude Code', this.env.CLAUDE_MODEL || null);
+  }
+
+  protected async checkSignIn(launch: Launch, cwd: string): Promise<string | null> {
+    // `claude auth status` prints JSON and exits 0 when signed in. Only authMethod is read; the
+    // rest (which names the account) is discarded and never logged.
+    const st = await runQuick(launch, ['auth', 'status'], this.env, cwd);
+    return claudeSignInProblem(st.code, st.stdout);
+  }
+
+  protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
+    // Edit access: acceptEdits auto-accepts file edits in the working folder; other tools keep
+    // their normal checks. Read access: plan mode, Claude Code's read-only mode, which reads and
+    // analyses but does not change files or run commands, whatever the user's allow rules say.
+    args.push('--permission-mode', input.access === 'edit' ? 'acceptEdits' : 'plan');
+    // Web research: let its own WebSearch and WebFetch tools run without a prompt. This gives
+    // shell commands no network access; Bash still needs approval, which -p cannot give.
+    args.push('--allowedTools', 'WebSearch', 'WebFetch');
+    if (model) args.push('--model', model);
+    const out = new TextJoiner(input.onDelta);
+    let partial = false;
+    let result: TurnResult = { inputTokens: null, outputTokens: null };
+    let failure: string | null = null;
+    try {
+      await runCliTurn({
+        vendor: 'Claude Code',
+        launch,
+        args,
+        stdin: input.prompt,
+        env,
+        input,
+        onLine: (line) => {
+          const ev = json(line);
+          if (!ev) return;
+          if (ev.type === 'stream_event') {
+            const e = ev.event as { type?: string; delta?: { type?: string; text?: string }; content_block?: { type?: string } };
+            if (e?.type === 'content_block_start' && e.content_block?.type === 'text') out.block();
+            if (e?.type === 'content_block_delta' && e.delta?.type === 'text_delta' && e.delta.text) {
+              partial = true;
+              out.push(e.delta.text);
+            }
+          } else if (ev.type === 'assistant' && !partial && !ev.parent_tool_use_id) {
+            const content = (ev.message as { content?: { type: string; text?: string }[] })?.content ?? [];
+            for (const c of content) {
+              if (c.type === 'text' && c.text) {
+                out.block();
+                out.push(c.text);
+              }
+            }
+          } else if (ev.type === 'result') {
+            const u = (ev.usage ?? {}) as Record<string, unknown>;
+            result = {
+              inputTokens: sum(num(u.input_tokens), num(u.cache_creation_input_tokens), num(u.cache_read_input_tokens)),
+              outputTokens: num(u.output_tokens),
+            };
+            if (ev.is_error) failure = typeof ev.result === 'string' ? ev.result : 'Claude Code reported an error';
+            else if (!out.hasText && typeof ev.result === 'string') out.push(ev.result);
+          }
+        },
+      });
+    } catch (err) {
+      if (failure && !isAbort(err)) throw new AdapterError(`Claude Code: ${failure}`);
+      throw err;
+    }
+    if (failure) throw new AdapterError(`Claude Code: ${failure}`);
+    return result;
+  }
+
+}
+
+// Gemini ---------------------------------------------------------------------------------------
+
+export const GEMINI_CANNOT_TELL =
+  'Gemini CLI has no command that reports how it is signed in, so the hub cannot confirm it uses your Google sign-in rather than a paid API key or Vertex AI';
+
+export class GeminiAdapter extends VendorDriver {
+  readonly label = 'Gemini';
+  readonly provider = 'gemini' as const;
+
+  async detect(): Promise<Detection> {
+    const d = await this.detectCli('gemini', 'Gemini CLI', this.env.GEMINI_MODEL || null);
+    return d;
+  }
+
+  protected async checkSignIn(): Promise<string | null> {
+    // Gemini CLI documents no status command, and its sign-in is cached with its credentials,
+    // which the hub must not open. So it cannot be confirmed and is never used.
+    return GEMINI_CANNOT_TELL;
+  }
+
+  protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
+    // Headless mode: stdin carries the conversation and -p adds a fixed instruction after it.
+    const args = ['-p', 'Write your reply to the chat above.', '--output-format', 'stream-json'];
+    // Edit access: auto_edit approves file edits; shell tools keep their normal checks.
+    // Read access: plan, Gemini CLI's read-only mode.
+    args.push('--approval-mode', input.access === 'edit' ? 'auto_edit' : 'plan');
+    if (model) args.push('--model', model);
+    const out = new TextJoiner(input.onDelta);
+    let result: TurnResult = { inputTokens: null, outputTokens: null };
+    let failure: string | null = null;
+    try {
+      await runCliTurn({
+        vendor: 'Gemini CLI',
+        launch,
+        args,
+        stdin: input.prompt,
+        env,
+        input,
+        onLine: (line) => {
+          const ev = json(line);
+          if (!ev) return;
+          if (ev.type === 'message' && ev.role === 'assistant' && typeof ev.content === 'string') {
+            if (!ev.delta) out.block();
+            out.push(ev.content);
+          } else if (ev.type === 'error' && ev.severity === 'error') {
+            failure = String(ev.message ?? 'error');
+          } else if (ev.type === 'result') {
+            const s = (ev.stats ?? {}) as Record<string, unknown>;
+            result = { inputTokens: num(s.input_tokens), outputTokens: num(s.output_tokens) };
+            if (ev.status === 'error') failure = String((ev.error as { message?: string })?.message ?? 'error');
+          }
+        },
+      });
+    } catch (err) {
+      if (failure && !isAbort(err)) throw new AdapterError(`Gemini CLI: ${failure}`);
+      throw err;
+    }
+    if (failure) throw new AdapterError(`Gemini CLI: ${failure}`, /auth|sign in|log ?in|credential/i.test(failure));
+    return result;
+  }
+
+}
+
+// GPT (Codex CLI) ------------------------------------------------------------------------------
+
+/** Reason for a `codex login status` result, or null for a ChatGPT sign-in. */
+export function codexSignInProblem(code: number | null, output: string): string | null {
+  if (code === null) return 'Could not tell how Codex CLI is signed in, so it is not used';
+  if (code !== 0) return 'Codex CLI is not signed in. Run `codex login` and sign in with your ChatGPT plan';
+  if (/api key/i.test(output))
+    return 'Codex CLI is signed in with an API key, which is billed. Run `codex logout`, then `codex login` with your ChatGPT plan';
+  if (/logged in using chatgpt/i.test(output)) return null;
+  return 'Could not tell how Codex CLI is signed in, so it is not used';
+}
+
+/** Codex wraps API errors as JSON inside the message; show the inner message. */
+function codexMessage(raw: unknown): string {
+  const s = String(raw);
+  const inner = json(s) as { error?: { message?: string } } | null;
+  return inner?.error?.message ?? s;
+}
+
+/** Model slugs from `codex debug models` that are visible to the account, by priority. */
+export function visibleCodexModels(stdout: string): string[] {
+  const data = json(stdout.trim()) as { models?: { slug?: unknown; visibility?: unknown; priority?: unknown }[] } | null;
+  if (!data || !Array.isArray(data.models)) return [];
+  return data.models
+    .filter((m) => typeof m.slug === 'string' && m.visibility === 'list')
+    .sort((a, b) => (Number(a.priority) || 0) - (Number(b.priority) || 0))
+    .map((m) => m.slug as string);
+}
+
+/** The top-level `model` in Codex's config.toml, or null. */
+export function configuredCodexModel(env: Env): string | null {
+  const home = env.CODEX_HOME || path.join(env.USERPROFILE || env.HOME || os.homedir(), '.codex');
+  let text: string;
+  try {
+    text = readFileSync(path.join(home, 'config.toml'), 'utf8');
+  } catch {
+    return null;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) break; // top-level keys only
+    const m = line.match(/^\s*model\s*=\s*"([^"]+)"/);
+    if (m) return m[1]!;
+  }
+  return null;
+}
+
+export class GptAdapter extends VendorDriver {
+  readonly label = 'GPT';
+  readonly provider = 'gpt' as const;
+
+  async detect(): Promise<Detection> {
+    const d = await this.detectCli('codex', 'Codex CLI', this.env.CODEX_MODEL || null);
+    if (d.available && !this.model && this.launch) {
+      this.model = await this.usableDefaultModel(this.launch);
+      return { ...d, model: this.model };
+    }
+    return d;
+  }
+
+  /**
+   * When the model set in Codex's config.toml is not one the account can use, picks the first
+   * model `codex debug models` lists as visible. That command is not documented as stable, so
+   * any failure means "no information" and the CLI's own default is kept (returns null).
+   * Only the top-level `model` setting is read from config.toml, never credentials.
+   */
+  private async usableDefaultModel(launch: Launch): Promise<string | null> {
+    // The list is long (about 260 KB with descriptions), so allow plenty of output.
+    const st = await runQuick(launch, ['debug', 'models'], this.env, process.cwd(), 15_000, 4_000_000);
+    if (st.code !== 0) return null;
+    const visible = visibleCodexModels(st.stdout);
+    if (!visible.length) return null;
+    const configured = configuredCodexModel(this.env);
+    if (configured && visible.includes(configured)) return null;
+    return visible[0]!;
+  }
+
+  protected async checkSignIn(launch: Launch, cwd: string): Promise<string | null> {
+    // `codex login status` exits 0 when signed in and names the method (on stderr).
+    const st = await runQuick(launch, ['login', 'status'], this.env, cwd);
+    return codexSignInProblem(st.code, st.stdout + '\n' + st.stderr);
+  }
+
+  protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
+    // `codex exec` keeps its default read-only sandbox. `-` reads the prompt from stdin.
+    // Read access keeps the default read-only sandbox; edit access uses workspace-write.
+    const args = ['exec', '--json', '--cd', input.cwd, '--sandbox', input.access === 'edit' ? 'workspace-write' : 'read-only'];
+    // workspace-write also lets Codex write to the temp folders ($TMPDIR, which is %TEMP% on
+    // Windows, and /tmp) by default. Edit access means the project folder only, so exclude them.
+    if (input.access === 'edit') {
+      args.push('-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true');
+    }
+    // Codex refuses to run outside a Git repository (or a folder it trusts). Rooms may use any
+    // folder, so skip that check; the sandbox above is always set explicitly and stays on.
+    args.push('--skip-git-repo-check');
+    // Use the OpenAI provider with the ChatGPT sign-in, whatever config.toml says, so a custom
+    // paid provider set there is never used.
+    args.push('-c', 'model_provider="openai"');
+    // Web research with Codex's own search tool. This is separate from the sandbox's network
+    // access, which stays off.
+    args.push('--web-search', 'live');
+    if (model) args.push('--model', model);
+    args.push('-');
+    const out = new TextJoiner(input.onDelta);
+    let result: TurnResult = { inputTokens: null, outputTokens: null };
+    let failure: string | null = null;
+    try {
+      await runCliTurn({
+        vendor: 'Codex CLI',
+        launch,
+        args,
+        stdin: input.prompt,
+        env,
+        input,
+        onLine: (line) => {
+          const ev = json(line);
+          if (!ev) return;
+          const item = ev.item as { type?: string; text?: string } | undefined;
+          if (ev.type === 'item.completed' && item?.type === 'agent_message' && item.text) {
+            out.block();
+            out.push(item.text);
+          } else if (ev.type === 'turn.completed') {
+            const u = (ev.usage ?? {}) as Record<string, unknown>;
+            result = { inputTokens: num(u.input_tokens), outputTokens: num(u.output_tokens) };
+          } else if (ev.type === 'turn.failed') {
+            failure = codexMessage((ev.error as { message?: string })?.message ?? 'the turn failed');
+          } else if (ev.type === 'error') {
+            failure = String(ev.message ?? 'error');
+          }
+        },
+      });
+    } catch (err) {
+      if (failure && !isAbort(err)) throw new AdapterError(`Codex CLI: ${failure}`);
+      throw err;
+    }
+    if (failure) throw new AdapterError(`Codex CLI: ${failure}`);
+    return result;
+  }
+
+}
+
+// Grok (local Grok CLI) ------------------------------------------------------------------------
+
+export const GROK_EDIT_NOTE =
+  '\n\n_Grok CLI ran with its own default permission checks. It has no documented mode that approves only file edits, so the hub gave it no extra approval._';
+export const GROK_NO_READ_ONLY =
+  'Grok CLI has no documented read-only mode for non-interactive runs, so it cannot run in a read-only room. Give the room edit access, or ask a Grok Bot instead';
+export const GROK_CANNOT_TELL =
+  'Grok CLI has no documented command that reports how it is signed in, so the hub cannot confirm it uses your Grok subscription rather than a paid API key';
+
+const GROK_PROMPT_MAX = 24_000; // the Windows command line is limited to 32,767 characters
+
+export class GrokAdapter extends VendorDriver {
+  readonly label = 'Grok';
+  readonly provider = 'grok' as const;
+
+  detect(): Promise<Detection> {
+    return this.detectCli('grok', 'Grok CLI', this.env.GROK_MODEL || null);
+  }
+
+  protected async checkSignIn(): Promise<string | null> {
+    return GROK_CANNOT_TELL;
+  }
+
+  override async run(input: TurnInput): Promise<TurnResult> {
+    if (input.access === 'read') throw new AdapterError(GROK_NO_READ_ONLY);
+    return super.run(input);
+  }
+
+  protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
+    // `grok -p` takes the prompt as an argument. It is passed as one array element, never through
+    // a shell, and a batch-file install is refused in detect().
+    const prompt = input.prompt;
+    if (prompt.length > GROK_PROMPT_MAX)
+      throw new AdapterError(`The conversation is too long for Grok CLI, which takes it on the command line (at most ${GROK_PROMPT_MAX.toLocaleString('en-US')} characters). Save long work as a file and name it instead`);
+    const args = ['-p', prompt, '--output-format', 'plain', '--no-auto-update'];
+    if (model) args.push('--model', model);
+    // Grok CLI documents no per-run mode that allows file edits but keeps other checks, so it
+    // always runs with its default permissions and says so when the room allows edits.
+    await runCliTurn({
+      vendor: 'Grok CLI',
+      launch,
+      args,
+      env,
+      input,
+      onLine: (line) => input.onDelta(line + '\n'),
+    });
+    input.onDelta(GROK_EDIT_NOTE);
+    return { inputTokens: null, outputTokens: null };
+  }
+
+}

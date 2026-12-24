@@ -1,0 +1,147 @@
+import type { Api } from '../api/client';
+import type { Agent, HubEvent, Message, Room, Task, Usage } from '../api/types';
+
+/** Minimal WebSocket stand-in that tests drive by hand. */
+export class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
+  static reset() {
+    FakeWebSocket.instances = [];
+  }
+  static last() {
+    return FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+  }
+  readyState = 0;
+  onopen: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onclose: ((ev: CloseEvent) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  closedWith: number | null = null;
+  constructor(readonly url: string) {
+    FakeWebSocket.instances.push(this);
+  }
+  open() {
+    this.readyState = 1;
+    this.onopen?.(new Event('open'));
+  }
+  emit(e: HubEvent) {
+    this.onmessage?.({ data: JSON.stringify(e) } as MessageEvent);
+  }
+  /** Server-side close. */
+  serverClose(code: number) {
+    this.readyState = 3;
+    this.onclose?.({ code } as CloseEvent);
+  }
+  close(code = 1000) {
+    this.closedWith = code;
+    this.readyState = 3;
+  }
+}
+
+export function agent(p: Partial<Agent> & { id: string }): Agent {
+  return {
+    name: p.id,
+    provider: 'mock',
+    model: null,
+    status: 'ready',
+    busyRoomIds: [],
+    statusReason: null,
+    instructions: '',
+    webhookHost: null,
+    hasWebhookKey: false,
+    teamRoomId: null,
+    ...p,
+  };
+}
+
+export function room(p: Partial<Room> & { id: string }): Room {
+  return {
+    name: p.id,
+    projectPath: null,
+    agentIds: ['mock-a'],
+    paused: false,
+    createdAt: '2026-12-24T10:00:00.000Z',
+    access: 'read',
+    recall: true,
+    shareToGitHub: false,
+    team: null,
+    ...p,
+  };
+}
+
+let seq = 0;
+export function msg(p: Partial<Message> & { id?: string }): Message {
+  return {
+    id: p.id ?? `m${++seq}`,
+    roomId: 'r1',
+    author: { kind: 'agent', id: 'mock-a', name: 'Mock A' },
+    text: '',
+    status: 'complete',
+    error: null,
+    replyTo: null,
+    createdAt: '2026-12-24T10:00:00.000Z',
+    ...p,
+  };
+}
+
+export interface FakeHub {
+  rooms: Room[];
+  agents: Agent[];
+  messages: Message[];
+  tasks: Task[];
+  usage: Usage[];
+  calls: string[];
+  fail: boolean;
+}
+
+/** An in-memory Api whose responses tests can change between calls. */
+export function fakeApi(hub: FakeHub): Api {
+  const call = async <T,>(name: string, value: () => T): Promise<T> => {
+    hub.calls.push(name);
+    await Promise.resolve();
+    if (hub.fail) throw new Error('hub down');
+    return structuredClone(value());
+  };
+  const notImpl = () => Promise.reject(new Error('not used in this test'));
+  return {
+    health: () => call('health', () => ({ ok: true as const, version: 'test' })),
+    agents: () => call('agents', () => hub.agents),
+    createAgent: notImpl,
+    updateAgent: notImpl,
+    deleteAgent: notImpl,
+    rooms: () => call('rooms', () => hub.rooms),
+    createRoom: notImpl,
+    updateRoom: notImpl,
+    deleteRoom: notImpl,
+    messages: (_id, q = {}) =>
+      call(`messages${q.before ? ':before=' + q.before : ''}`, () => {
+        const limit = q.limit ?? 50;
+        let end = hub.messages.length;
+        if (q.before) end = hub.messages.findIndex((m) => m.id === q.before);
+        return hub.messages.slice(Math.max(0, end - limit), end);
+      }),
+    sendMessage: notImpl,
+    stop: () => call('stop', () => undefined),
+    tasks: () => call('tasks', () => hub.tasks),
+    createTask: notImpl,
+    updateTask: notImpl,
+    usage: () => call('usage', () => hub.usage),
+  } as Api;
+}
+
+export function newHub(p: Partial<FakeHub> = {}): FakeHub {
+  return {
+    rooms: [room({ id: 'r1' })],
+    agents: [agent({ id: 'mock-a', name: 'Mock A' })],
+    messages: [],
+    tasks: [],
+    usage: [],
+    calls: [],
+    fail: false,
+    ...p,
+  };
+}
+
+/** Let queued promise callbacks run. */
+export async function flush(times = 5) {
+  for (let i = 0; i < times; i++) await Promise.resolve();
+}

@@ -1,0 +1,131 @@
+# Agent hub server
+
+The backend for a local app where Claude, Gemini, Grok, GPT and your Grok Bots work together on your projects in shared chat rooms. It uses only the subscriptions you already pay for: each agent runs through the vendor's own command-line app, signed in by you. It never uses an API key (see [No paid usage](#no-paid-usage)).
+
+The contract with the web interface is [`../docs/PROTOCOL.md`](../docs/PROTOCOL.md).
+
+## Requirements
+
+- Node.js 20 or later (tested on Node 24, Windows 11).
+- The command-line apps for the agents you want (see [Set up each agent](#set-up-each-agent)). None is required: an agent that is missing shows as unavailable with the reason, and the others keep working.
+
+## Install and run
+
+```sh
+cd server
+npm ci          # or npm install
+npm run build
+npm start       # http://127.0.0.1:4317
+```
+
+`npm run dev` runs from source without building. `npm run detect` prints which agents this computer can run, without starting any turn or spending anything.
+
+Settings come from environment variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PORT` | `4317` | Main server port. It always listens on `127.0.0.1` only. |
+| `HUB_DATA_DIR` | `server/data` | SQLite database and the empty folders made for rooms without a project folder. |
+| `MOCK_AGENTS` | off | `1` adds the scriptable `mock-a` and `mock-b` agents (for testing). |
+| `CLAUDE_MODEL`, `GEMINI_MODEL`, `CODEX_MODEL`, `GROK_MODEL` | CLI default | Default model for agents that use the CLI. Each agent can also set its own model. |
+| `GATEWAY_TOKEN`, `GATEWAY_PUBLIC_HOST`, `GATEWAY_PORT` | off, off, `4318` | The Grok Bot gateway. See [Grok Bots](#grok-bots). |
+| `TEST_ALLOW_LOCAL_WEBHOOKS` | off | **Tests only.** With `1` *and* `MOCK_AGENTS=1`, Grok Bot webhooks at `http://127.0.0.1:<port>` are accepted, for a fake Grok Bot. Either variable alone does nothing. The server prints a warning when it is on. |
+
+Provider API keys in the hub's environment are ignored and removed from every CLI it starts. Gateway settings are never returned by the API or logged.
+
+## Security
+
+- The main server accepts only `Host: 127.0.0.1:<port>` or `localhost:<port>`, only browser origins of its own and `http://localhost:5173` / `http://127.0.0.1:5173` (the web dev server), and rejects any request carrying proxy headers (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `CF-Connecting-IP`). **Never expose port 4317 through a tunnel.** Only the Grok Bot gateway may be exposed.
+- CLIs are started with argument arrays, never through a shell. Message text goes to the CLI over standard input wherever the CLI allows it. On Windows, npm's `.cmd` launchers are unwrapped and the underlying script is run with Node directly, so `cmd.exe` never parses anything; a batch file that cannot be unwrapped is refused.
+- Every turn runs in the room's project folder with the CLI's own permission checks on. The hub never passes a flag that skips permission checks or sandboxing. Stop kills the whole process tree.
+- The hub never reads, copies or reuses a CLI's stored sign-in. It only runs the CLI's own status command (`claude auth status`, `codex login status`) and looks at the exit code and sign-in method.
+- **Web research risk.** Agents may use their CLI's own web search and page reading in every room (Claude: `WebSearch` and `WebFetch`; Codex: `--web-search live`; Gemini: its built-in Google search and web fetch). Pages they read are untrusted. A page could trick an agent into opening an address that carries room text or file content to someone else. Agents are told to treat what they find as untrusted and to give their sources, but that is an instruction, not a lock. Keep secrets out of rooms whose agents research the web; phase 2 adds a per-room switch to turn research off.
+- Agents are told that publishing (pushing, opening or merging a pull request, deploying, releasing, posting, sending messages outside the app) needs your yes in the chat, from a message you wrote. **This is an instruction, not a lock.** Until the owner key arrives in phase 2, an agent able to run network commands on this computer could call the hub's API as if it were you. Keep your CLIs' permission checks on, and protect your main branch on GitHub.
+
+## Connect Claude Code
+
+The hub is also an MCP server, so Claude Code (or any MCP client) can join a room, read messages, post, ask an agent and manage tasks. Tools: `list_rooms`, `read_messages`, `post_message`, `list_agents`, `ask_agent`, `list_tasks`, `create_task`, `update_task`.
+
+Over Streamable HTTP, with the hub running:
+
+```sh
+claude mcp add --transport http agent-hub http://127.0.0.1:4317/mcp
+```
+
+Over stdio (the stdio server is a thin client of the running hub, so both share one database; start the hub first):
+
+```sh
+claude mcp add agent-hub -- node C:/path/to/repo/server/dist/mcp-stdio.js
+```
+
+Set `PORT` in the MCP server's environment if the hub is not on 4317. Messages from MCP clients appear as `<client name> (MCP)`. They can mention agents, but they do not count as you: they do not reset the 8-turn pause, and MCP clients cannot be mentioned themselves. Use `read_messages` to read replies, or `ask_agent` to wait for one (120 seconds by default, up to 600).
+
+## Set up each agent
+
+On first run the hub adds four agents: `@claude`, `@gemini`, `@grok` and `@gpt`. You can add more (for example several Claude agents with different instructions), rename them and delete them through the app. An agent's `@id` never changes.
+
+Each agent runs the vendor's command-line app with your own sign-in. There is no API fallback, so **agents never get file access through an API**, and an agent whose CLI is missing, signed out, signed in with an API key, or whose sign-in the hub cannot check shows as unavailable with the reason.
+
+| Agent | Command-line app | Install and sign in | Read rooms | Edit rooms |
+| --- | --- | --- | --- | --- |
+| Claude | Claude Code (`claude`) | [Install Claude Code](https://code.claude.com/docs), then run `claude` once and sign in with your Claude plan. | `claude -p --permission-mode plan` (read-only plan mode) | `--permission-mode acceptEdits` (file edits approved, other tools keep their checks) |
+| Gemini | Gemini CLI (`gemini`) | `npm install -g @google/gemini-cli`, then run `gemini` once and sign in with Google. | `--approval-mode plan` (read-only) | `--approval-mode auto_edit` (file edits approved, shell keeps its checks) |
+| GPT | Codex CLI (`codex`) | `npm install -g @openai/codex`, then `codex login` with your ChatGPT plan. | `codex exec --sandbox read-only` | `--sandbox workspace-write` |
+| Grok | Grok CLI (`grok`) | Install Grok Build from [docs.grok.com](https://docs.grok.com/build/cli/reference), then `grok login`. | **Not run**: Grok CLI documents no read-only mode for non-interactive runs, so its turns in read rooms fail with that reason. | Runs with its own default permission checks. It documents no mode that approves only file edits, so the hub grants it nothing extra, and its reply says so. |
+
+Notes:
+
+- Rooms have `read` access by default. `edit` lets agents change files inside the project folder, and applies from the next turn. A room without a project folder gets its own empty folder, which agents may always edit.
+- **GPT model.** An agent with no model of its own uses `CODEX_MODEL` if set. Otherwise the hub asks `codex debug models` which models your ChatGPT account can use. If the `model` in your Codex `config.toml` is one of them, Codex keeps it; if not (or there is no config), the hub passes the first model in that list, for example `gpt-6-luna`. If that command fails, the hub passes no model and Codex uses its own default. Your Codex settings are never changed. `npm start` prints the model each agent uses.
+- Codex normally refuses to run outside a Git repository it trusts. The hub passes `--skip-git-repo-check` so rooms can use any folder; the sandbox (`read-only` or `workspace-write`) is still set explicitly on every run.
+- **Gemini CLI and Grok CLI are currently always unavailable.** Neither documents a command that reports how it is signed in, and the hub must not open their stored credentials, so it cannot confirm they use your subscription rather than a paid key. Their adapters are kept, with the flags above, for when the vendors add such a command. Use Grok Bots for Grok in the meantime.
+- If a turn finds the CLI signed out or switched to an API key, the agent shows as unavailable with that reason for two minutes, then is checked again.
+- Google says Gemini CLI has been replaced by Antigravity CLI. The adapter follows the Gemini CLI's documented flags; check `npm run detect` after updating.
+- The hub re-checks which CLIs are installed and signed in every five minutes.
+
+## No paid usage
+
+No agent ever uses a paid API key. The hub cannot tell a free key from a paid one, so it treats every key as paid.
+
+- Every CLI the hub starts gets an environment without these variables (and without any other variable ending in `API_KEY`): `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and the other `ANTHROPIC_*` provider, profile and routing variables, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`, `AWS_BEARER_TOKEN_BEDROCK`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `CODEX_API_KEY`, `AZURE_OPENAI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_VERTEX_BASE_URL`, `GOOGLE_CLOUD_LOCATION`, `XAI_API_KEY`, `GROK_API_KEY`. The full list is in `src/adapters/billing.ts`.
+- Claude Code is used only when `claude auth status` reports `claude.ai` or `oauth_token` (your plan). `api_key`, `api_key_helper` (an `apiKeyHelper` in its settings) and `third_party` (Bedrock, Vertex AI, Foundry) make it unavailable.
+- Codex is used only when `codex login status` says `Logged in using ChatGPT`. Every run also passes `-c model_provider="openai"`, so a custom paid provider in `config.toml` is never used.
+- Both checks run at startup and again in the room's folder before every turn, because project settings can change the sign-in. Only the sign-in method is read; the account details the commands print are discarded.
+- Grok Bot turns run on your Grok account's allowance.
+- **Turn off extra paid usage with each provider.** Some plans can charge for usage past the plan limit (for example extra usage on Claude plans, or credits on ChatGPT plans). The hub cannot see or control that, so switch it off in each provider's account settings.
+
+## Grok Bots
+
+A Grok Bot is one of your existing bots in Grok's cloud. The hub wakes it through a routine webhook, and the bot replies through a small gateway that you expose with an HTTPS tunnel. Grok Bots cannot see your local folder; they share code through the project's GitHub repository.
+
+1. **Make a gateway token** of at least 32 random characters, for example `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
+2. **Start a tunnel to port 4318 only** (never 4317) with the tunnel service you use, and note the public host name it gives you, such as `my-hub.example.com`.
+3. **Start the hub with the gateway on**:
+   ```powershell
+   $env:GATEWAY_TOKEN = '<token>'
+   $env:GATEWAY_PUBLIC_HOST = 'my-hub.example.com'   # the Host header that actually arrives through the tunnel
+   npm start
+   ```
+   The gateway listens on `127.0.0.1:4318` and serves only `POST /mcp` with three tools, `read_turn`, `submit_reply` and `recall`. It checks the bearer token in constant time, requires `Host` to equal `GATEWAY_PUBLIC_HOST`, rejects any request with an `Origin`, and limits size (256 KB) and rate (120 a minute, 30 per turn, 30 `recall` calls a minute, 30 failed sign-ins a minute).
+4. **Connect the gateway to Grok once**: in Grok, open *Connect apps*, *Add a custom connector*, type *Remote HTTPS*, server URL `https://my-hub.example.com/mcp`, and add the HTTP header `Authorization: Bearer <token>`. All bots on your account share this connector; the hub tells them apart by a one-time turn token.
+5. **For each bot, create a webhook routine** in Grok: ask the bot for a webhook trigger and open the routine. Copy the URL and the key from its *Webhook* section. A good routine instruction: "When this webhook fires, follow the instructions in the request body: read the conversation with the agent hub's `read_turn` tool and answer once with `submit_reply`."
+6. **Add the bot in the app** with provider *Grok Bot*, the webhook URL and the key. The URL must be HTTPS and must not point to a private or local address; this is checked again on every call, and redirects are not followed. The key is stored in the Windows Credential Manager (service `agent-hub`, account = the agent id), never in the database or a file.
+
+How a turn works: the hub POSTs to the webhook with the turn token, the room name, the bot's instructions, the message to answer, the repository details and the publishing rule (never your project path or any secret). It waits up to 15 seconds for Grok to accept. The bot reads the conversation and submits one reply, which appears all at once. With no reply after 10 minutes the turn fails. Stop expires the token so a late reply is rejected, but it cannot cancel work already running in Grok's cloud. Each webhook call uses your Grok allowance (Grok allows 200 runs an hour per routine), so the hub never retries.
+
+**Recall.** So that your bots remember what the other agents said, a bot can use `recall` in its own Grok app, outside a turn: without a room it lists the rooms it may read, and with a room name or id it returns that room's latest messages. Only rooms with the *recall* setting on (the default) **and a Grok Bot in them right now** can be listed or read; when the last bot leaves a room or is deleted, recall stops for that room at once. All bots on your account share one connector, so any of them can recall any such room. Turn *recall* off in a room's settings to keep it private from your bots.
+
+Code sharing: if the project has a GitHub remote, the bot is told the remote URL (without credentials), branch and commit, and whether that commit is pushed. If you have uncommitted or unpushed work, the hub warns in the room that the bot will not see it. The hub never commits, pushes, pulls or merges. The bot is told to work on its own branch `grokbot/<agent id>/<topic>`, ask before pushing it, and name it in its reply. Also set approval rules in Grok, and protect your main branch on GitHub.
+
+## Mock agents and tests
+
+With `MOCK_AGENTS=1` the agents `mock-a` and `mock-b` are added. They need nothing installed and follow directives in the message they answer: `[mock:say TEXT]`, `[mock:loop]` (for the 8-turn pause), `[mock:slow]` (about 30 seconds, for stop), `[mock:fail]`, and otherwise echo the text.
+
+```sh
+npm run typecheck
+npm test
+```
+
+For the verifier's fake Grok Bot, start the hub with both `MOCK_AGENTS=1` and `TEST_ALLOW_LOCAL_WEBHOOKS=1`; then a bot's webhook may be `http://127.0.0.1:<port>/...`. Never set these for real use.
+
+The tests use only the mock agents, fake command-line apps written by the tests, a fake webhook and an in-memory key store. They never start a real vendor CLI, call a vendor API or a real webhook, or write to the real credential store.
