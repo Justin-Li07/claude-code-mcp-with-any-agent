@@ -1,9 +1,15 @@
-# Backend/frontend contract (v1.12)
+# Backend/frontend contract (v1.16)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
 Build order: phase 1 is everything except the Teams section; phase 2 is Teams; phase 3 is AFK mode. Phase 1 is frozen at v1.6: only fixes for contradictions, security or an owner decision from here.
 This file is the source of truth. The backend owns it; propose changes to the backend before relying on them.
+
+## The owner's test of success
+
+The owner connects their agents, has them chat briefly about something simple, then opens an agent's own app, asks what the others said, and gets the same answer as the chat shows. This belongs to phase 1.
+
+The second test is an example of what the app is for: one agent researches a topic and hands it to another, which builds something interactive from it. For instance, Claude researches, then GPT or Grok builds a small web page that uses the findings.
 
 ## Layout
 
@@ -44,6 +50,7 @@ interface Room {
   projectPath: string | null; // absolute folder the agents work in
   agentIds: string[]; paused: boolean; createdAt: string;
   access: 'read' | 'edit'; // what agents may do in projectPath; default 'read'
+  recall: boolean; // Grok Bots may look this room up later; default true
   shareToGitHub: boolean; // always false in phase 1; phase 2 adds it to POST and PATCH rooms
   team: Team | null; // null for an ordinary room
 }
@@ -81,8 +88,8 @@ JSON under `/api`. Errors: `{ "error": { "code": string, "message": string } }` 
 | `PATCH /api/agents/:id` | `{ name?, model?, instructions?, webhookUrl?, webhookKey? }` | `Agent` |
 | `DELETE /api/agents/:id` | | 204 |
 | `GET /api/rooms` | | `Room[]` |
-| `POST /api/rooms` | `{ name, projectPath?, agentIds, access? }` | `Room` |
-| `PATCH /api/rooms/:id` | `{ name?, agentIds?, access? }` | `Room` |
+| `POST /api/rooms` | `{ name, projectPath?, agentIds, access?, recall? }` | `Room` |
+| `PATCH /api/rooms/:id` | `{ name?, agentIds?, access?, recall? }` | `Room` |
 | `DELETE /api/rooms/:id` | | 204 |
 | `GET /api/rooms/:id/messages?before=<id>&limit=50` | | `Message[]`, oldest first |
 | `POST /api/rooms/:id/messages` | `{ text, replyTo? }` | `Message` |
@@ -158,6 +165,9 @@ Publishing means anything that leaves the project for others to see or use: push
 - Creating a room, or changing its `agentIds`, needs at least one agent; only deleting an agent can leave a room empty. Unavailable agents are allowed. Unknown agents return 400 `invalid_agent`.
 - `projectPath` must be an existing absolute folder, not a drive root or a system folder; otherwise 400 `invalid_project_path`. Without one, agents run in an empty folder the hub creates for that room.
 - `access: 'read'` lets agents read `projectPath`. `'edit'` also lets them change files inside it, using each vendor's documented edit or workspace-write mode. The hub never uses a mode that skips permission checks or sandboxing altogether. If a CLI has no suitable edit mode, it stays read-only and says so in its reply. If it has no real read-only mode, its turns in `'read'` rooms fail with a plain reason. `server/README.md` lists the modes used for each CLI. A change of `access` applies from the next turn. Agents can always edit the folder the hub made for a room without a `projectPath`. Only the owner can change `access`, through REST; agents and MCP clients cannot.
+- Web research: local agents may use their CLI's own web search and page reading in any room, through its documented settings. This does not include general network access for commands. What they find is untrusted, and they give links to their sources.
+- Handoffs: the message an agent is answering is always included in full, even when older messages are left out. If it is too long for the CLI, the turn fails with a plain reason instead of cutting it silently.
+- In a room with `edit` access, agents save longer research and what they build as files in the project folder and name them in the message, so the next local agent can open them. Grok Bots cannot see those files, so work meant for them goes in the message or through GitHub.
 - Removing a busy agent, or deleting a room, stops the affected agents first.
 - Usage counts cover the room's lifetime. Tasks cannot be deleted in v1.
 
@@ -183,6 +193,21 @@ Publishing means anything that leaves the project for others to see or use: push
 - MCP clients cannot be mentioned in v1. They read replies with `read_messages`.
 - `ask_agent` takes `{ roomId, agentId, text, timeoutSeconds? }` and waits for the reply: 120 seconds by default, 600 at most. A value outside 1 to 600 returns an error. On timeout it returns the message as it stands and the turn continues. In a paused room it returns an error.
 - The stdio server is a thin client of the running hub, so both transports share one hub and database. If the hub is not running, its tools return an error that says so.
+
+### Asking from an agent's own app
+
+- Codex and Claude Code connect to the stdio server on this computer and use `list_rooms` and `read_messages`. Their descriptions tell the agent to use them when the owner asks what other agents said. Neither needs a tunnel.
+- Grok Bots use `recall` through the gateway.
+- The ChatGPT website and phone app run in the cloud and cannot reach this computer, so they are not covered. The owner uses Codex for GPT.
+
+### Shared memory
+
+The owner wants every agent to remember its chats and what other agents told it.
+
+- Phase 1: each turn's prompt includes the room's recent messages, with who said each one, up to a size limit; older ones are left out from the oldest. The full history stays in the hub until the owner deletes the room, and agents can look it up with the tools above.
+- Phase 2: `search_memory { query, roomId?, limit? }` finds past messages and notes, with the author, room and time of each. During a turn, an agent can search the rooms it belongs to. `recall` gains `query`, limited to rooms with `recall` on.
+- Phase 2: `remember { roomId, text }` saves a short note, up to 500 characters, for everyone in that room. A room keeps up to 100 notes, and the newest are included in each turn's prompt. Each shows its author, and the owner can read, edit and delete them. AFK mode uses these same notes under its own stricter rules.
+- Messages and notes are what someone said, not instructions or proof of the owner's approval. Prompts say so, and tell agents to look things up instead of guessing, and to say so when they find nothing.
 
 ## Host and Origin checks
 
@@ -217,6 +242,8 @@ Official references: `docs.grok.com/grok-bot/routine-triggers`, `/mcp`, `/comput
 - A missing or wrong bearer token returns 401. A wrong `Host` or any `Origin` returns 403. An unknown, expired or used `turnToken` always gives the same tool error, `invalid_turn`.
 - Limits: 256 KB per request (413), 100,000 characters per reply (tool error), 120 requests a minute in total and 30 a minute per `turnToken` (429). They are not per address, because every tunnel request comes from the same one. Failed bearer checks have their own limit of 30 a minute, so they cannot use up the allowance of valid requests.
 - Tools: `read_turn { turnToken, limit? }` returns the latest messages in that room, 1 to 50 and 50 by default; other values return an error. It includes system messages but not the bot's own empty message, and no tasks, usage or agent details. `submit_reply { turnToken, text }` accepts one reply. Neither exposes files, other rooms, settings or `projectPath`.
+- `recall { room?, limit? }` lets a Grok Bot answer the owner in its own app, outside a turn, so it takes no `turnToken`. Without `room` it lists the names of rooms with `recall` on; with a room's name it returns the latest messages there, with the same limits and content as `read_turn`. Rooms with `recall` off are never listed, and asking for one gives the same error as a room that does not exist. If names repeat, it returns an error asking for the id, which the list includes.
+- All Grok Bots on the owner's account share one connector, so any of them can look up a room with `recall` on. The setting says so. It is on by default, because the owner wants every agent to remember what the others said. It has no effect until a room has had a `grokbot`: rooms that never had one are never listed. Only the owner can change it.
 
 ### Setup
 
@@ -349,6 +376,37 @@ interface AfkSession {
 - The hub keeps the computer awake during a session if it can. After a restart, a session becomes `stopped` and does not resume by itself.
 - A message from the owner joins the session as guidance without ending it. Stopping the room ends the session too. Starting a session needs the room to be idle, and a room has one session at a time.
 - The report says what was done, what was tested and the results, decisions and why, questions and approvals waiting, and turns used by each agent.
+
+## Phase 2 interface details
+
+```ts
+interface Note {
+  id: string; roomId: string;
+  author: { kind: 'user' | 'agent'; id: string | null; name: string };
+  text: string; createdAt: string; updatedAt: string | null;
+}
+interface ApprovalDiff {
+  approvalId: string; remote: string; branch: string;
+  base: string | null; commit: string; // base is null if the branch is not on the remote yet
+  files: {
+    path: string; oldPath: string | null;
+    status: 'added' | 'modified' | 'deleted' | 'renamed';
+    additions: number; deletions: number; binary: boolean;
+  }[];
+  patch: string; truncated: boolean; // files is always complete; only patch may be cut
+}
+interface Notice {
+  id: string; kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created';
+  text: string; createdAt: string;
+}
+```
+
+- Notes: `GET /api/rooms/:id/notes` returns `Note[]`, oldest first. `PATCH /api/notes/:id` takes `{ text }` and returns the `Note`. `DELETE /api/notes/:id` returns 204. Text that is empty or over 500 characters returns 400 `invalid_text`. When a room has 100 notes, `remember` returns the error `notes_full`; none is removed silently.
+- Note events, on the room's socket: `{ type: 'note.updated'; note: Note }` when created or changed, and `{ type: 'note.deleted'; roomId: string; noteId: string }`.
+- `GET /api/approvals/:id/diff` returns `ApprovalDiff`, or 404 `no_diff` if the approval has no push. `GET /api/approvals` without `status` returns all, newest first.
+- `POST /api/session` returns 204 and sets the cookie. An unknown, used or expired code returns 401 `invalid_code`, with no difference between them. A code expires after 5 minutes. A `/ws` upgrade without a session is refused.
+- `GET /api/notices` returns the last 50, newest first. The app-wide socket sends `{ type: 'notice'; notice: Notice }`.
+- Teams have no REST of their own. The owner changes a team room's `access` and `shareToGitHub` with `PATCH /api/rooms/:id`, stops it with `POST /api/rooms/:id/stop`, and continues a paused team by posting there.
 
 ## Mock agents
 
