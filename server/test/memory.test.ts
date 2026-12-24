@@ -50,7 +50,7 @@ describe('notes', () => {
     expect(edited.updatedAt).not.toBeNull();
     expect((await t.api('DELETE', `/api/notes/${notes[0]!.id}`)).status).toBe(204);
     await sock.waitFor((e) => e.type === 'note.deleted' && e.noteId === notes[0]!.id);
-    expect((await t.api('GET', `/api/rooms/${room.id}/notes`, undefined, { cookie: '' })).status).toBe(401);
+    expect((await t.api('GET', `/api/rooms/${room.id}/notes`, undefined, { authorization: '' })).status).toBe(401);
 
     // The newest notes go into each prompt, marked as notes rather than instructions.
     const remaining = (await t.api<Note[]>('GET', `/api/rooms/${room.id}/notes`)).body;

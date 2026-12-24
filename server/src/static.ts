@@ -22,19 +22,25 @@ const TYPES: Record<string, string> = {
   '.webmanifest': 'application/manifest+json',
 };
 
-/** Content-Security-Policy for the web app: everything from this origin, live events over its own WebSocket. */
+/**
+ * Content-Security-Policy for the web app. The page holds the session token, so only its own
+ * scripts run (no inline script or eval), it connects only to its own HTTP and WebSocket address,
+ * and images, fonts and styles come only from itself: nothing in a message loads from another
+ * site by itself. Inline style attributes stay allowed for the interface; they cannot run code.
+ */
 export function contentSecurityPolicy(port: number): string {
   return [
-    "default-src 'self'",
+    "default-src 'none'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
-    "font-src 'self' data:",
-    `connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}`,
+    "font-src 'self'",
+    "manifest-src 'self'",
+    `connect-src http://127.0.0.1:${port} ws://127.0.0.1:${port} http://localhost:${port} ws://localhost:${port}`,
     "object-src 'none'",
     "base-uri 'none'",
+    "form-action 'none'",
     "frame-ancestors 'none'",
-    "form-action 'self'",
   ].join('; ');
 }
 

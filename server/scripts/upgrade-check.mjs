@@ -86,11 +86,11 @@ async function stopHub(h) {
   await exited;
 }
 
-function api(port, cookie) {
+function api(port, session) {
   return async (method, p, body) => {
     const r = await fetch(`http://127.0.0.1:${port}${p}`, {
       method,
-      headers: { ...(cookie ? { cookie } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      headers: { ...(session ? { authorization: `Bearer ${session}` } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     const text = await r.text();
@@ -146,8 +146,8 @@ async function signIn(dataDir, port) {
   const code = createSignInCode(store);
   store.close();
   const r = await fetch(`http://127.0.0.1:${port}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
-  if (r.status !== 204) throw new Error(`sign-in failed: ${r.status}`);
-  return r.headers.get('set-cookie').split(';')[0];
+  if (r.status !== 200) throw new Error(`sign-in failed: ${r.status}`);
+  return (await r.json()).sessionToken;
 }
 
 /** Runs the stdio server exactly as "Connect my apps.cmd" registers it: node <server>/dist/mcp-stdio.js. */
@@ -203,8 +203,8 @@ async function checkCommit(commit) {
     const backups = readdirSync(dataDir).filter((f) => /^hub\.sqlite\.before-schema-2-.*\.bak$/.test(f));
     check(backups.length === 1, `the database was backed up before the upgrade (${backups[0] ?? 'none'})`);
     check(/The database was upgraded\. A copy from before the upgrade is at /.test(hub.log()), 'the console says where the backup is');
-    const cookie = await signIn(dataDir, NEW_PORT);
-    call = api(NEW_PORT, cookie);
+    const session = await signIn(dataDir, NEW_PORT);
+    call = api(NEW_PORT, session);
     const after = await snapshot(call);
     check(JSON.stringify(after) === JSON.stringify(before), `rooms, messages, agents, tasks and usage are unchanged (${before.rooms.length} rooms, ${before.rooms.reduce((n, r) => n + r.messages.length, 0)} messages, ${before.agents.length} agents)`);
     if (JSON.stringify(after) !== JSON.stringify(before)) {

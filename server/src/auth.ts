@@ -3,8 +3,11 @@
  *
  * - The owner key is random, made on first run and kept in the credential store. MCP clients the
  *   owner connects send it as a bearer token. It is never given to agents.
- * - The browser signs in with a single-use code from the URL fragment and gets an HttpOnly,
- *   SameSite=Strict cookie. Codes and sessions are stored only as SHA-256 hashes.
+ * - The browser signs in with a single-use code from the URL fragment and gets a session token,
+ *   which it sends as a bearer token (and as a WebSocket subprotocol). There is no cookie, because
+ *   browsers send cookies for 127.0.0.1 to every port. Codes are stored only as SHA-256 hashes in
+ *   SQLite; sessions live only in the running hub's memory, as hashes, so closing or restarting
+ *   the app ends them all.
  *
  * This makes misuse by an agent harder and visible, not impossible: agents run under the owner's
  * own computer account, so the CLIs' permission checks remain the main protection.
@@ -18,8 +21,12 @@ import { HubError } from './types.js';
 
 /** Credential-store account for the owner key. Agent ids use only a-z, 0-9 and -, so it cannot clash. */
 export const OWNER_KEY_ACCOUNT = '__owner_key__';
-export const SESSION_COOKIE = 'hub_session';
+/** The cookie earlier builds used. Never accepted; cleared when a browser still sends it. */
+export const OLD_SESSION_COOKIE = 'hub_session';
 export const CODE_TTL_MS = 5 * 60_000;
+/** WebSocket subprotocols: the app protocol, and the one that carries the session token. */
+export const WS_PROTOCOL = 'hub.v1';
+export const WS_SESSION_PREFIX = 'hub-session.';
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
 /** Fragment parameter the web app reads: http://127.0.0.1:4317/#signin=<code> */
 export const SIGN_IN_FRAGMENT = 'signin';
@@ -65,6 +72,14 @@ export function openBrowser(url: string): void {
   }
 }
 
+/** The session token a WebSocket upgrade offers as the subprotocol hub-session.<token>, next to hub.v1. */
+export function wsSessionToken(req: IncomingMessage): string | null {
+  const offered = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map((p) => p.trim());
+  if (!offered.includes(WS_PROTOCOL)) return null;
+  const p = offered.find((x) => x.startsWith(WS_SESSION_PREFIX));
+  return p ? p.slice(WS_SESSION_PREFIX.length) : null;
+}
+
 /** Reads one cookie from a request. */
 export function readCookie(req: IncomingMessage, name: string): string | null {
   const header = req.headers.cookie;
@@ -105,8 +120,10 @@ export class OwnerAuth {
     } catch (err) {
       this.problem = `The owner key could not be loaded from the credential store: ${(err as Error).message}`;
     }
-    this.store.deleteExpiredSessions(Date.now());
   }
+
+  /** Live sessions: SHA-256 of the token, and when it expires. In memory only. */
+  private sessions = new Map<string, number>();
 
   isOwnerKey(token: string | null): boolean {
     return !!token && !!this.key && sameSecret(token, this.key);
@@ -124,32 +141,43 @@ export class OwnerAuth {
     const now = Date.now();
     if (typeof code !== 'string' || code.length < 20 || code.length > 200 || !this.store.consumeSignInCode(hashSecret(code), now))
       throw new HubError(401, 'invalid_code', 'This sign-in link is not valid. Run `npm run sign-in-link` in server/ for a new one');
+    // 32 random bytes: 256 bits.
     const token = randomSecret();
-    this.store.insertSession(hashSecret(token), now, now + SESSION_TTL_MS);
+    this.sessions.set(hashSecret(token), now + SESSION_TTL_MS);
     this.notify('sign_in', 'A browser signed in to the hub.');
     return token;
   }
 
-  cookie(token: string): string {
-    return `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`;
-  }
-
-  /** Whether the request carries the owner's browser session. */
+  /** Whether the request carries the owner's browser session (bearer token). */
   hasSession(req: IncomingMessage): boolean {
     return this.sessionOf(req) !== null;
   }
 
-  /** The hash of the request's live session, or null. */
+  /** The hash of the live session in the request's bearer token, or null. */
   sessionOf(req: IncomingMessage): string | null {
-    const token = readCookie(req, SESSION_COOKIE);
+    return this.liveHash(bearerToken(req));
+  }
+
+  /** The hash of the live session a WebSocket upgrade offers in its subprotocol, or null. */
+  wsSessionOf(req: IncomingMessage): string | null {
+    return this.liveHash(wsSessionToken(req));
+  }
+
+  private liveHash(token: string | null): string | null {
     if (!token || token.length > 200) return null;
     const hash = hashSecret(token);
-    return this.store.hasSession(hash, Date.now()) ? hash : null;
+    return this.sessionLive(hash) ? hash : null;
   }
 
   /** Whether a session (by hash) is still live. */
   sessionLive(hash: string): boolean {
-    return this.store.hasSession(hash, Date.now());
+    const expires = this.sessions.get(hash);
+    if (expires === undefined) return false;
+    if (expires <= Date.now()) {
+      this.sessions.delete(hash);
+      return false;
+    }
+    return true;
   }
 
   private endListeners = new Set<(hash: string) => void>();
@@ -164,12 +192,12 @@ export class OwnerAuth {
   signOut(req: IncomingMessage): void {
     const hash = this.sessionOf(req);
     if (!hash) return;
-    this.store.deleteSession(hash);
+    this.sessions.delete(hash);
     for (const l of this.endListeners) l(hash);
   }
 
-  /** A cookie header that removes the session cookie. */
-  clearCookie(): string {
-    return `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
+  /** A cookie header that removes the cookie earlier builds set. */
+  clearOldCookie(): string {
+    return `${OLD_SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
   }
 }

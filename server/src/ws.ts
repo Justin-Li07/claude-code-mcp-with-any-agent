@@ -1,4 +1,4 @@
-import type { OwnerAuth } from './auth.js';
+import { WS_PROTOCOL, type OwnerAuth } from './auth.js';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -22,7 +22,9 @@ function reject(socket: Duplex, status: number, code: string, message: string): 
 
 /** Live events at /ws (app-wide) and /ws?roomId=<id> (one room). Server to client only. */
 export function attachWebSocket(server: Server, hub: Hub, port: () => number, auth: OwnerAuth): { close(): void } {
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+  // The page offers hub.v1 and hub-session.<token>; the answer is hub.v1 only, so the token is
+  // never echoed back.
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024, handleProtocols: (protocols) => (protocols.has(WS_PROTOCOL) ? WS_PROTOCOL : false) });
   const roomSockets = new Map<string, Set<WebSocket>>();
   const appSockets = new Set<WebSocket>();
   /** Session hash behind each socket, so a socket closes when its session ends. */
@@ -60,7 +62,7 @@ export function attachWebSocket(server: Server, hub: Hub, port: () => number, au
     if (url.pathname !== '/ws') return reject(socket, 404, 'not_found', 'Not found');
     const bad = checkMainRequest(req, port());
     if (bad) return reject(socket, bad.status, bad.code, bad.message);
-    const session = auth.sessionOf(req);
+    const session = auth.wsSessionOf(req);
     if (!session) return reject(socket, 401, 'not_signed_in', 'Sign in first');
     wss.handleUpgrade(req, socket, head, (ws) => {
       sessionOf.set(ws, session);
