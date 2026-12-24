@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { AppController } from '../state/appController';
 import { ServicesContext, type Services } from '../state/hooks';
 import { FakeWebSocket, agent, fakeApi, flush, msg, newHub, room, type FakeHub } from '../test/fakes';
-import { RoomView } from './RoomView';
+import { AccessBadge, RoomView } from './RoomView';
 
 async function mount(hub: FakeHub) {
   FakeWebSocket.reset();
@@ -102,5 +102,32 @@ describe('RoomView', () => {
     expect(screen.getByText('Stopped')).toBeInTheDocument();
     expect(screen.queryByText(/Working in Grok.s cloud/)).toBeNull();
     expect(screen.queryByRole('button', { name: /stop/i })).toBeNull();
+  });
+});
+
+describe('room header access label', () => {
+  it('says agents can edit when the room has no project folder, whatever access says', () => {
+    // The contract: agents can always edit the folder the hub made for a room without a projectPath.
+    for (const access of ['read', 'edit'] as const) {
+      const { container, unmount } = render(<AccessBadge room={room({ id: 'r1', projectPath: null, access })} />);
+      expect(container).toHaveTextContent('Can edit its own folder');
+      expect(container).not.toHaveTextContent('Read only');
+      expect(container.firstElementChild?.getAttribute('title')).toMatch(/can always edit the separate empty folder made for this room/);
+      unmount();
+    }
+  });
+
+  it('follows access when there is a project folder', () => {
+    const { container, rerender } = render(<AccessBadge room={room({ id: 'r1', projectPath: 'C:\\code\\site', access: 'read' })} />);
+    expect(container).toHaveTextContent('Read only');
+    rerender(<AccessBadge room={room({ id: 'r1', projectPath: 'C:\\code\\site', access: 'edit' })} />);
+    expect(container).toHaveTextContent('Can edit files');
+  });
+
+  it('shows the right label in the room header', async () => {
+    await mount(newHub({ rooms: [room({ id: 'r1', projectPath: null, access: 'read' })] }));
+    const header = screen.getByRole('banner');
+    expect(header).toHaveTextContent('Can edit its own folder');
+    expect(header).not.toHaveTextContent('Read only');
   });
 });
