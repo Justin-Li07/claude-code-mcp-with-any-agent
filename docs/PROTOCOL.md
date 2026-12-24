@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.11)
+# Backend/frontend contract (v1.11.1)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -322,7 +322,7 @@ interface AfkSession {
 
 ### Debate
 
-- For a plan or a decision that matters, the lead asks at least one agent, from a different provider if the room has one, to challenge it before acting, and one that did not write the code to review it before calling it done. A debate lasts at most 3 rounds; then the lead decides and records why.
+- For a plan or a decision that matters, the lead asks at least one agent, from a different provider if the room has one, to challenge it before acting, and one that did not write the code to review it before calling it done. A debate lasts at most 3 rounds and 8 turns in total; then the lead decides and records why.
 - After each task the lead records what worked and what did not in the session's notes, which later turns and later sessions in that room receive. Notes are advice: they cannot change access, limits, permissions or these rules. Only the lead writes them, they are limited to 10,000 characters per room, and they are not sent to Grok Bots. The owner can read, edit and clear them, and the report shows what was added.
 
 ### Publishing
@@ -333,7 +333,7 @@ interface AfkSession {
 
 ### When it ends
 
-- Limits: 8 hours by default and 24 at most; 100 turns by default and 1,000 at most. The hub also stops when the lead calls `finish_afk { roomId, report }`, when the owner presses stop, or as `stuck` after 5 turns in a row that fail or leave files, tasks, teams and approvals all unchanged. Discussion counts as unchanged, which also limits debates.
+- Limits: 8 hours by default and 24 at most; 100 turns by default and 1,000 at most. The hub also stops when the lead calls `finish_afk { roomId, report }`, when the owner presses stop, or as `stuck` after 5 failed turns in a row, or 12 turns in a row that leave files, tasks, teams and approvals all unchanged. Discussion counts as unchanged, so 12 leaves room for one full debate and the decision, but not for endless ones.
 - If a provider reports its usage limit, that agent rests until it resets and the others continue. The hub never switches an agent from a subscription to a paid API key.
 - The hub keeps the computer awake during a session if it can. After a restart, a session becomes `stopped` and does not resume by itself.
 - A message from the owner joins the session as guidance without ending it. Stopping the room ends the session too. Starting a session needs the room to be idle, and a room has one session at a time.
