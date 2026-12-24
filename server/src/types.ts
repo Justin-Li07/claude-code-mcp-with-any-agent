@@ -96,7 +96,8 @@ export type HubEvent =
   | { type: 'notice'; notice: Notice }
   | { type: 'approval.updated'; approval: Approval }
   | { type: 'note.updated'; note: Note }
-  | { type: 'note.deleted'; roomId: string; noteId: string };
+  | { type: 'note.deleted'; roomId: string; noteId: string }
+  | { type: 'afk.updated'; session: AfkSession };
 
 export interface Note {
   id: string;
@@ -105,6 +106,28 @@ export interface Note {
   text: string;
   createdAt: string;
   updatedAt: string | null;
+  /** Phase 3: a lesson recorded by an AFK session's lead. */
+  lesson: boolean;
+}
+
+/** Phase 3: an AFK session (see "AFK mode" in docs/PROTOCOL.md). */
+export interface AfkSession {
+  id: string;
+  roomId: string;
+  goal: string;
+  leadId: string;
+  branch: string;
+  turnsUsed: number;
+  turnsByAgent: { agentId: string; turns: number }[];
+  allowedCommands: string[];
+  publish: 'hold' | 'team-branches';
+  /** At their usage limit; until is null if the reset time is unknown. */
+  restingAgents: { agentId: string; until: string | null }[];
+  status: 'running' | 'finished' | 'stopped' | 'limit' | 'stuck';
+  endReason: string | null;
+  report: string | null;
+  startedAt: string;
+  endedAt: string | null;
 }
 
 /** One search_memory or recall result. */

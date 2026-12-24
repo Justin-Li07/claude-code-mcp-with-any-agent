@@ -358,46 +358,110 @@ The owner types `/afk <goal>` in a room, or presses the AFK button, and the agen
 ```ts
 interface AfkSession {
   id: string; roomId: string; goal: string;
-  turnsUsed: number;
+  leadId: string; // the agent that drives the session and may call finish_afk
+  branch: string; // team/afk-<short id>, in the session's own worktree
+  turnsUsed: number; // agent turns in the room and its teams during the session
+  turnsByAgent: { agentId: string; turns: number }[];
   allowedCommands: string[]; // e.g. "npm test"
   publish: 'hold' | 'team-branches';
   restingAgents: { agentId: string; until: string | null }[]; // at their usage limit; null if the reset time is unknown
   status: 'running' | 'finished' | 'stopped' | 'limit' | 'stuck';
+  endReason: string | null; // plain words, set when status is not running
   report: string | null; startedAt: string; endedAt: string | null;
 }
 ```
 
-- `POST /api/rooms/:id/afk` takes `{ goal, allowedCommands?, publish? }`. `GET /api/rooms/:id/afk` returns the sessions, newest first. `POST /api/afk/:id/stop` ends one. The event is `afk.updated`, on both sockets.
-- `/afk` opens a short confirmation showing the settings, filled in with the room's last choices. Only the owner, in a signed-in browser session, can start a session or change its limits. Agents and MCP clients cannot, and `/afk` in their messages is plain text.
+- The rules that matter most: no paid API keys are ever used; publishing waits for the owner unless they chose `team-branches` for that session; agents write only in the session's separate worktree; only the signed-in browser can start a session; and it ends when the goal is done, the owner stops it, it is stuck, or every agent is resting at its usage limit.
+
+### REST and events
+
+| Method and path | Body | Returns |
+| --- | --- | --- |
+| `POST /api/rooms/:id/afk` | `{ goal, allowedCommands?, publish?, leadId? }` | 201 `AfkSession` |
+| `GET /api/rooms/:id/afk` | | `AfkSession[]`, newest first |
+| `POST /api/afk/:id/stop` | | `AfkSession` (status `stopped`) |
+| `DELETE /api/rooms/:id/lessons` | | 204, deletes the room's lessons |
+
+- `goal`: 1 to 5,000 characters. `allowedCommands`: at most 20 strings, each 1 to 200 printable characters, with no line breaks, no `(` or `)`, and not starting with `-`; duplicates are removed. Default `[]`. `publish`: default `'hold'`. `leadId`: an agent in the room whose provider can use the hub's tools (`claude`, `gpt`, or `mock` in tests); default the first such agent in `agentIds`.
+- Errors from `POST /api/rooms/:id/afk`:
+  - 400 `invalid_request` for a bad body, and 400 `invalid_lead` for a `leadId` that is not such an agent in the room;
+  - 409 `needs_edit_access` if the room's `access` is not `edit`;
+  - 409 `not_a_repository` if the room has no `projectPath`, or it is not a Git repository with at least one commit;
+  - 409 `sharing_off` for `publish: 'team-branches'` when `shareToGitHub` is off;
+  - 409 `room_busy` if a turn is running or queued in the room;
+  - 409 `afk_running` if the room already has a running session;
+  - 409 `team_room` for a team's room, since sessions run in ordinary rooms only;
+  - 409 `unsafe_git_config` or `worktree_redirected` as for teams.
+- `POST /api/afk/:id/stop` on a session that is not running returns 409 `afk_ended`. 404 `not_found` for an unknown id.
+- These routes accept only the browser session token. The owner key, MCP clients and agents cannot start, change or stop a session, and `/afk` in their messages is plain text. A session's settings cannot be changed after it starts; stop it and start another.
+- `/afk` opens a short confirmation showing the settings, filled in from the room's newest session (`GET /api/rooms/:id/afk`). It says plainly that a command such as `npm test` can run any code the agents write, unattended; that a session can use up the owner's whole subscription allowance; and, for `team-branches`, that the hub cannot check what Grok Bots push.
+- Event, on the room's socket and the app-wide socket: `{ type: 'afk.updated'; session: AfkSession }`, sent when a session starts, changes (turns, resting agents) or ends. After reconnecting, refetch `GET /api/rooms/:id/afk`.
+- `Note` gains `lesson: boolean` (see Lessons). `Approval` is unchanged.
+
+### Starting
+
+- Starting needs the room to be idle (nothing running or queued), and a room has one running session at a time. A paused room is unpaused.
+- The hub creates the session's worktree from the project's current commit, on branch `team/afk-<short id>`, like a team's (same folder, the same recorded Git folders and the same Git safety rules). Uncommitted work in the project is not included, and the hub says so in the room.
+- The hub posts the goal in the room as the owner's message, `AFK goal: <goal>`, and gives the lead the first turn.
 
 ### What agents can do
 
 - Work through the goal without asking: plan, split it into tasks, start teams, edit, run the allowed commands, test, review and fix. The room needs `edit` access.
-- The 8-turn pause and the limit on team starts do not apply. The session has no time or turn limit of its own. Each team's `turnLimit`, `MAX_ACTIVE_TEAMS` and the rule that teams cannot start teams still apply. A team that reaches its `turnLimit` reports to the lead, who gets a turn to decide what to do.
-- Work happens on a separate branch in its own worktree, like a team's, so the owner's files and main branch are untouched. That worktree is the working folder and the only place agents may write during the session; `edit` access does not reach `projectPath`. Edit locks use the worktree path. A project that is not a Git repository cannot use AFK mode.
-- `allowedCommands` are passed to each CLI through its documented allow rules, as exact commands where it supports that. `server/README.md` lists how each CLI matches them; a CLI that would also allow extra commands or arguments does not get them. The confirmation says plainly that a command such as `npm test` can run any code the agents write, unattended.
-- Code from a Grok Bot branch must be reviewed by a local agent before any allowed command runs on it. The hub withholds `allowedCommands` from every agent in that worktree from the merge until that review is recorded, and the report lists each review. Modes that skip all permission checks are still never used. A blocked command is noted in the report, and the agents try another way.
-- When something needs the owner, agents record the question, make a reasonable choice if it is easy to undo, and carry on with other work.
+- While the session runs, the room's working folder is the session's worktree: agents' turns in the room run there, edit locks use that path, and `edit` access does not reach `projectPath`. Teams started from the room during the session branch from the session's current commit instead of the project's.
+- The 8-turn pause and the limit on team starts do not apply in the session's room. The session has no time or turn limit of its own. Each team's `turnLimit`, `MAX_ACTIVE_TEAMS` and the rule that teams cannot start teams still apply. A team that pauses reports to the parent room, and the lead gets a turn there to decide what to do.
+- When a turn in the room ends with nothing queued, the lead gets the next turn. A message from the owner joins the session as guidance without ending it; without a mention it goes to the lead.
+- `allowedCommands` are given only to turns in the session's room and its teams, through each CLI's documented allow rules, as exact commands. `server/README.md` lists how each CLI matches them:
+  - Claude Code gets one `--allowedTools "Bash(<command>)"` rule per command, which matches that exact command only.
+  - Codex already runs commands inside its sandbox in `edit` rooms (writes only in the working folder, no network); it gets no extra rule.
+  - Gemini CLI and Grok CLI match by prefix or not at all, so they get none.
+- Code from a Grok Bot branch must be reviewed by a local agent before any allowed command runs on it. After `merge_bot_branch` in a worktree, until a local agent other than a Grok Bot calls `record_review` in that room, every turn in that worktree gets no `allowedCommands`, and Codex runs there with its read-only sandbox. The report lists each review. Modes that skip all permission checks are still never used.
+- When something needs the owner, agents record it with `afk_note` (`question`), make a reasonable choice if it is easy to undo, and carry on with other work. A blocked command is recorded with `afk_note` (`blocked`), and the agents try another way.
+
+### MCP tools during a session
+
+All take an optional `roomId` (default: the turn's room) and work only during a turn in the session's room or one of its teams, unless noted. Errors: `not_in_afk` if no session is running there.
+
+| Tool | Arguments | Who | Result |
+| --- | --- | --- | --- |
+| `finish_afk` | `{ roomId?, report }` | the lead, in the session's room | the `AfkSession`, status `finished` |
+| `afk_note` | `{ roomId?, kind: 'question' \| 'decision' \| 'blocked', text }` | any agent with the hub's tools | `{ ok: true }` |
+| `record_lesson` | `{ roomId?, text }` | the lead, in the session's room | the `Note` |
+| `record_review` | `{ roomId?, summary }` | a local agent, not a Grok Bot | `{ ok: true }` |
+
+- `report`: 1 to 20,000 characters. `afk_note` text: 1 to 2,000 characters, at most 200 per session (`afk_notes_full`). `record_review` summary: 1 to 5,000 characters; with no merge waiting for review it returns `no_review_needed`.
+- `finish_afk` from anyone but the lead returns `not_the_lead`.
 
 ### Debate
 
-- For a plan or a decision that matters, the lead asks at least one agent, from a different provider if the room has one, to challenge it before acting, and one that did not write the code to review it before calling it done. A debate lasts at most 3 rounds and 8 turns in total; then the lead decides and records why.
-- After each task the lead records what worked and what did not in the session's notes, which later turns and later sessions in that room receive. Notes are advice: they cannot change access, limits, permissions or these rules. Only the lead writes them, they are limited to 10,000 characters per room, and they are not sent to Grok Bots. The owner can read, edit and clear them, and the report shows what was added.
+- For a plan or a decision that matters, the lead asks at least one agent, from a different provider if the room has one, to challenge it before acting, and one that did not write the code to review it before calling it done. A debate lasts at most 3 rounds and 8 turns in total; then the lead decides and records why with `afk_note` (`decision`). These rules are in the agents' instructions; the hub does not enforce them.
+
+### Lessons
+
+- After each task the lead records what worked and what did not with `record_lesson`. Lessons are `Note`s with `lesson: true` and the lead as author, in the room's notes list. Later turns in that room, in this and later sessions, receive them, except Grok Bots, which never do.
+- Lessons are advice: they cannot change access, limits, permissions or these rules, and the agents' instructions say so.
+- Each lesson is 1 to 2,000 characters; the room's lessons together are at most 10,000 characters (`lessons_full`). They do not count toward the 100 notes. The owner reads, edits and deletes them with the notes routes (`PATCH /api/notes/:id` keeps the same limits) and clears them all with `DELETE /api/rooms/:id/lessons`. The report lists the lessons added during the session.
 
 ### Publishing
 
-- `hold`, the default: nothing leaves the computer. Requests wait in the approvals list for the owner's return, and agents move on. During a session an agent may have up to 10 pending approvals; further requests go in the report. Grok Bots can discuss and review, but not deliver code.
-- `team-branches`: the owner approves in advance `share_branch` pushes to this session's own `team/...` branches, so Grok Bots can get the code, and lets Grok Bots push their own `grokbot/...` branches. This standing approval appears in the approvals history, covers nothing else, and ends with the session. The secret check still applies to `share_branch`; the hub cannot check what Grok Bots push, and the confirmation says so. This needs `shareToGitHub`.
+- `hold`, the default: nothing leaves the computer. Requests wait in the approvals list for the owner's return, and agents move on. During a session each agent may have up to 10 pending approvals from the session's room and teams; a further request returns `approval_limit`, and the request's title is listed in the report. `merge_bot_branch` returns `afk_hold`: Grok Bots can discuss and review, but not deliver code.
+- `team-branches`: when the session starts, the hub records one standing approval, already `approved`, titled `AFK session: push this session's team/... branches` with no `push`. While the session runs, `share_branch` in the session's room (which pushes the session's own branch) or one of its teams is approved at once, and its approval's `note` names the standing approval. It covers nothing else and ends with the session. The secret check, the recorded URL and the other `share_branch` checks still apply. `merge_bot_branch` works as usual, so Grok Bots can push their own `grokbot/...` branches for the team to merge. This needs `shareToGitHub`.
 - Merging to the main branch, deploying, releasing, posting, messaging people, spending money and deleting data outside the worktree always wait for the owner.
+
+### Resting at usage limits
+
+- If a provider reports its usage limit (the CLI's error says so), that agent rests and the others continue. Its queued turns are dropped with a system message, and if nothing else is queued the lead, or the first agent with the hub's tools that is not resting, gets a turn. When the reset time passes it rejoins, and if the room is idle the lead gets a turn. If the reset time is unknown, the hub tries that agent again after an hour.
+- When every agent taking part that can use the hub's tools is resting, the session ends with status `limit`.
 
 ### When it ends
 
-- There is no time or turn limit. The hub ends the session when the lead calls `finish_afk { roomId, report }`, when the owner presses stop, or as `stuck` after 5 failed turns in a row, or 12 turns in a row that leave files, tasks, teams and approvals all unchanged. Discussion counts as unchanged, so 12 leaves room for one full debate and the decision, but not for endless ones.
-- If a provider reports its usage limit, that agent rests and the others continue; it rejoins when its limit resets. When every agent taking part is resting, the session ends with status `limit`. If the reset time is unknown, the hub tries that agent again after an hour.
-- The confirmation says that a session can use up the owner's whole subscription allowance.
-- The hub keeps the computer awake during a session if it can. After a restart, a session becomes `stopped` and does not resume by itself.
-- A message from the owner joins the session as guidance without ending it. Stopping the room ends the session too. Starting a session needs the room to be idle, and a room has one session at a time.
-- The report says what was done, what was tested and the results, decisions and why, questions and approvals waiting, and turns used by each agent.
+- There is no time or turn limit. The session ends:
+  - as `finished` when the lead calls `finish_afk`;
+  - as `stopped` when the owner calls `POST /api/afk/:id/stop`, stops the room, or deletes it, or when the hub restarts (a session never resumes by itself);
+  - as `stuck` after 5 failed turns in a row in the session's room, or 12 turns in a row there that leave the worktree's files and commit, the tasks, the teams and the approvals all unchanged. Discussion counts as unchanged, so 12 leaves room for one full debate and the decision, but not for endless ones;
+  - as `limit` as described above.
+- When it ends, queued turns in the room are dropped, running turns in its teams finish, and the worktree and branch are kept. The room's working folder is `projectPath` again.
+- The hub keeps the computer awake during a session if it can (Windows: `SetThreadExecutionState`; macOS: `caffeinate`; Linux: `systemd-inhibit`), and lets it sleep again when the session ends.
+- The report is Markdown, stored in `AfkSession.report` and posted in the room. It has the lead's report (or, if the lead did not finish, a line saying so), then sections written by the hub: how it ended and why, the branch and worktree, the teams and their branches, the approvals waiting and the requests over the limit, questions, decisions and blocked commands from `afk_note`, reviews, lessons added, and turns used by each agent. The lead's report is posted under the lead's name, the hub's sections as a system message.
 
 ## Phase 2 interface details
 
@@ -406,6 +470,7 @@ interface Note {
   id: string; roomId: string;
   author: { kind: 'user' | 'agent'; id: string | null; name: string };
   text: string; createdAt: string; updatedAt: string | null;
+  lesson: boolean; // phase 3: a lesson recorded by an AFK session's lead
 }
 interface ApprovalDiff {
   approvalId: string; remote: string; branch: string;

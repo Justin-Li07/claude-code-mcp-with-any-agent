@@ -296,7 +296,7 @@ export class Hub extends EventEmitter {
       const a = this.record(caller.agentId);
       author = { kind: 'agent', id: caller.agentId, name: a?.name ?? caller.agentId };
     } else author = { kind: 'agent', id: null, name: this.mcpAuthor(clientName).name };
-    const note: Note = { id: newId('note'), roomId, author, text, createdAt: nowIso(), updatedAt: null };
+    const note: Note = { id: newId('note'), roomId, author, text, createdAt: nowIso(), updatedAt: null, lesson: false };
     this.store.insertNote(note);
     this.emitEvent({ type: 'note.updated', note }, roomId);
     return note;

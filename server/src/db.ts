@@ -167,10 +167,11 @@ interface NoteRow {
   text: string;
   created_at: string;
   updated_at: string | null;
+  lesson: number | null;
 }
 
 function toNote(r: NoteRow): Note {
-  return { id: r.id, roomId: r.room_id, author: { kind: r.author_kind, id: r.author_id, name: r.author_name }, text: r.text, createdAt: r.created_at, updatedAt: r.updated_at };
+  return { id: r.id, roomId: r.room_id, author: { kind: r.author_kind, id: r.author_id, name: r.author_name }, text: r.text, createdAt: r.created_at, updatedAt: r.updated_at, lesson: !!r.lesson };
 }
 
 interface ApprovalRow {
@@ -325,6 +326,13 @@ export class Store {
         created_at TEXT NOT NULL,
         decided_at TEXT
       );
+      CREATE TABLE IF NOT EXISTS afk_sessions (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        room_id TEXT NOT NULL,
+        data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS afk_sessions_room ON afk_sessions(room_id, seq);
       CREATE TABLE IF NOT EXISTS usage (
         room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
         agent_id TEXT NOT NULL,
@@ -360,14 +368,17 @@ export class Store {
     const approvalCols = (this.db.prepare('PRAGMA table_info(approvals)').all() as { name: string }[]).map((c) => c.name);
     // The exact remote URL a push was requested for. Never returned by the API.
     if (!approvalCols.includes('push_url')) this.db.exec('ALTER TABLE approvals ADD COLUMN push_url TEXT');
+    // Phase 3: lessons from AFK sessions are notes marked as such. Older builds ignore the column.
+    const noteCols = (this.db.prepare('PRAGMA table_info(notes)').all() as { name: string }[]).map((c) => c.name);
+    if (!noteCols.includes('lesson')) this.db.exec('ALTER TABLE notes ADD COLUMN lesson INTEGER NOT NULL DEFAULT 0');
   }
 
   // Notes ----------------------------------------------------------------------------------------
 
   insertNote(n: Note): void {
     this.db
-      .prepare('INSERT INTO notes (id, room_id, author_kind, author_id, author_name, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(n.id, n.roomId, n.author.kind, n.author.id, n.author.name, n.text, n.createdAt, n.updatedAt);
+      .prepare('INSERT INTO notes (id, room_id, author_kind, author_id, author_name, text, created_at, updated_at, lesson) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(n.id, n.roomId, n.author.kind, n.author.id, n.author.name, n.text, n.createdAt, n.updatedAt, n.lesson ? 1 : 0);
   }
 
   getNote(id: string): Note | null {
@@ -380,8 +391,42 @@ export class Store {
     return (this.db.prepare('SELECT * FROM notes WHERE room_id = ? ORDER BY seq').all(roomId) as NoteRow[]).map(toNote);
   }
 
+  /** Ordinary notes only; lessons have their own limit. */
   countNotes(roomId: string): number {
-    return (this.db.prepare('SELECT COUNT(*) AS n FROM notes WHERE room_id = ?').get(roomId) as { n: number }).n;
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM notes WHERE room_id = ? AND lesson = 0').get(roomId) as { n: number }).n;
+  }
+
+  /** Total characters of the room's lessons. */
+  lessonChars(roomId: string): number {
+    return (this.db.prepare('SELECT COALESCE(SUM(LENGTH(text)), 0) AS n FROM notes WHERE room_id = ? AND lesson = 1').get(roomId) as { n: number }).n;
+  }
+
+  deleteLessons(roomId: string): string[] {
+    const ids = (this.db.prepare('SELECT id FROM notes WHERE room_id = ? AND lesson = 1').all(roomId) as { id: string }[]).map((r) => r.id);
+    this.db.prepare('DELETE FROM notes WHERE room_id = ? AND lesson = 1').run(roomId);
+    return ids;
+  }
+
+  // AFK sessions ---------------------------------------------------------------------------------
+
+  /** Stores a session with any internal fields; the hub strips those before sending. */
+  saveAfk<T extends { id: string; roomId: string }>(s: T): void {
+    this.db
+      .prepare('INSERT INTO afk_sessions (id, room_id, data) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data')
+      .run(s.id, s.roomId, JSON.stringify(s));
+  }
+
+  getAfk<T>(id: string): T | null {
+    const r = this.db.prepare('SELECT data FROM afk_sessions WHERE id = ?').get(id) as { data: string } | undefined;
+    return r ? (JSON.parse(r.data) as T) : null;
+  }
+
+  /** Newest first. */
+  listAfk<T>(roomId?: string): T[] {
+    const rows = (roomId
+      ? this.db.prepare('SELECT data FROM afk_sessions WHERE room_id = ? ORDER BY seq DESC').all(roomId)
+      : this.db.prepare('SELECT data FROM afk_sessions ORDER BY seq DESC').all()) as { data: string }[];
+    return rows.map((r) => JSON.parse(r.data) as T);
   }
 
   updateNoteText(id: string, text: string, updatedAt: string): void {
