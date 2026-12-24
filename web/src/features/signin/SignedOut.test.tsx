@@ -7,7 +7,8 @@ describe('SignedOutScreen', () => {
   it('explains how to open a new link', () => {
     render(<SignedOutScreen failed={null} onCheckAgain={vi.fn().mockResolvedValue(undefined)} />);
     expect(screen.getByRole('heading', { name: 'You are signed out' })).toBeInTheDocument();
-    expect(screen.getByText('npm run sign-in-link')).toBeInTheDocument();
+    expect(screen.getByText('Start app.cmd')).toBeInTheDocument();
+    expect(screen.getByText(/already running, it keeps running/)).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 

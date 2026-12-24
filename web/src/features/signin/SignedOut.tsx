@@ -62,12 +62,12 @@ export function SignedOutScreen({ failed, onCheckAgain }: { failed: AppState['si
         <h2>To open a new link</h2>
         <ol className="signin-steps">
           <li>
-            Open a terminal in the hub&rsquo;s <code>server</code> folder.
+            In the app&rsquo;s folder, double-click <strong>Start app.cmd</strong>.
           </li>
           <li>
-            Run <code>npm run sign-in-link</code> and type <code>sign-in</code> to confirm.
+            Your browser opens a new sign-in link. If the app is already running, it keeps running and only the link is new;
+            otherwise it starts first. A link works once, for 5 minutes.
           </li>
-          <li>Your browser opens the new link and signs in. A link works once, for 5 minutes.</li>
         </ol>
         <p className="muted">If you already signed in in another tab, this page notices when you come back to it.</p>
         <button type="button" className="btn" onClick={() => void check()} disabled={checking}>
