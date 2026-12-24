@@ -560,8 +560,7 @@ describe('web app', () => {
     const r = await fetch(`${t.base}/`);
     expect(r.status).toBe(200);
     expect(await r.text()).toContain('npm run build');
-    expect((await fetch(`${t.base}/api/nope`)).body).toBeTruthy();
-    expect((await fetch(`${t.base}/api/nope`)).status).toBe(404);
+    expect((await t.api('GET', '/api/nope')).status).toBe(404);
   });
 
   it('serves web/dist with a CSP, falls back to index.html, and blocks traversal', async () => {
@@ -586,7 +585,7 @@ describe('web app', () => {
       expect((await rawRequest(t.port, { path: '/..%2f..%2fpackage.json', headers: { host: `127.0.0.1:${t.port}` } })).status).toBe(404);
       expect((await rawRequest(t.port, { path: '/', headers: { host: 'evil.example' } })).status).toBe(403);
       expect((await fetch(`${t.base}/api/health`)).status).toBe(200);
-      expect((await fetch(`${t.base}/api/nope`)).status).toBe(404);
+      expect((await t.api('GET', '/api/nope')).status).toBe(404);
     } finally {
       await t?.close();
       t = undefined;

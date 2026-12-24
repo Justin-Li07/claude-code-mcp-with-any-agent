@@ -25,7 +25,7 @@ afterEach(async () => {
 
 async function connectHttp(name = 'test-client'): Promise<Client> {
   const c = new Client({ name, version: '1.0.0' });
-  await c.connect(new StreamableHTTPClientTransport(new URL(`${t!.base}/mcp`)));
+  await c.connect(new StreamableHTTPClientTransport(new URL(`${t!.base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${t!.ownerKey}` } } }));
   clients.push(c);
   return c;
 }
@@ -35,6 +35,7 @@ async function connectStdio(port: number, name = 'stdio-client'): Promise<Client
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
   env.PORT = String(port);
+  env.AGENT_HUB_OWNER_KEY = t?.ownerKey ?? 'no-hub-' + 'k'.repeat(40);
   await c.connect(
     new StdioClientTransport({
       command: process.execPath,
@@ -70,7 +71,7 @@ function rawPost(port: number, headers: Record<string, string>): Promise<{ statu
         port,
         path: '/mcp',
         method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(t ? { authorization: `Bearer ${t.ownerKey}` } : {}), ...headers },
       },
       (res) => {
         let body = '';
@@ -243,6 +244,12 @@ describe('MCP over Streamable HTTP', () => {
     expect(JSON.parse(gone.body)).toMatchObject({ jsonrpc: '2.0', error: { code: -32001 } });
     const ok = await rawPost(t.port, {});
     expect(ok.status).toBe(200);
+    // Without the owner key, or with a wrong one, /mcp refuses.
+    for (const authorization of ['', 'Bearer wrong-key', `Basic ${t.ownerKey}`]) {
+      const r = await rawPost(t.port, { authorization });
+      expect(r.status).toBe(401);
+      expect(JSON.parse(r.body).error.code).toBe('not_signed_in');
+    }
   });
 });
 
@@ -256,6 +263,7 @@ describe('MCP over stdio', () => {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
     env.PORT = String(t.port);
+    env.AGENT_HUB_OWNER_KEY = t.ownerKey;
     const c = new Client({ name: 'elsewhere', version: '1.0.0' });
     try {
       await c.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(SERVER_DIR, 'dist', 'mcp-stdio.js')], cwd: elsewhere, env, stderr: 'pipe' }));

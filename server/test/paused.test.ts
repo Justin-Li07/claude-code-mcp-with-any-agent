@@ -36,7 +36,7 @@ describe('paused rooms', () => {
     const room = await pausedRoom();
     const before = await agentCount(room.id);
     client = new Client({ name: 'probe', version: '1.0.0' });
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${t.base}/mcp`)));
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${t.base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${t.ownerKey}` } } }));
 
     const posted = await call('post_message', { roomId: room.id, text: '@mock-a [mock:say hi] @mock-b' });
     expect(posted.isError).toBe(false);

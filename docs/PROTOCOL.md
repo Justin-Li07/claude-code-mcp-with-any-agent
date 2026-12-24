@@ -406,7 +406,7 @@ interface Notice {
 - Notes: `GET /api/rooms/:id/notes` returns `Note[]`, oldest first. `PATCH /api/notes/:id` takes `{ text }` and returns the `Note`. `DELETE /api/notes/:id` returns 204. Text that is empty or over 500 characters returns 400 `invalid_text`. When a room has 100 notes, `remember` returns the error `notes_full`; none is removed silently.
 - Note events, on the room's socket: `{ type: 'note.updated'; note: Note }` when created or changed, and `{ type: 'note.deleted'; roomId: string; noteId: string }`.
 - `GET /api/approvals/:id/diff` returns `ApprovalDiff`, or 404 `no_diff` if the approval has no push. `GET /api/approvals` without `status` returns all, newest first.
-- `POST /api/session` returns 204 and sets the cookie. An unknown, used or expired code returns 401 `invalid_code`, with no difference between them. A code expires after 5 minutes. A `/ws` upgrade without a session is refused.
+- The sign-in link is `http://127.0.0.1:<port>/#signin=<code>`. `POST /api/session` returns 204 and sets the cookie. An unknown, used or expired code returns 401 `invalid_code`, with no difference between them. A code expires after 5 minutes. A `/ws` upgrade without a session is refused.
 - `GET /api/notices` returns the last 50, newest first. The app-wide socket sends `{ type: 'notice'; notice: Notice }`.
 - Teams have no REST of their own. The owner changes a team room's `access` and `shareToGitHub` with `PATCH /api/rooms/:id`, stops it with `POST /api/rooms/:id/stop`, and continues a paused team by posting there.
 

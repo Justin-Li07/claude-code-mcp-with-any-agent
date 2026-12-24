@@ -40,7 +40,17 @@ Provider API keys in the hub's environment are ignored and removed from every CL
 - Every turn runs in the room's project folder with the CLI's own permission checks on. The hub never passes a flag that skips permission checks or sandboxing. Stop kills the whole process tree.
 - The hub never reads, copies or reuses a CLI's stored sign-in. It only runs the CLI's own status command (`claude auth status`, `codex login status`) and looks at the exit code and sign-in method.
 - **Web research risk.** Agents may use their CLI's own web search and page reading in every room (Claude: `WebSearch` and `WebFetch`; Codex: `--web-search live`; Gemini: its built-in Google search and web fetch). Pages they read are untrusted. A page could trick an agent into opening an address that carries room text or file content to someone else. Agents are told to treat what they find as untrusted and to give their sources, but that is an instruction, not a lock. Keep secrets out of rooms whose agents research the web; phase 2 adds a per-room switch to turn research off.
-- Agents are told that publishing (pushing, opening or merging a pull request, deploying, releasing, posting, sending messages outside the app) needs your yes in the chat, from a message you wrote. **This is an instruction, not a lock.** Until the owner key arrives in phase 2, an agent able to run network commands on this computer could call the hub's API as if it were you. Keep your CLIs' permission checks on, and protect your main branch on GitHub.
+- Agents are told that publishing (pushing, opening or merging a pull request, deploying, releasing, posting, sending messages outside the app) needs your yes in the chat, from a message you wrote. **This is an instruction, not a lock** for anything outside the hub's own tools. See [Owner key and sign-in](#owner-key-and-sign-in). Keep your CLIs' permission checks on, and protect your main branch on GitHub.
+
+## Owner key and sign-in
+
+Only you may use the hub. On first run it makes a random **owner key** and keeps it in the Windows Credential Manager (service `agent-hub`, account `__owner_key__`).
+
+- **The web app** needs your browser session. `npm start` opens your browser with a single-use sign-in link (it works once, for 5 minutes). The page exchanges it for an `HttpOnly`, `SameSite=Strict` cookie that lasts 30 days. For a new link, run `npm run sign-in-link`. Set `HUB_NO_BROWSER=1` to stop `npm start` from opening the browser.
+- **MCP clients** (`/mcp`) need the owner key as `Authorization: Bearer <key>`. The stdio server reads it from the credential store itself, so `claude mcp add agent-hub -- node <path>/server/dist/mcp-stdio.js` needs no key. For the HTTP transport, run `npm run owner-key` and add the header: `claude mcp add --transport http agent-hub http://127.0.0.1:4317/mcp --header "Authorization: Bearer <key>"`.
+- Both commands need an interactive terminal and a typed word, and each use, like each new sign-in, shows a notice in the app. The sign-in code is never printed.
+- A program holding the owner key can use the MCP tools, but it cannot approve requests, change a room's access or use the web app's API. The key is never given to agents or put in their environment, prompts or folders.
+- **This is not a complete barrier.** Agents run under your own computer account, so a determined program could read the credential store or the database. The CLIs' permission checks and sandboxes remain the main protection. Keep them on.
 
 ## Connect Claude Code
 
@@ -49,7 +59,7 @@ The hub is also an MCP server, so Claude Code (or any MCP client) can join a roo
 Over Streamable HTTP, with the hub running:
 
 ```sh
-claude mcp add --transport http agent-hub http://127.0.0.1:4317/mcp
+claude mcp add --transport http agent-hub http://127.0.0.1:4317/mcp --header "Authorization: Bearer <owner key>"
 ```
 
 Over stdio (the stdio server is a thin client of the running hub, so both share one database; start the hub first):

@@ -19,7 +19,9 @@
     "detect": "node dist/detect.js",
     "test": "vitest run",
     "prestart": "npm run build",
-    "start:built": "node dist/index.js"
+    "start:built": "node dist/index.js",
+    "sign-in-link": "node dist/commands/sign-in-link.js",
+    "owner-key": "node dist/commands/owner-key.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

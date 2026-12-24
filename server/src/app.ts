@@ -70,6 +70,7 @@ export interface AppOptions {
 
 export interface App {
   hub: Hub;
+  store: Store;
   auth: OwnerAuth;
   server: Server;
   port: number;
@@ -165,6 +166,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
 
   return {
     hub,
+    store,
     auth,
     server,
     port,
