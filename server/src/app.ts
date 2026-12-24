@@ -10,6 +10,7 @@ import { Store } from './db.js';
 import { startGateway, type GatewayHandle } from './grokbot/gateway.js';
 import { GrokBotDriver } from './grokbot/driver.js';
 import { TurnTokens } from './grokbot/tokens.js';
+import { OwnerAuth } from './auth.js';
 import { createMainHandler } from './http.js';
 import { Hub } from './hub.js';
 import { createMcpHttpHandler } from './mcp/http.js';
@@ -61,12 +62,16 @@ export interface AppOptions {
   /** Gateway rate limits (tests can lower them). */
   gatewayLimits?: { perMinute?: number; perToken?: number; failedAuth?: number; recall?: number };
   log?: (line: string) => void;
+  /** How often to look for notices written by the server's commands. */
+  noticePollMs?: number;
   /** Built web app to serve. Default: ../web/dist next to server/, if it exists. null turns it off. */
   webDist?: string | null;
 }
 
 export interface App {
   hub: Hub;
+  store: Store;
+  auth: OwnerAuth;
   server: Server;
   port: number;
   gateway: GatewayHandle | null;
@@ -132,19 +137,26 @@ export async function createApp(opts: AppOptions): Promise<App> {
     allowUnsafeWebhooks,
   });
   await hub.init();
+  hub.watchNotices(opts.noticePollMs);
+  const expiry = setInterval(() => hub.expireOldApprovals(), 60 * 60_000);
+  expiry.unref();
+  const auth = new OwnerAuth(store, secrets, (kind, text) => hub.addNotice(kind, text));
+  await auth.init();
+  if (auth.problem) log(auth.problem);
 
   let port = opts.port;
   const mcp = createMcpHttpHandler(hub);
   const webDist = opts.webDist === undefined ? (env.WEB_DIST ? path.resolve(env.WEB_DIST) : path.resolve(SERVER_ROOT, '..', 'web', 'dist')) : opts.webDist;
-  const handler = createMainHandler({ hub, version: packageVersion(), port: () => port, mcp: mcp.handle, webDist });
+  const handler = createMainHandler({ hub, auth, version: packageVersion(), port: () => port, mcp: mcp.handle, webDist });
   const server = createServer((req, res) => void handler(req, res));
   server.requestTimeout = 0; // ask_agent can wait up to 10 minutes
-  const ws = attachWebSocket(server, hub, () => port);
+  const ws = attachWebSocket(server, hub, () => port, auth);
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(opts.port, '127.0.0.1', () => resolve());
   });
   port = (server.address() as AddressInfo).port;
+  hub.setMcpUrl(`http://127.0.0.1:${port}/mcp`);
 
   let gateway: GatewayHandle | null = null;
   if (typeof gatewayCfg === 'string') {
@@ -157,11 +169,14 @@ export async function createApp(opts: AppOptions): Promise<App> {
 
   return {
     hub,
+    store,
+    auth,
     server,
     port,
     gateway,
     tokens,
     async close() {
+      clearInterval(expiry);
       hub.stopAll();
       tokens.clear();
       ws.close();

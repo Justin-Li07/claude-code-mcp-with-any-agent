@@ -228,6 +228,35 @@ describe('Grok Bot turns', () => {
     expect(late).toMatchObject({ isError: true, content: [{ type: 'text', text: 'invalid_turn' }] });
   });
 
+  it('asks the owner with approvalRequest on submit_reply, and gets a turn with the decision', async () => {
+    const results: string[] = [];
+    let n = 0;
+    const s = await setup({}, (hook, res) => {
+      res.writeHead(200).end('{}');
+      n++;
+      void withBot(async (call) => {
+        if (n === 1) {
+          const bad = await call('submit_reply', { turnToken: hook.body.turnToken, text: 'x', approvalRequest: { title: '', details: 'd' } });
+          results.push(bad.content[0]!.text);
+          const ok = await call('submit_reply', { turnToken: hook.body.turnToken, text: 'Ready to push', approvalRequest: { title: 'Push grokbot/bot-a/fix', details: 'Commit abc' } });
+          results.push(ok.content[0]!.text);
+        } else {
+          await call('submit_reply', { turnToken: hook.body.turnToken, text: `got: ${hook.body.message.text}` });
+        }
+      }).catch(() => {});
+    });
+    const bot = await addBot(s, 'Bot A', KEY_A, '/hook-a');
+    const room = await createRoom(t!, { name: 'R', agentIds: [bot.id] });
+    await post(room.id, 'Fix it');
+    await idle(t!, room.id);
+    expect(results[0]).toMatch(/^invalid_request.*not accepted/);
+    expect(results[1]).toMatch(/owner has been asked/);
+    const pending = (await t!.api<{ id: string; agentId: string; title: string }[]>('GET', '/api/approvals?status=pending')).body;
+    expect(pending).toMatchObject([{ agentId: 'bot-a', title: 'Push grokbot/bot-a/fix' }]);
+    expect((await t!.api('POST', `/api/approvals/${pending[0]!.id}`, { decision: 'approve' })).status).toBe(200);
+    await until(async () => botMessages(await messages(t!, room.id)).some((m) => m.text.startsWith('got: The owner approved')), 20_000);
+  });
+
   it('sends the trigger author kind of an agent message, not the owner', async () => {
     const s = await setup({}, replyingBot);
     const bot = await addBot(s, 'Bot A', KEY_A, '/hook-a');

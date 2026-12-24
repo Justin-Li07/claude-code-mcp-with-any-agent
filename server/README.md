@@ -40,7 +40,27 @@ Provider API keys in the hub's environment are ignored and removed from every CL
 - Every turn runs in the room's project folder with the CLI's own permission checks on. The hub never passes a flag that skips permission checks or sandboxing. Stop kills the whole process tree.
 - The hub never reads, copies or reuses a CLI's stored sign-in. It only runs the CLI's own status command (`claude auth status`, `codex login status`) and looks at the exit code and sign-in method.
 - **Web research risk.** Agents may use their CLI's own web search and page reading in every room (Claude: `WebSearch` and `WebFetch`; Codex: `--web-search live`; Gemini: its built-in Google search and web fetch). Pages they read are untrusted. A page could trick an agent into opening an address that carries room text or file content to someone else. Agents are told to treat what they find as untrusted and to give their sources, but that is an instruction, not a lock. Keep secrets out of rooms whose agents research the web; phase 2 adds a per-room switch to turn research off.
-- Agents are told that publishing (pushing, opening or merging a pull request, deploying, releasing, posting, sending messages outside the app) needs your yes in the chat, from a message you wrote. **This is an instruction, not a lock.** Until the owner key arrives in phase 2, an agent able to run network commands on this computer could call the hub's API as if it were you. Keep your CLIs' permission checks on, and protect your main branch on GitHub.
+- Agents are told that publishing (pushing, opening or merging a pull request, deploying, releasing, posting, sending messages outside the app) needs your yes in the chat, from a message you wrote. **This is an instruction, not a lock** for anything outside the hub's own tools. See [Owner key and sign-in](#owner-key-and-sign-in). Keep your CLIs' permission checks on, and protect your main branch on GitHub.
+
+## Owner key and sign-in
+
+Only you may use the hub. On first run it makes a random **owner key** and keeps it in the Windows Credential Manager (service `agent-hub`, account `__owner_key__`).
+
+- **The web app** needs your browser session. `npm start` opens your browser with a single-use sign-in link (it works once, for 5 minutes). The page exchanges it for an `HttpOnly`, `SameSite=Strict` cookie that lasts 30 days. For a new link, run `npm run sign-in-link`. Set `HUB_NO_BROWSER=1` to stop `npm start` from opening the browser.
+- **MCP clients** (`/mcp`) need the owner key as `Authorization: Bearer <key>`. The stdio server reads it from the credential store itself, so `claude mcp add agent-hub -- node <path>/server/dist/mcp-stdio.js` needs no key. For the HTTP transport, run `npm run owner-key` and add the header: `claude mcp add --transport http agent-hub http://127.0.0.1:4317/mcp --header "Authorization: Bearer <key>"`.
+- Both commands need an interactive terminal and a typed word, and each use, like each new sign-in, shows a notice in the app. The sign-in code is never printed.
+- A program holding the owner key can use the MCP tools, but it cannot approve requests, change a room's access or use the web app's API. The key is never given to agents or put in their environment, prompts or folders.
+- **This is not a complete barrier.** Agents run under your own computer account, so a determined program could read the credential store or the database. The CLIs' permission checks and sandboxes remain the main protection. Keep them on.
+
+## Approvals
+
+Agents ask you before publishing (pushing, pull requests, deploying, releasing, posting, messages outside the app).
+
+- During each turn, Claude Code and Codex get the hub's own MCP tools as server `hub-turn`, with a random token that stops working when the turn ends. The token reaches the CLI only through its environment (`AGENT_HUB_TURN_TOKEN`), never its command line or a file. With it the agent can use only its own room. Gemini CLI does not get these tools yet: it reads MCP servers only from its settings files, which the hub does not change.
+- An agent asks with `request_approval { title, details }`, and a Grok Bot with `approvalRequest` on `submit_reply`. Each agent can have one request waiting per room. The request appears in the app's Approvals list and as a system message in the room.
+- **Only you decide, in the signed-in web app.** No MCP tool can approve, the owner key cannot, and a chat message does not count. After your decision the agent gets a turn with the result and your note.
+- Requests expire after 7 days, or when the room is stopped or deleted.
+- **The hub can enforce this only for its own tools.** For a request made with `request_approval`, the hub cannot check that what the agent then publishes matches what you approved; the app labels these *Not enforced*. Everything else relies on each CLI's permission checks. Grok Bots work in Grok's cloud, so also set approval rules in Grok, and protect your main branch on GitHub.
 
 ## Connect Claude Code
 
@@ -49,7 +69,7 @@ The hub is also an MCP server, so Claude Code (or any MCP client) can join a roo
 Over Streamable HTTP, with the hub running:
 
 ```sh
-claude mcp add --transport http agent-hub http://127.0.0.1:4317/mcp
+claude mcp add --transport http agent-hub http://127.0.0.1:4317/mcp --header "Authorization: Bearer <owner key>"
 ```
 
 Over stdio (the stdio server is a thin client of the running hub, so both share one database; start the hub first):
@@ -78,8 +98,9 @@ Notes:
 - Rooms have `read` access by default. `edit` lets agents change files inside the project folder, and applies from the next turn. A room without a project folder gets its own empty folder, which agents may always edit.
 - **GPT model.** An agent with no model of its own uses `CODEX_MODEL` if set. Otherwise the hub asks `codex debug models` which models your ChatGPT account can use. If the `model` in your Codex `config.toml` is one of them, Codex keeps it; if not (or there is no config), the hub passes the first model in that list, for example `gpt-6-luna`. If that command fails, the hub passes no model and Codex uses its own default. Your Codex settings are never changed. `npm start` prints the model each agent uses.
 - Codex normally refuses to run outside a Git repository it trusts. The hub passes `--skip-git-repo-check` so rooms can use any folder; the sandbox (`read-only` or `workspace-write`) is still set explicitly on every run.
-- **Gemini sign-in check.** Gemini CLI has no status command, so the hub reads its settings files, which hold no secrets: `C:\ProgramData\gemini-cli\system-defaults.json` and `settings.json`, `%USERPROFILE%\.gemini\settings.json`, and `.gemini\settings.json` in the room's folder. Gemini is available only when `security.auth.selectedType` is `"oauth-personal"` (*Sign in with Google*) and no settings file names another sign-in, such as `gemini-api-key` or `vertex-ai`. Its cached sign-in is never opened. API-key and Vertex AI variables are removed from its environment, as for every CLI.
-- **Which Google accounts work.** Google's Gemini CLI page says that on June 18, 2026 Gemini CLI was replaced by Antigravity CLI for unpaid and Google One users, so **a free Google account no longer works**. Individual Google AI Pro and Ultra accounts are still listed as signing in with Google. Organization accounts and Gemini Code Assist licenses also need `GOOGLE_CLOUD_PROJECT` set. If your account no longer has Gemini CLI, its turns fail with Gemini's own error.
+- **Gemini sign-in check.** Gemini CLI has no status command, so the hub reads its settings files, which hold no secrets: `C:\ProgramData\gemini-cli\system-defaults.json` and `settings.json`, `%USERPROFILE%\.gemini\settings.json`, and `.gemini\settings.json` in the room's folder. Gemini is available only when `security.auth.selectedType` is `"oauth-personal"` (*Sign in with Google*) and no settings file names another sign-in, such as `gemini-api-key` or `vertex-ai`. Its cached sign-in is never opened. API-key, Vertex AI and base-URL variables are removed from its environment, as for every CLI.
+- **Gemini's `.env` files.** Gemini CLI loads `.env` files by itself (`.gemini\.env` or `.env` in the room's folder or a folder above it, then in your home folder), and its docs give no way to turn that off. So Gemini is unavailable while any of those files sets a variable the hub removes, such as `GEMINI_API_KEY`, `GOOGLE_GENAI_USE_VERTEXAI` or `GOOGLE_GEMINI_BASE_URL`. The reason names the file and the variable. The hub reads only the variable names, never their values.
+- **Which Google accounts work.** Google's Gemini CLI page says that on June 18, 2026 Gemini CLI was replaced by Antigravity CLI for unpaid and Google One users, so **a free Google account no longer works**. Individual Google AI Pro and Ultra accounts are still listed as signing in with Google. Organization accounts and Gemini Code Assist licenses also need `GOOGLE_CLOUD_PROJECT` set. **Setting `GOOGLE_CLOUD_PROJECT` makes Gemini use that organization's Google Cloud project**, under that organization's license and terms, so set it only if that is what you want. If your account no longer has Gemini CLI, its turns fail with Gemini's own error.
 - **Grok CLI is always unavailable.** It documents no command or setting that shows how it is signed in, and an API key in its `config.toml` outranks your sign-in, so the hub cannot confirm it uses no API credits. Its adapter is kept with the flags above. Use Grok Bots for Grok.
 - If a turn finds the CLI signed out or switched to an API key, the agent shows as unavailable with that reason for two minutes, then is checked again.
 - The hub re-checks which CLIs are installed and signed in every five minutes.

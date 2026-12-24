@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
-import type { Hub } from '../hub.js';
+import type { Caller, Hub } from '../hub.js';
 import { readJson } from '../http.js';
 import { HubError } from '../types.js';
 import { hubBackend, MCP_INSTRUCTIONS, MCP_SERVER_NAME, mcpServerVersion, registerTools } from './tools.js';
@@ -15,6 +15,8 @@ const MAX_BODY = 1024 * 1024;
 const MAX_SESSIONS = 500;
 
 interface Session {
+  /** Who opened it: 'owner' or 'turn:<token hash>'. Every request must come from the same caller. */
+  callerKey: string;
   transport: StreamableHTTPServerTransport;
   server: McpServer;
 }
@@ -25,7 +27,7 @@ function rpcError(res: ServerResponse, status: number, code: number, message: st
 }
 
 export function createMcpHttpHandler(hub: Hub): {
-  handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
+  handle(req: IncomingMessage, res: ServerResponse, caller: Caller, callerKey: string): Promise<void>;
   close(): Promise<void>;
 } {
   const sessions = new Map<string, Session>();
@@ -41,7 +43,7 @@ export function createMcpHttpHandler(hub: Hub): {
   }
 
   return {
-    async handle(req, res) {
+    async handle(req, res, caller, callerKey) {
       if (closed) return rpcError(res, 503, -32000, 'The server is shutting down');
       const method = req.method ?? 'GET';
       if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
@@ -63,7 +65,8 @@ export function createMcpHttpHandler(hub: Hub): {
       const sessionId = Array.isArray(header) ? header[0] : header;
       if (sessionId) {
         const s = sessions.get(sessionId);
-        if (!s) return rpcError(res, 404, -32001, 'Session not found');
+        // A session belongs to the caller that opened it; to anyone else it does not exist.
+        if (!s || s.callerKey !== callerKey) return rpcError(res, 404, -32001, 'Session not found');
         await s.transport.handleRequest(req, res, body);
         return;
       }
@@ -72,11 +75,11 @@ export function createMcpHttpHandler(hub: Hub): {
       if (!isInit) return rpcError(res, 400, -32000, 'Bad Request: no valid session id; send an initialize request first');
 
       const server = new McpServer({ name: MCP_SERVER_NAME, version }, { instructions: MCP_INSTRUCTIONS });
-      registerTools(server, backend);
+      registerTools(server, backend, caller);
       const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id) => {
-          sessions.set(id, { transport, server });
+          sessions.set(id, { transport, server, callerKey });
           if (sessions.size > MAX_SESSIONS) {
             const oldest = sessions.keys().next().value;
             if (oldest !== undefined && oldest !== id) void closeSession(oldest);

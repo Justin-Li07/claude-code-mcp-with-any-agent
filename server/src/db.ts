@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import type { Access, Author, Message, MessageStatus, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
+import type { Access, Approval, ApprovalPush, ApprovalStatus, Author, Message, MessageStatus, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
 
 /** An agent as stored. Status is computed by the hub. */
 export interface AgentRecord {
@@ -130,6 +130,34 @@ function toTask(r: TaskRow): Task {
   };
 }
 
+interface ApprovalRow {
+  id: string;
+  room_id: string;
+  agent_id: string;
+  title: string;
+  details: string;
+  push: string | null;
+  status: ApprovalStatus;
+  note: string | null;
+  created_at: string;
+  decided_at: string | null;
+}
+
+function toApproval(r: ApprovalRow): Approval {
+  return {
+    id: r.id,
+    roomId: r.room_id,
+    agentId: r.agent_id,
+    title: r.title,
+    details: r.details,
+    push: r.push ? (JSON.parse(r.push) as ApprovalPush) : null,
+    status: r.status,
+    note: r.note,
+    createdAt: r.created_at,
+    decidedAt: r.decided_at,
+  };
+}
+
 /** SQLite storage. All calls are synchronous. */
 export class Store {
   private db: Database.Database;
@@ -192,6 +220,36 @@ export class Store {
         status TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS notices (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      -- Sign-in codes and browser sessions are stored only as SHA-256 hashes.
+      CREATE TABLE IF NOT EXISTS sign_in_codes (
+        hash TEXT PRIMARY KEY,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sessions (
+        hash TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS approvals (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        room_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        details TEXT NOT NULL,
+        push TEXT,
+        status TEXT NOT NULL,
+        note TEXT,
+        created_at TEXT NOT NULL,
+        decided_at TEXT
+      );
       CREATE TABLE IF NOT EXISTS usage (
         room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
         agent_id TEXT NOT NULL,
@@ -209,6 +267,86 @@ export class Store {
     const cols = (this.db.prepare('PRAGMA table_info(rooms)').all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes('recall')) this.db.exec('ALTER TABLE rooms ADD COLUMN recall INTEGER NOT NULL DEFAULT 1');
     if (!cols.includes('had_grokbot')) this.db.exec('ALTER TABLE rooms ADD COLUMN had_grokbot INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // Approvals ----------------------------------------------------------------------------------
+
+  insertApproval(a: Approval): void {
+    this.db
+      .prepare('INSERT INTO approvals (id, room_id, agent_id, title, details, push, status, note, created_at, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(a.id, a.roomId, a.agentId, a.title, a.details, a.push ? JSON.stringify(a.push) : null, a.status, a.note, a.createdAt, a.decidedAt);
+  }
+
+  getApproval(id: string): Approval | null {
+    const r = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as ApprovalRow | undefined;
+    return r ? toApproval(r) : null;
+  }
+
+  /** Newest first. */
+  listApprovals(status: ApprovalStatus | null): Approval[] {
+    const rows = (status
+      ? this.db.prepare('SELECT * FROM approvals WHERE status = ? ORDER BY seq DESC').all(status)
+      : this.db.prepare('SELECT * FROM approvals ORDER BY seq DESC').all()) as ApprovalRow[];
+    return rows.map(toApproval);
+  }
+
+  /** Sets the outcome only if the approval is still pending; returns whether it changed. */
+  decideApproval(id: string, status: ApprovalStatus, note: string | null, decidedAt: string): boolean {
+    return this.db.prepare("UPDATE approvals SET status = ?, note = ?, decided_at = ? WHERE id = ? AND status = 'pending'").run(status, note, decidedAt, id).changes === 1;
+  }
+
+  /** Changes a decided approval's status, such as approved to failed when a push fails. */
+  setApprovalStatus(id: string, status: ApprovalStatus, note: string | null): void {
+    this.db.prepare('UPDATE approvals SET status = ?, note = ? WHERE id = ?').run(status, note, id);
+  }
+
+  // Notices ------------------------------------------------------------------------------------
+
+  insertNotice(n: Notice): number {
+    return Number(this.db.prepare('INSERT INTO notices (id, kind, text, created_at) VALUES (?, ?, ?, ?)').run(n.id, n.kind, n.text, n.createdAt).lastInsertRowid);
+  }
+
+  /** Newest first. */
+  listNotices(limit: number): Notice[] {
+    return (this.db.prepare('SELECT id, kind, text, created_at FROM notices ORDER BY seq DESC LIMIT ?').all(limit) as { id: string; kind: Notice['kind']; text: string; created_at: string }[]).map(
+      (r) => ({ id: r.id, kind: r.kind, text: r.text, createdAt: r.created_at }),
+    );
+  }
+
+  /** Notices added after `seq` (for those written by the server's commands), oldest first. */
+  noticesAfter(seq: number): { seq: number; notice: Notice }[] {
+    return (this.db.prepare('SELECT seq, id, kind, text, created_at FROM notices WHERE seq > ? ORDER BY seq').all(seq) as { seq: number; id: string; kind: Notice['kind']; text: string; created_at: string }[]).map(
+      (r) => ({ seq: r.seq, notice: { id: r.id, kind: r.kind, text: r.text, createdAt: r.created_at } }),
+    );
+  }
+
+  lastNoticeSeq(): number {
+    return (this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM notices').get() as { s: number }).s;
+  }
+
+  // Sign-in codes and sessions (hashes only) ---------------------------------------------------
+
+  insertSignInCode(hash: string, expiresAt: number): void {
+    this.db.prepare('INSERT INTO sign_in_codes (hash, expires_at) VALUES (?, ?)').run(hash, expiresAt);
+  }
+
+  /** Deletes the code and says whether it existed and had not expired. Each code works once. */
+  consumeSignInCode(hash: string, now: number): boolean {
+    const row = this.db.prepare('DELETE FROM sign_in_codes WHERE hash = ? RETURNING expires_at').get(hash) as { expires_at: number } | undefined;
+    this.db.prepare('DELETE FROM sign_in_codes WHERE expires_at <= ?').run(now);
+    return !!row && row.expires_at > now;
+  }
+
+  insertSession(hash: string, createdAt: number, expiresAt: number): void {
+    this.db.prepare('INSERT INTO sessions (hash, created_at, expires_at) VALUES (?, ?, ?)').run(hash, createdAt, expiresAt);
+  }
+
+  hasSession(hash: string, now: number): boolean {
+    return !!this.db.prepare('SELECT 1 FROM sessions WHERE hash = ? AND expires_at > ?').get(hash, now);
+  }
+
+  deleteExpiredSessions(now: number): void {
+    this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now);
   }
 
   /** Rooms that have recall on and have had a Grok Bot, for the gateway's recall tool. */

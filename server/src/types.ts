@@ -89,7 +89,52 @@ export type HubEvent =
   | { type: 'room.updated'; room: Room }
   | { type: 'room.deleted'; roomId: string }
   | { type: 'usage.updated'; usage: Usage }
-  | { type: 'task.updated'; task: Task };
+  | { type: 'task.updated'; task: Task }
+  | { type: 'notice'; notice: Notice }
+  | { type: 'approval.updated'; approval: Approval };
+
+export interface ApprovalDiff {
+  approvalId: string;
+  remote: string;
+  branch: string;
+  /** null if the branch is not on the remote yet */
+  base: string | null;
+  commit: string;
+  files: { path: string; oldPath: string | null; status: 'added' | 'modified' | 'deleted' | 'renamed'; additions: number; deletions: number; binary: boolean }[];
+  /** files is always complete; only patch may be cut */
+  patch: string;
+  truncated: boolean;
+}
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'failed';
+
+export interface ApprovalPush {
+  remote: string;
+  branch: string;
+  commit: string;
+  files: string[];
+}
+
+export interface Approval {
+  id: string;
+  roomId: string;
+  agentId: string;
+  /** Agent-written, untrusted Markdown. */
+  title: string;
+  details: string;
+  push: ApprovalPush | null;
+  status: ApprovalStatus;
+  note: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+export interface Notice {
+  id: string;
+  kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used';
+  text: string;
+  createdAt: string;
+}
 
 /** Error with a contract error code and HTTP status. */
 export class HubError extends Error {

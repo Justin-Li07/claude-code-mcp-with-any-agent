@@ -38,6 +38,11 @@ export interface TurnInput {
   postSystem: (text: string) => void;
   /** Grok Bot only: the routine webhook and its key. */
   webhook?: { url: string; key: string };
+  /**
+   * The hub's MCP tools for this turn: the /mcp URL and a random token that stops working when
+   * the turn ends. Adapters pass the token through the environment, never on the command line.
+   */
+  mcp?: { url: string; token: string };
 }
 
 export interface TurnResult {

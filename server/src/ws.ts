@@ -1,3 +1,4 @@
+import type { OwnerAuth } from './auth.js';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -16,7 +17,7 @@ function reject(socket: Duplex, status: number, code: string, message: string): 
 }
 
 /** Live events at /ws (app-wide) and /ws?roomId=<id> (one room). Server to client only. */
-export function attachWebSocket(server: Server, hub: Hub, port: () => number): { close(): void } {
+export function attachWebSocket(server: Server, hub: Hub, port: () => number, auth: OwnerAuth): { close(): void } {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
   const roomSockets = new Map<string, Set<WebSocket>>();
   const appSockets = new Set<WebSocket>();
@@ -26,7 +27,7 @@ export function attachWebSocket(server: Server, hub: Hub, port: () => number): {
   };
 
   const onEvent = (ev: HubEvent, scope: EventScope) => {
-    const appWide = ev.type.startsWith('agent.') || ev.type.startsWith('room.');
+    const appWide = ev.type.startsWith('agent.') || ev.type.startsWith('room.') || ev.type.startsWith('approval.') || ev.type === 'notice';
     if (appWide) for (const ws of appSockets) send(ws, ev);
     if (ev.type.startsWith('agent.')) {
       // Room views show agent status too.
@@ -49,6 +50,7 @@ export function attachWebSocket(server: Server, hub: Hub, port: () => number): {
     if (url.pathname !== '/ws') return reject(socket, 404, 'not_found', 'Not found');
     const bad = checkMainRequest(req, port());
     if (bad) return reject(socket, bad.status, bad.code, bad.message);
+    if (!auth.hasSession(req)) return reject(socket, 401, 'not_signed_in', 'Sign in first');
     wss.handleUpgrade(req, socket, head, (ws) => {
       ws.on('message', () => {
         /* server to client only */

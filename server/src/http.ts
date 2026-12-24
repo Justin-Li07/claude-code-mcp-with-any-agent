@@ -1,7 +1,8 @@
+import { bearerToken, hashSecret, type OwnerAuth } from './auth.js';
 import { existsSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
-import type { Hub } from './hub.js';
+import type { Caller, Hub } from './hub.js';
 import { checkMainRequest } from './security.js';
 import { serveMissingApp, serveStatic } from './static.js';
 import { HubError } from './types.js';
@@ -63,11 +64,12 @@ interface Route {
 }
 
 export interface MainHandlerOptions {
+  auth: OwnerAuth;
   hub: Hub;
   version: string;
   port: () => number;
   /** Handles /mcp after the security checks. */
-  mcp: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  mcp: (req: IncomingMessage, res: ServerResponse, caller: Caller, callerKey: string) => Promise<void>;
   /** Folder of the built web app, or null. */
   webDist?: string | null;
 }
@@ -80,6 +82,15 @@ export function createMainHandler(opts: MainHandlerOptions) {
     routes.push({ method, pattern: new RegExp('^' + path.replace(/:\w+/g, '([^/]+)') + '$'), handler });
 
   add('GET', '/api/health', () => ({ ok: true, version: opts.version }));
+  add('POST', '/api/session', ({ res, body }) => {
+    const token = opts.auth.signIn(body.code);
+    res.setHeader('set-cookie', opts.auth.cookie(token));
+    return null;
+  });
+  add('GET', '/api/notices', () => hub.listNotices());
+  add('GET', '/api/approvals', ({ url }) => hub.listApprovals(url.searchParams.get('status')));
+  add('POST', '/api/approvals/:id', ({ params, body }) => hub.decideApproval(params[0]!, body));
+  add('GET', '/api/approvals/:id/diff', ({ params }) => hub.approvalDiff(params[0]!));
 
   add('GET', '/api/agents', () => hub.listAgents());
   add('POST', '/api/agents', ({ body }) => hub.createAgent(body));
@@ -127,13 +138,22 @@ export function createMainHandler(opts: MainHandlerOptions) {
     const bad = checkMainRequest(req, opts.port());
     if (bad) return sendError(res, bad.status, bad.code, bad.message);
     if (isMcp) {
+      // /mcp accepts the owner key, or an agent's token while its turn runs.
+      const token = bearerToken(req);
+      const caller = opts.auth.isOwnerKey(token) ? ({ kind: 'owner' } as const) : hub.turnCaller(token);
+      if (!caller)
+        return sendError(res, 401, 'not_signed_in', 'Send the owner key as a bearer token. Run `npm run owner-key` in server/ to see it');
+      const callerKey = caller.kind === 'owner' ? 'owner' : `turn:${hashSecret(token!)}`;
       try {
-        await opts.mcp(req, res);
+        await opts.mcp(req, res, caller, callerKey);
       } catch (err) {
         if (!res.headersSent) sendError(res, 500, 'internal', (err as Error).message);
       }
       return;
     }
+    // Everything under /api except health and sign-in needs the owner's browser session.
+    if (url.pathname !== '/api/health' && url.pathname !== '/api/session' && !opts.auth.hasSession(req))
+      return sendError(res, 401, 'not_signed_in', 'Sign in from the link the hub opened, or run `npm run sign-in-link` in server/');
     try {
       let matchedPath = false;
       for (const r of routes) {
@@ -147,7 +167,9 @@ export function createMainHandler(opts: MainHandlerOptions) {
         if (out === null) {
           res.writeHead(204).end();
         } else {
-          sendJson(res, req.method === 'POST' && !url.pathname.endsWith('/stop') ? 201 : 200, out);
+          // POST creates (201), except deciding an approval, which changes one (200).
+          const created = req.method === 'POST' && !url.pathname.startsWith('/api/approvals/');
+          sendJson(res, created ? 201 : 200, out);
         }
         return;
       }
