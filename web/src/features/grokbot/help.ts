@@ -10,8 +10,9 @@ export interface ErrorHelp {
   /** Show the hub's own message as details (ngrok_failed and unknown codes). */
   showDetails?: boolean;
   /**
-   * GAP: neither docs/PROTOCOL.md nor server/README.md gives install or sign-in steps or a link for
-   * ngrok, so none are shown. Fill this in only from the contract or the server's README.
+   * GAP: server/README.md gives the steps (Microsoft Store, then `ngrok config add-authtoken ...`
+   * from the ngrok dashboard) but no link, so no link is shown. The root README links ngrok.com;
+   * add a link only once the contract or server/README.md gives one.
    */
   gap?: true;
 }
@@ -21,14 +22,14 @@ export const ERROR_HELP: Record<GrokBotConnectionError, ErrorHelp> = {
   ngrok_missing: {
     title: 'ngrok is not installed',
     what: 'The app uses a free program called ngrok to make the web address Grok uses. It could not find ngrok on this computer.',
-    next: 'Install ngrok, then press Try again. If you are not sure how, ask the person who set up this app for you.',
+    next: 'Install ngrok from the Microsoft Store, then press Try again. If ngrok then needs signing in, this page will say how.',
     retry: 'Try again',
     gap: true,
   },
   ngrok_signed_out: {
     title: 'ngrok is not signed in',
     what: 'ngrok is installed, but it is not signed in to an ngrok account, so it cannot make a web address.',
-    next: 'Sign in to ngrok, then press Try again. If you are not sure how, ask the person who set up this app for you.',
+    next: 'Sign ngrok in once: on your ngrok dashboard, copy the line that starts with ngrok config add-authtoken, paste it into a Command Prompt and press Enter. Then press Try again.',
     retry: 'Try again',
     gap: true,
   },
@@ -82,7 +83,7 @@ export const ERROR_HELP: Record<GrokBotConnectionError, ErrorHelp> = {
   },
   ngrok_failed: {
     title: 'ngrok reported a problem',
-    what: 'ngrok stopped with a problem. Its own words are below.',
+    what: 'ngrok stopped with a problem. Its error code is below, in case someone helping you asks for it.',
     next: 'Press Try again. If it keeps failing, restart the computer and try again.',
     retry: 'Try again',
     showDetails: true,

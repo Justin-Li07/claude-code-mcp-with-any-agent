@@ -257,7 +257,7 @@ function Failed({ conn, s, controller }: { conn: GrokBotConnection; s: Connectio
         <p>{help.what}</p>
         {help.showDetails && details ? (
           <p className="gc-details">
-            <span className="gc-muted">In its own words: </span>
+            <span className="gc-muted">Details: </span>
             <span className="gc-wrap">{details}</span>
           </p>
         ) : null}
