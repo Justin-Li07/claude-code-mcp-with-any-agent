@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Agent } from '../api/types';
 import { findMentionQuery, insertMention, mentionOptions, type MentionQuery } from '../lib/mentions';
+import { parseAfkCommand } from '../state/afk';
 import { Avatar, StatusDot } from './AgentAvatar';
 
 interface Props {
@@ -13,9 +14,14 @@ interface Props {
   waitingGrokBots: Agent[];
   onSend: (text: string) => void;
   onStop: () => Promise<void> | void;
+  /**
+   * `/afk <goal>` opens the away mode dialog instead of sending. Resolves true if a session started,
+   * and the text is then cleared. Without it, /afk is still never sent.
+   */
+  onAfkCommand?: (goal: string) => Promise<boolean> | boolean;
 }
 
-export function Composer({ agents, disabled, disabledReason, placeholder, running, waitingGrokBots, onSend, onStop }: Props) {
+export function Composer({ agents, disabled, disabledReason, placeholder, running, waitingGrokBots, onSend, onStop, onAfkCommand }: Props) {
   const [text, setText] = useState('');
   const [query, setQuery] = useState<MentionQuery | null>(null);
   const [active, setActive] = useState(0);
@@ -23,8 +29,11 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
   const [stopError, setStopError] = useState<string | null>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
   const pendingCaret = useRef<number | null>(null);
+  const [cmdNote, setCmdNote] = useState<string | null>(null);
   const listId = useId();
   const noteId = useId();
+  const cmdId = useId();
+  const command = parseAfkCommand(text);
 
   const options = useMemo(() => (query ? mentionOptions(agents, query.query) : []), [agents, query]);
   const open = query !== null && options.length > 0;
@@ -60,6 +69,19 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
   const submit = () => {
     const t = text.trim();
     if (!t || disabled) return;
+    const cmd = parseAfkCommand(t);
+    if (cmd.kind !== 'none') {
+      // Never posted as a message: /afk only opens the dialog.
+      setQuery(null);
+      if (cmd.kind === 'unknown') return setCmdNote('Unknown command, so nothing was sent. To start away mode, type /afk and a goal.');
+      if (!onAfkCommand) return setCmdNote('Away mode cannot be started here, so nothing was sent.');
+      setCmdNote(null);
+      void Promise.resolve(onAfkCommand(cmd.goal)).then((started) => {
+        if (started) setText('');
+      });
+      return;
+    }
+    setCmdNote(null);
     onSend(t);
     setText('');
     setQuery(null);
@@ -116,6 +138,18 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
           running in Grok&rsquo;s cloud.
         </p>
       )}
+      {command.kind !== 'none' && (
+        <p className="composer-note composer-note-cmd" id={cmdId} aria-live="polite">
+          {command.kind === 'afk'
+            ? 'Enter opens the away mode dialog. Nothing is sent or started until you confirm there.'
+            : 'This looks like a command. It will not be sent; did you mean /afk followed by a goal?'}
+        </p>
+      )}
+      {cmdNote && command.kind === 'none' && (
+        <p className="composer-note composer-note-error" role="alert">
+          {cmdNote}
+        </p>
+      )}
       {stopError && (
         <p className="composer-note composer-note-error" role="alert">
           Could not stop: {stopError}
@@ -167,9 +201,10 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
           aria-expanded={open}
           aria-controls={open ? listId : undefined}
           aria-activedescendant={activeId}
-          aria-describedby={running && waitingGrokBots.length > 0 ? noteId : undefined}
+          aria-describedby={[running && waitingGrokBots.length > 0 ? noteId : '', command.kind !== 'none' ? cmdId : ''].filter(Boolean).join(' ') || undefined}
           onChange={(e) => {
             setText(e.target.value);
+            if (cmdNote) setCmdNote(null);
             refreshQuery(e.target.value, e.target.selectionStart ?? e.target.value.length);
           }}
           onKeyDown={onKeyDown}
@@ -189,7 +224,12 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
               {stopping ? 'Stopping…' : 'Stop'}
             </button>
           )}
-          <button type="submit" className="btn btn-primary btn-send" disabled={disabled || !text.trim()} aria-label="Send message">
+          <button
+            type="submit"
+            className="btn btn-primary btn-send"
+            disabled={disabled || !text.trim()}
+            aria-label={command.kind === 'afk' ? 'Open the away mode dialog' : command.kind === 'unknown' ? 'Not sent: unknown command' : 'Send message'}
+          >
             <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M4 12h13M12 5l7 7-7 7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
@@ -198,6 +238,12 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
       </form>
       <p className="composer-hint">
         <kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line · <kbd>@</kbd> to mention
+        {onAfkCommand && (
+          <>
+            {' '}
+            · <kbd>/afk</kbd> goal to work while you are away
+          </>
+        )}
       </p>
     </div>
   );

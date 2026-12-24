@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
 import { ApiError } from '../../api/client';
 import type { Agent, Approval, ApprovalDiff, Room } from '../../api/types';
 import { isEnforced } from '../../api/types';
+import { isCoveredPush, isStandingApproval } from '../../state/afk';
 import { Avatar, PROVIDER_LABEL } from '../../components/AgentAvatar';
 import { routeHash } from '../../state/hooks';
 import { DiffView } from './DiffView';
@@ -72,6 +73,9 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
   const destId = useId();
   const headId = useId();
   const enforced = isEnforced(a);
+  // Phase 3: the standing approval of a team-branches session, and the pushes it covered.
+  const standing = isStandingApproval(a);
+  const covered = isCoveredPush(a);
   const pending = a.status === 'pending';
   const agentName = agent?.name ?? a.agentId;
   const confirmId = useId();
@@ -151,10 +155,19 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
     <article id={`approval-${a.id}`} className={`approval approval-${a.status} ${focused ? 'approval-focused' : ''}`} aria-labelledby={headId} data-testid="approval-card">
       <header className="approval-head">
         <h3 id={headId} className="approval-kind">
-          {enforced ? 'Push to GitHub' : 'Publish something'}
+          {standing ? 'Away mode: team branch pushes approved in advance' : enforced ? 'Push to GitHub' : 'Publish something'}
           <span className="sr-only"> requested by {agentName}</span>
         </h3>
-        {enforced ? (
+        {standing ? (
+          <span className="badge badge-warn" title="Recorded by the hub when you started away mode with team-branches.">
+            Standing approval
+          </span>
+        ) : covered ? (
+          <span className="badge badge-warn" title="Pushed without asking, under the standing approval of an away mode session.">
+            Approved in advance
+          </span>
+        ) : null}
+        {standing ? null : enforced ? (
           <span className="badge badge-ok" title="The hub pushes exactly the commit shown, and nothing else.">
             Enforced by the hub
           </span>
@@ -389,9 +402,15 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
             )}
             .
           </p>
+          {standing && (
+            <p className="approval-warning" role="note">
+              While its away mode session runs, pushes to that session&rsquo;s own team branches happen without asking. It covers nothing else, and it
+              ends with the session.
+            </p>
+          )}
           {a.note && (
             <p className="approval-outcome-note">
-              <span className="muted">{a.status === 'expired' ? 'Reason: ' : a.status === 'failed' ? 'Details: ' : 'Your note: '}</span>
+              <span className="muted">{covered ? 'From the hub: ' : a.status === 'expired' ? 'Reason: ' : a.status === 'failed' ? 'Details: ' : 'Your note: '}</span>
               {a.note}
             </p>
           )}

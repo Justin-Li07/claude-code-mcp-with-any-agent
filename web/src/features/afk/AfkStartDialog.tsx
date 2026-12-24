@@ -1,0 +1,228 @@
+import { useId, useMemo, useState } from 'react';
+import type { AfkStart } from '../../api/client';
+import { AFK_GOAL_MAX, type AfkSession, type Agent, type Room } from '../../api/types';
+import { afkErrorText, canLead, checkCommands, draftFrom, startBlocks } from '../../state/afk';
+
+interface Props {
+  room: Room;
+  /** The room's agents, in agentIds order. */
+  agents: Agent[];
+  /** The room's sessions, newest first. */
+  sessions: AfkSession[];
+  /** False until sessions have loaded once; the settings are then filled in from the newest. */
+  sessionsLoaded: boolean;
+  running: AfkSession | null;
+  /** A turn is running or queued in the room. */
+  busy: boolean;
+  initialGoal: string;
+  onStart: (body: AfkStart) => Promise<AfkSession>;
+  onStarted: (s: AfkSession) => void;
+  onCancel: () => void;
+}
+
+/**
+ * The only place a session starts. Typing /afk or pressing the AFK button opens this; nothing is
+ * sent until the owner confirms here.
+ */
+export function AfkStartDialog({ room, agents, sessions, sessionsLoaded, running, busy, initialGoal, onStart, onStarted, onCancel }: Props) {
+  const draft = useMemo(() => draftFrom(initialGoal, sessions, agents), [initialGoal, sessions, agents]);
+  const [goal, setGoal] = useState(draft.goal);
+  const [leadId, setLeadId] = useState(draft.leadId);
+  const [commands, setCommands] = useState(draft.commands.join('\n'));
+  const [publish, setPublish] = useState<AfkSession['publish']>('hold');
+  const [understood, setUnderstood] = useState(false);
+  const [busySend, setBusySend] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const id = useId();
+
+  const blocks = startBlocks(room, agents, { running, busy });
+  const leads = agents.filter(canLead);
+  const others = agents.filter((a) => !canLead(a));
+  const checked = checkCommands(commands.split('\n'));
+  const goalTrim = goal.trim();
+  const goalError = goalTrim.length > AFK_GOAL_MAX ? `The goal can have at most ${AFK_GOAL_MAX.toLocaleString()} characters.` : null;
+  const teamBranches = publish === 'team-branches';
+  const grokBots = agents.filter((a) => a.provider === 'grokbot');
+  const canSubmit = blocks.length === 0 && !!goalTrim && !goalError && checked.ok && !!leadId && understood && !busySend;
+
+  const submit = async () => {
+    if (!canSubmit || !checked.ok) return;
+    setBusySend(true);
+    setError(null);
+    try {
+      const s = await onStart({ goal: goalTrim, leadId, allowedCommands: checked.commands, publish });
+      onStarted(s);
+    } catch (err) {
+      setError(afkErrorText(err));
+      setBusySend(false);
+    }
+  };
+
+  return (
+    <form
+      className="tf-form afk-start"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+      aria-describedby={blocks.length ? `${id}-blocks` : undefined}
+    >
+      <p className="muted afk-intro">
+        The agents work on your goal without you, in a separate copy of the project on their own branch, until it is done, you stop it, it is stuck, or
+        they run out of usage. Nothing starts until you press Start.
+      </p>
+
+      {blocks.length > 0 && (
+        <div id={`${id}-blocks`} className="banner banner-warn afk-blocks" role="alert">
+          <div>
+            <strong>This room cannot start away mode yet.</strong>
+            <ul>
+              {blocks.map((b) => (
+                <li key={b.code}>{b.text}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      <div className="tf-field">
+        <label className="tf-label" htmlFor={`${id}-goal`}>
+          Goal <span className="tf-required">(required)</span>
+        </label>
+        <textarea
+          id={`${id}-goal`}
+          className="tf-textarea"
+          value={goal}
+          onChange={(e) => setGoal(e.target.value)}
+          rows={3}
+          data-autofocus
+          aria-invalid={goalError ? true : undefined}
+          aria-describedby={`${id}-goal-hint`}
+          placeholder="What should the agents get done while you are away?"
+        />
+        <span id={`${id}-goal-hint`} className={goalError ? 'error-text' : 'tf-hint muted'}>
+          {goalError ?? `${goalTrim.length.toLocaleString()} of ${AFK_GOAL_MAX.toLocaleString()} characters. It is posted in the room as your message.`}
+        </span>
+      </div>
+
+      <div className="tf-field">
+        <label className="tf-label" htmlFor={`${id}-lead`}>
+          Lead agent
+        </label>
+        <select id={`${id}-lead`} className="tf-select" value={leadId} onChange={(e) => setLeadId(e.target.value)} disabled={leads.length === 0} aria-describedby={`${id}-lead-hint`}>
+          {leads.length === 0 && <option value="">No agent here can lead</option>}
+          {leads.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name} (@{a.id})
+            </option>
+          ))}
+        </select>
+        <span id={`${id}-lead-hint`} className="tf-hint muted">
+          The lead plans, hands out work, and decides when the goal is done.
+          {others.length > 0 && ` ${others.map((a) => a.name).join(', ')} can help but cannot lead.`}
+        </span>
+      </div>
+
+      <div className="tf-field">
+        <label className="tf-label" htmlFor={`${id}-cmds`}>
+          Allowed commands <span className="tf-optional">(optional, one per line)</span>
+        </label>
+        <textarea
+          id={`${id}-cmds`}
+          className="tf-textarea tf-mono afk-cmds"
+          value={commands}
+          onChange={(e) => setCommands(e.target.value)}
+          rows={3}
+          spellCheck={false}
+          aria-invalid={!checked.ok ? true : undefined}
+          aria-describedby={`${id}-cmds-hint`}
+          placeholder={'npm test\nnpm run lint'}
+        />
+        <span id={`${id}-cmds-hint`} className={checked.ok ? 'tf-hint muted' : 'error-text'}>
+          {checked.ok
+            ? 'Exact commands agents may run without asking, such as npm test. Up to 20; no ( or ), and none starting with -.'
+            : checked.error}
+        </span>
+      </div>
+
+      <fieldset className="tf-field afk-publish">
+        <legend className="tf-legend">Publishing</legend>
+        <label className="afk-radio">
+          <input type="radio" name={`${id}-publish`} value="hold" checked={publish === 'hold'} onChange={() => setPublish('hold')} />
+          <span>
+            <strong>Hold everything for my return</strong> (recommended)
+            <span className="muted afk-radio-hint">Nothing leaves this computer. Requests wait in Approvals.</span>
+          </span>
+        </label>
+        <label className={`afk-radio ${room.shareToGitHub ? '' : 'afk-radio-off'}`}>
+          <input
+            type="radio"
+            name={`${id}-publish`}
+            value="team-branches"
+            checked={teamBranches}
+            disabled={!room.shareToGitHub}
+            onChange={() => setPublish('team-branches')}
+          />
+          <span>
+            <strong>Let agents push this session&rsquo;s team branches without asking</strong>
+            <span className="muted afk-radio-hint">
+              {room.shareToGitHub
+                ? 'Pushes to the session’s own team/… branches are approved at once until the session ends. Merging to main, deploying and everything else still wait for you.'
+                : 'Needs “Share to GitHub” on in this room’s Settings.'}
+            </span>
+          </span>
+        </label>
+        {draft.lastUsedTeamBranches && (
+          <p className="afk-carry" role="note">
+            Your last session here let agents push team branches. This one holds everything unless you choose that again.
+          </p>
+        )}
+        {!sessionsLoaded && <p className="muted tf-hint">Loading the settings of the last session…</p>}
+      </fieldset>
+
+      <section className="afk-confirm" aria-labelledby={`${id}-confirm-h`}>
+        <h3 id={`${id}-confirm-h`}>Before you start</h3>
+        <ul>
+          <li>
+            <strong>Allowed commands run unattended.</strong> A command such as <code>npm test</code> runs whatever code the agents have written, with
+            nobody watching.
+          </li>
+          <li>
+            <strong>It can use up your whole subscription allowance.</strong> A session has no time or turn limit. It runs until the goal is done, you
+            stop it, it is stuck, or every agent is out of usage.
+          </li>
+          <li>
+            <strong>Uncommitted work is not included.</strong> The agents start from the project&rsquo;s last commit, in a separate worktree.
+          </li>
+          {teamBranches && (
+            <li className="afk-confirm-warn">
+              <strong>The app cannot check what Grok Bots push.</strong>{' '}
+              {grokBots.length > 0
+                ? `${grokBots.map((a) => a.name).join(', ')} can push their own grokbot/… branches, and the hub cannot see what is in them.`
+                : 'If a Grok Bot joins, it can push its own grokbot/… branches, and the hub cannot see what is in them.'}
+            </li>
+          )}
+        </ul>
+        <label className="afk-check">
+          <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
+          <span>I understand, start away mode with these settings.</span>
+        </label>
+      </section>
+
+      {error && (
+        <p className="error-text" role="alert">
+          {error}
+        </p>
+      )}
+
+      <div className="tf-actions afk-actions">
+        <button type="button" className="btn btn-ghost" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="submit" className="btn btn-primary" disabled={!canSubmit}>
+          {busySend ? 'Starting…' : 'Start away mode'}
+        </button>
+      </div>
+    </form>
+  );
+}

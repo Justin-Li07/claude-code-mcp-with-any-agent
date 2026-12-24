@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import type { Room } from '../api/types';
 import { buildRoomGroups, type RoomNode } from '../lib/roomTree';
-import { pendingApprovals, type AppState } from '../state/appController';
+import { pendingApprovals, runningAfk, type AppState } from '../state/appController';
+import { elapsedOf, formatElapsed } from '../state/afk';
+import { useNow } from '../features/afk/parts';
 import { NoticesButton } from '../features/notices';
 import { isTeamActive, isTeamEnded, TEAM_STATUS_LABEL, TEAM_STATUS_SHORT } from '../state/teams';
 import { go, type Route } from '../state/hooks';
@@ -81,6 +83,11 @@ export function Sidebar({ app, route, onNewRoom, onNavigate, onSignOut }: Props)
           }}
         >
           <span className="room-link-name">{n.room.name}</span>
+          {app.afk[n.room.id]?.status === 'running' && (
+            <span className="room-flag room-flag-afk" title="Away mode is running here">
+              AFK
+            </span>
+          )}
           {n.room.paused && <span className="room-flag" title="Paused">paused</span>}
           {busyRooms.has(n.room.id) && <span className="room-busy" title="Agents working" aria-label="agents working" />}
         </a>
@@ -136,6 +143,8 @@ export function Sidebar({ app, route, onNewRoom, onNavigate, onSignOut }: Props)
           onChange={(e) => setSearch(e.target.value)}
         />
       </div>
+
+      <AfkRunningList app={app} activeId={activeId} onOpen={open} />
 
       <div className="sidebar-scroll">
         {!app.loaded && app.conn !== 'reconnecting' && <p className="muted sidebar-msg">Loading rooms…</p>}
@@ -231,5 +240,43 @@ function SignOutButton({ onSignOut }: { onSignOut: () => Promise<void> }) {
     >
       {busy ? 'Signing out…' : 'Sign out'}
     </button>
+  );
+}
+
+/** Every running away mode session, from any project, above the room list so it is never folded away. */
+function AfkRunningList({ app, activeId, onOpen }: { app: AppState; activeId: string | null; onOpen: (r: Room) => void }) {
+  const now = useNow();
+  const list = runningAfk(app);
+  if (list.length === 0) return null;
+  return (
+    <section className="sidebar-afk" aria-labelledby="sidebar-afk-h">
+      <h2 id="sidebar-afk-h" className="sidebar-afk-head">
+        <span className="afk-live" aria-hidden="true" /> Away mode running
+      </h2>
+      <ul className="room-items">
+        {list.map((s) => {
+          const room = app.rooms.find((r) => r.id === s.roomId)!;
+          return (
+            <li key={s.id}>
+              <a
+                href={`#/room/${encodeURIComponent(room.id)}`}
+                className={`room-link sidebar-afk-link ${activeId === room.id ? 'active' : ''}`}
+                aria-current={activeId === room.id ? 'page' : undefined}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpen(room);
+                }}
+              >
+                <span className="room-link-name">{room.name}</span>
+                <span className="sidebar-afk-meta">
+                  {formatElapsed(elapsedOf(s, now))}
+                  {s.restingAgents.length > 0 && ` · ${s.restingAgents.length} resting`}
+                </span>
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }

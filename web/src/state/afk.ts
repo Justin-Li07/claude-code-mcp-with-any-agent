@@ -168,12 +168,29 @@ export function reportHeading(kind: string): string {
 
 // ---------------------------------------------------------------- standing approval (team-branches)
 
+/**
+ * Whether an approval looks like the hub's standing approval: no push, approved the moment it was
+ * made, with the hub's title. An agent can choose the same title for request_approval, but such a
+ * request starts pending, so it is never approved at the moment it is made.
+ */
+export function isStandingApproval(a: Approval): boolean {
+  if (a.push !== null || a.status !== 'approved' || !a.decidedAt || !/^AFK session: push /.test(a.title)) return false;
+  const made = Date.parse(a.createdAt);
+  const decided = Date.parse(a.decidedAt);
+  return !Number.isNaN(made) && !Number.isNaN(decided) && Math.abs(decided - made) < 2000;
+}
+
+/** A push approved at once under a standing approval: its note (written by the hub) names it. */
+export function isCoveredPush(a: Approval): boolean {
+  return a.push !== null && a.status === 'approved' && /standing approval/i.test(a.note ?? '') && !!a.decidedAt && Math.abs(Date.parse(a.decidedAt) - Date.parse(a.createdAt)) < 2000;
+}
+
 /** The standing approval the hub records when a team-branches session starts. */
 export function standingApproval(s: AfkSession, approvals: Approval[]): Approval | null {
   if (s.publish !== 'team-branches') return null;
   const start = Date.parse(s.startedAt);
   const found = approvals
-    .filter((a) => a.roomId === s.roomId && a.push === null && /^AFK session: push/.test(a.title))
+    .filter((a) => a.roomId === s.roomId && isStandingApproval(a))
     .filter((a) => Number.isNaN(start) || Date.parse(a.createdAt) >= start - 60_000)
     .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
   return found[0] ?? null;
@@ -183,7 +200,7 @@ export function standingApproval(s: AfkSession, approvals: Approval[]): Approval
 export function coveredPushes(standing: Approval | null, approvals: Approval[]): Approval[] {
   if (!standing) return [];
   return approvals
-    .filter((a) => a.id !== standing.id && a.push !== null && (a.note ?? '').includes(standing.id))
+    .filter((a) => a.id !== standing.id && isCoveredPush(a) && (a.note ?? '').includes(standing.id))
     .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
 }
 
