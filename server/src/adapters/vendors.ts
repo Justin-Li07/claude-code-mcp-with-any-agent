@@ -300,7 +300,8 @@ export class GptAdapter extends VendorDriver {
    * Only the top-level `model` setting is read from config.toml, never credentials.
    */
   private async usableDefaultModel(launch: Launch): Promise<string | null> {
-    const st = await runQuick(launch, ['debug', 'models'], this.env);
+    // The list is long (about 260 KB with descriptions), so allow plenty of output.
+    const st = await runQuick(launch, ['debug', 'models'], this.env, process.cwd(), 15_000, 4_000_000);
     if (st.code !== 0) return null;
     const visible = visibleCodexModels(st.stdout);
     if (!visible.length) return null;
@@ -319,9 +320,9 @@ export class GptAdapter extends VendorDriver {
     // `codex exec` keeps its default read-only sandbox. `-` reads the prompt from stdin.
     // Read access keeps the default read-only sandbox; edit access uses workspace-write.
     const args = ['exec', '--json', '--cd', input.cwd, '--sandbox', input.access === 'edit' ? 'workspace-write' : 'read-only'];
-    // Codex refuses to run outside a Git repository. The hub's own room folder is empty and has
-    // nothing to protect, so only there do we skip that check. The sandbox is unchanged.
-    if (input.hubFolder) args.push('--skip-git-repo-check');
+    // Codex refuses to run outside a Git repository (or a folder it trusts). Rooms may use any
+    // folder, so skip that check; the sandbox above is always set explicitly and stays on.
+    args.push('--skip-git-repo-check');
     // Use the OpenAI provider with the ChatGPT sign-in, whatever config.toml says, so a custom
     // paid provider set there is never used.
     args.push('-c', 'model_provider="openai"');

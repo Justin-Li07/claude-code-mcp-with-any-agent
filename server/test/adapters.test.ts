@@ -33,7 +33,7 @@ const log = (extra) => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ 
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const auth = process.env.FAKE_AUTH || 'sub';
 if (name === 'claude' && args[0] === 'auth') { log({}); if (auth === 'none') { out({ authMethod: 'none' }); process.exit(1); } out({ authMethod: auth === 'sub' ? 'claude.ai' : auth, email: 'someone@example.com' }); process.exit(0); }
-if (name === 'codex' && args[0] === 'debug') { if (process.env.FAKE_MODELS === 'fail') process.exit(2); out({ models: [{ slug: 'hidden-1', visibility: 'hide', priority: 1 }, { slug: 'vis-b', visibility: 'list', priority: 4 }, { slug: 'vis-a', visibility: 'list', priority: 2 }] }); process.exit(0); }
+if (name === 'codex' && args[0] === 'debug') { if (process.env.FAKE_MODELS === 'fail') process.exit(2); out({ models: [{ slug: 'hidden-1', visibility: 'hide', priority: 1, description: 'x'.repeat(400000) }, { slug: 'vis-b', visibility: 'list', priority: 4 }, { slug: 'vis-a', visibility: 'list', priority: 2 }] }); process.exit(0); }
 if (name === 'codex' && args[0] === 'login') { log({}); if (auth === 'none') { console.error('Not logged in'); process.exit(1); } console.error(auth === 'sub' ? 'Logged in using ChatGPT' : 'Logged in using an API key - sk-proj-***'); process.exit(0); }
 let stdin = '';
 process.stdin.setEncoding('utf8');
@@ -235,7 +235,7 @@ describe('vendor adapters with fake CLIs', () => {
     expect(run.args.join(' ')).not.toMatch(/yolo/);
   });
 
-  it('gpt (codex): read-only sandbox, workspace-write for edit, git check skipped only in hub folders', async () => {
+  it('gpt (codex): explicit sandbox on every run, and no Git repository needed', async () => {
     const a = new GptAdapter(env());
     expect((await a.detect()).available).toBe(true);
     const t = turn();
@@ -243,9 +243,9 @@ describe('vendor adapters with fake CLIs', () => {
     expect(t.deltas.join('')).toBe('Done from Codex');
     let run = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
     expect(run.stdin).toBe(NASTY);
-    expect(run.args).toEqual(['exec', '--json', '--cd', work, '--sandbox', 'read-only', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-']);
+    expect(run.args).toEqual(['exec', '--json', '--cd', work, '--sandbox', 'read-only', '--skip-git-repo-check', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-']);
     expect(run.billing).toEqual([]);
-    await a.run(turn({ access: 'edit', hubFolder: true }));
+    await a.run(turn({ access: 'edit', hubFolder: false }));
     run = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
     expect(run.args).toEqual(['exec', '--json', '--cd', work, '--sandbox', 'workspace-write', '--skip-git-repo-check', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-']);
     expect(run.args.join(' ')).not.toMatch(/dangerously|bypass/);

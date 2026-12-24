@@ -163,6 +163,7 @@ export async function runQuick(
   env: NodeJS.ProcessEnv,
   cwd: string = process.cwd(),
   timeoutMs = 15_000,
+  maxStdout = 50_000,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const ac = new AbortController();
   let stdout = '';
@@ -175,7 +176,7 @@ export async function runQuick(
       signal: ac.signal,
       timeoutMs,
       onStdout: (d) => {
-        if (stdout.length < 50_000) stdout += d;
+        if (stdout.length < maxStdout) stdout += d;
       },
     });
     return { code: res.timedOut ? null : res.code, stdout, stderr: res.stderr };

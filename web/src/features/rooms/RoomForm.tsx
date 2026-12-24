@@ -155,7 +155,7 @@ export function RoomForm(props: RoomFormProps) {
         {room ? (
           <div className="tf-field">
             <span className="tf-label">Project folder</span>
-            <span className="tf-mono rf-path">{room.projectPath ?? 'None (a private empty folder made for this room)'}</span>
+            <span className="tf-mono rf-path">{room.projectPath ?? 'None (a separate empty folder made for this room)'}</span>
             <p className="tf-hint">The folder is chosen when the room is created and cannot be changed.</p>
           </div>
         ) : (
@@ -247,13 +247,10 @@ export function RoomForm(props: RoomFormProps) {
             {folder ? (
               <>
                 <p className="tf-hint">
-                  <strong>Read only</strong> lets agents open and read files in <code className="tf-mono">{folder}</code>, but
-                  not change them.
+                  <strong>Read only</strong> (<code className="tf-mono">{folder}</code>): Agents can look but are set not to change anything. They may be able to read other files on this computer.
                 </p>
                 <p className="tf-hint">
-                  <strong>Read and edit</strong> also lets agents create, change, rename and delete files anywhere inside that
-                  folder and its subfolders, without asking you first for each change. Each tool keeps its own safety checks on,
-                  and nothing outside the folder is touched. Changes are not undone for you, so keep the folder under version
+                  <strong>Read and edit</strong>: Agents can change files in this folder, and are set to keep changes inside it. They may be able to read other files on this computer. They do not ask you first for each change. Changes are not undone for you, so keep the folder under version
                   control (such as Git) if you want to review or roll back their work. An agent whose tool has no safe edit
                   mode stays read-only and says so.
                 </p>
@@ -261,8 +258,8 @@ export function RoomForm(props: RoomFormProps) {
             ) : (
               <p className="tf-hint">
                 {room
-                  ? 'This room has no project folder. Its agents work in a private folder made for this room and can always edit it.'
-                  : 'Without a project folder, agents work in a private empty folder made for this room and can always edit it. Enter a folder above to choose access.'}
+                  ? 'This room has no project folder. Its agents work in a separate empty folder made for this room and can always edit it.'
+                  : 'Without a project folder, agents work in a separate empty folder made for this room and can always edit it. Enter a folder above to choose access.'}
               </p>
             )}
           </div>
@@ -278,7 +275,9 @@ export function RoomForm(props: RoomFormProps) {
               />
               <span className="tf-choice-text">
                 <span>Read only</span>
-                <span className="tf-hint">Recommended. Agents can look but not change files.</span>
+                <span className="tf-hint">
+                  Recommended. Agents can look but are set not to change anything. They may be able to read other files on this computer.
+                </span>
               </span>
             </label>
             <label className="tf-choice">
@@ -292,7 +291,9 @@ export function RoomForm(props: RoomFormProps) {
               />
               <span className="tf-choice-text">
                 <span>Read and edit</span>
-                <span className="tf-hint">Agents can change, add and delete files in this folder.</span>
+                <span className="tf-hint">
+                  Agents can change files in this folder, and are set to keep changes inside it. They may be able to read other files on this computer.
+                </span>
               </span>
             </label>
           </div>

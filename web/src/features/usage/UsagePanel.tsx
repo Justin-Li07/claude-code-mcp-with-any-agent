@@ -70,7 +70,7 @@ export function UsagePanel(props: UsagePanelProps) {
             <tbody>
               {rows.map((u) => (
                 <tr key={u.agentId}>
-                  <th scope="row" className="up-agent">
+                  <th scope="row" className="up-agent" title={byId.get(u.agentId)?.name ?? `@${u.agentId}`}>
                     {byId.get(u.agentId)?.name ?? `@${u.agentId}`}
                   </th>
                   <td className="up-num">{fmt.format(u.turns)}</td>

@@ -84,7 +84,7 @@ export function RoomView({ roomId, onOpenSettings, renderSidePanel }: Props) {
           <h1 id="room-title" className="room-title">
             {room.name}
           </h1>
-          <span className={`badge ${room.access === 'edit' ? 'badge-warn' : 'badge-muted'}`} title={room.access === 'edit' ? 'Agents may change files in the project folder' : 'Agents may only read the project folder'}>
+          <span className={`badge ${room.access === 'edit' ? 'badge-warn' : 'badge-muted'}`} title={room.access === 'edit' ? 'Agents can change files in this folder, and are set to keep changes inside it. They may be able to read other files on this computer.' : 'Agents can look but are set not to change anything. They may be able to read other files on this computer.'}>
             {room.access === 'edit' ? 'Can edit files' : 'Read only'}
           </span>
           <div className="room-header-actions">
@@ -99,7 +99,7 @@ export function RoomView({ roomId, onOpenSettings, renderSidePanel }: Props) {
           </div>
         </div>
         <p className="room-path" title={room.projectPath ?? undefined}>
-          {room.projectPath ?? 'No project folder: agents work in a private folder for this room.'}
+          {room.projectPath ?? 'No project folder: agents work in a separate empty folder made for this room.'}
         </p>
         <AgentStrip agents={agents} roomId={room.id} />
       </header>
