@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.20)
+# Backend/frontend contract (v1.21)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -299,6 +299,7 @@ interface GrokBotConnection {
   serverUrl: string | null; // "https://<public host>/mcp" while waiting or connected, else null
   headerName: 'Authorization'; // the header to add in Grok; its value has its own route below
   hasPassword: boolean; // a password exists (kept while off; replaced only by new-password)
+  hasNgrokToken: boolean; // the owner pasted an ngrok authtoken into the app (see "ngrok sign-in in the app")
   autoStart: boolean; // the connection comes back by itself when the app starts
   setBy: 'app' | 'environment'; // environment: GATEWAY_TOKEN and GATEWAY_PUBLIC_HOST are set
   tunnel: 'hub' | 'owner' | null; // who started the ngrok tunnel in use: the hub, or the owner
@@ -333,6 +334,8 @@ REST, all for the owner's browser session only (the owner key, turn tokens and a
 | `POST /api/grokbot/connection/new-password` | | 200 `GrokBotConnection` |
 | `PATCH /api/grokbot/connection` | `{ autoStart: boolean }` | 200 `GrokBotConnection` |
 | `GET /api/grokbot/connection/authorization` | | 200 `{ headerName: 'Authorization', value: 'Bearer <password>' }`, or 404 `no_password` |
+| `PUT /api/grokbot/connection/ngrok-token` | `{ text }` | 200 `GrokBotConnection`; 400 `invalid_ngrok_token` |
+| `DELETE /api/grokbot/connection/ngrok-token` | | 200 `GrokBotConnection` |
 
 - A failure to turn on is not an HTTP error: `on` returns 200 with `state: 'failed'` and `error`. Calling `on` while `starting` waits for the same attempt; while `waiting` or `connected` it checks again and returns the state.
 - The event `{ type: 'grokbot.connection'; connection: GrokBotConnection }` goes to the app-wide socket on every change.
@@ -354,6 +357,14 @@ Turning on, step by step:
 - The hub stops only the ngrok process it started, and only that one. It never reads or prints ngrok's authtoken or configuration file, and never passes options that change them.
 - The password never appears in logs, the console, command-line arguments, error messages, the database, events or `GrokBotConnection`. Only the authorization route returns it.
 - The tunnel only ever opens because the owner pressed the button, ran **Connect Grok Bot.cmd**, or turned on `autoStart` by doing so. Agents and MCP clients cannot turn it on or read the password. Like everything stored for the owner, this is not a complete barrier against a program running as the owner (see "Owner key").
+
+**ngrok sign-in in the app.** So that no command window is needed, the owner can paste their ngrok authtoken into the app.
+
+- Links for the interface: install ngrok on Windows from the Microsoft Store, `https://apps.microsoft.com/detail/9mvs1j51gmk6` (the link on ngrok's own download page, <https://ngrok.com/download>; `ms-windows-store://pdp/?ProductId=9mvs1j51gmk6` opens the same page in the Store app). The authtoken is on `https://dashboard.ngrok.com/get-started/your-authtoken` after signing in to ngrok (a free account is enough).
+- `PUT .../ngrok-token` takes `{ text }`: the token alone, or the whole command ngrok's dashboard shows, `ngrok config add-authtoken <token>` (with or without quotes, and with or without a leading `ngrok.exe` or path). Anything else, or a token that is not 20 to 200 characters of letters, digits, `_` and `-`, returns 400 `invalid_ngrok_token`, whose message never repeats the text. It is stored in the credential store (service `agent-hub`, account `__ngrok_authtoken__`) and is never returned. `DELETE` removes it. Neither turns the connection on or off; the token is used from the next time the hub starts ngrok, so the interface offers **Turn on** (or **Try again**) next.
+- The hub gives the token only to the ngrok process it starts, as the environment variable `NGROK_AUTHTOKEN`, which ngrok documents as taking precedence over its configuration file. It is never on a command line, in a log, an event, an error or a response, and ngrok's configuration file is not read or changed. No other process the hub starts gets it, and `NGROK_AUTHTOKEN` from the hub's own environment is removed from every agent CLI's environment too.
+- With no stored token, ngrok uses its own sign-in, as before. If ngrok refuses the stored token (`ERR_NGROK_105`, `ERR_NGROK_107`, `ERR_NGROK_4018` and the other sign-in codes), the error is `ngrok_signed_out` and its message says the pasted token was not accepted and should be pasted again.
+- A tunnel the owner started and the hub reuses is not affected: its sign-in is ngrok's own.
 
 What the tunnel opens to the internet: only the gateway port, never the main port 4317. Through it anyone can reach only `POST /mcp` on the gateway described above; every request without the password gets 401, and the address check's probe gets the same 401. A Grok Bot with the password can, through `read_turn` and `submit_reply`, read the latest messages of the room it was woken for and reply once, only with a live turn token; and through `recall`, read the room list, latest messages and notes of rooms that have `recall` on and a Grok Bot in them right now, and search them. It cannot read files, project paths, settings, agent instructions other than in its own webhook body, keys, approvals, tasks, usage or anything else, and cannot reach the main REST, WebSocket or MCP.
 
