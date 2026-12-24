@@ -387,7 +387,7 @@ type AfkReportKind =
   | 'turns';     // turns used, in total and by each agent
 interface AfkReportEntry {
   text: string; // plain text written only by the hub; never contains agent text, agent names or ids, branch names chosen by agents, commit messages, commit author names or file paths
-  quote: { agentId: string | null; agentName: string; text: string } | null; // every piece of agent-supplied text; text may be '' when the entry only names the agent
+  quote: { agentId: string | null; agentName: string; text: string } | null; // every piece of agent-supplied text; text may be '' when the entry only names the agent; agentId is null for a commit (agentName is its author) or a file path (agentName is '')
 }
 ```
 
@@ -527,4 +527,5 @@ interface Notice {
 | `[mock:loop]` | Mentions the other mock and repeats the directive, for the 8-turn pause |
 | `[mock:slow]` | Streams for about 30 seconds, for stop and reconnect |
 | `[mock:fail]` | Fails with the error `mock failure` |
+| `[mock:limit for=<agent id> until=<ISO time>]` | Fails with a usage-limit error (`mock usage limit reached`, with `, resets at <time>` when `until` is given). Both options are optional; with `for`, other agents ignore the directive and echo |
 | none | Replies `echo: ` and the text, with every `@` removed |

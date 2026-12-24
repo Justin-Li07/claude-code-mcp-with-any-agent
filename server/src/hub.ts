@@ -1027,11 +1027,14 @@ export class Hub extends EventEmitter {
     return room.agentIds.find((a) => this.canDrive(a) && !resting.has(a)) ?? null;
   }
 
-  /** Gives the session's driver a turn in its room if nothing is running or queued there. */
-  private afkNudge(s: AfkInternal, triggerId: string): void {
+  /**
+   * Gives the session's driver a turn in its room if nothing is queued there, and nothing is
+   * running unless the call comes from the end of that running turn.
+   */
+  private afkNudge(s: AfkInternal, triggerId: string, fromTurn = false): void {
     if (s.status !== 'running') return;
     const rt = this.runtime(s.roomId);
-    if (rt.running || rt.queue.length) return;
+    if ((rt.running && !fromTurn) || rt.queue.length) return;
     const next = this.afkDriver(s);
     if (next) this.enqueue(s.roomId, [{ agentId: next, triggerId }]);
   }
@@ -1087,7 +1090,7 @@ export class Hub extends EventEmitter {
     }
     this.saveAfk(s);
     // A failed turn is tried again on the same message; otherwise the lead answers the reply.
-    this.afkNudge(s, final.status === 'failed' ? turn.triggerId : final.id);
+    this.afkNudge(s, final.status === 'failed' ? turn.triggerId : final.id, true);
   }
 
   /** An agent reached its usage limit: it rests, and the others continue. */

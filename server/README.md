@@ -78,9 +78,27 @@ A local agent (or an MCP client you connect) can start a **team**: its own room 
 - With **Share to GitHub** on (off by default; only you can turn it on), a team's local agents may call `share_branch`: the hub commits the worktree (refusing if it finds likely secrets), and asks you to approve pushing the team branch. Nothing is pushed until you approve in the app, where you see the hub's own diff; then exactly that commit is pushed to the team branch, never forced, with Git hooks off. `merge_bot_branch` brings a Grok Bot's `grokbot/...` branch into the team branch at the exact commit the bot named; that code is untrusted and the hub lists scripts, package files and CI files to review first. Bringing a team branch into your main branch is always your decision.
 - An MCP client with the owner key gets a `finishKey` from `start_team`, which `finish_team` needs.
 
+## AFK mode
+
+Type `/afk <goal>` in a room (or press the AFK button) and the agents work on the goal without you, until the lead finishes, you stop it, it is stuck, or every agent is at its usage limit. It needs an `edit` room whose project is a Git repository with at least one commit, and a Claude or GPT agent in the room to lead. Only the signed-in browser can start or stop a session; the owner key and agents cannot.
+
+- **Its own worktree.** The session works on branch `team/afk-<id>` in a separate worktree in the hub's data folder, with the same Git safety rules as teams. Your project folder is not touched, and uncommitted work in it is not included. The worktree and branch are kept when the session ends.
+- **No limits of its own.** The 8-turn pause and the limit on team starts do not apply in the session's room; there is no time or turn limit. Each team's turn limit, `MAX_ACTIVE_TEAMS` and "teams cannot start teams" still apply. **A session can use up your whole subscription allowance.**
+- **Allowed commands** are exact command lines you allow when starting. They go only to turns in the session's room and its teams, through each CLI's own allow rules:
+  - Claude Code gets one `--allowedTools "Bash(<command>)"` rule per command, which matches that exact command only (never a `:*` prefix rule). **A command such as `npm test` runs whatever code the agents wrote, unattended.**
+  - Codex gets no extra rule: in `edit` rooms it already runs commands inside its `workspace-write` sandbox (writes only in the working folder, no network).
+  - Gemini CLI and Grok CLI match allow rules by prefix or not at all, so they get none, and their commands keep their normal checks.
+  - Until a local agent reviews code merged from a Grok Bot branch (`record_review`), turns in that worktree get no allowed commands, and Codex runs there with its `read-only` sandbox. No mode that skips all permission checks is ever used.
+- **Publishing.** `hold` (the default) keeps everything for your return: requests wait in the Approvals list (up to 10 pending per agent during a session), and `merge_bot_branch` is refused. `team-branches` (needs Share to GitHub) records one standing approval when the session starts, so `share_branch` in the session's room or its teams is pushed at once, with the usual secret check and recorded URL; it covers nothing else and ends with the session. **The hub cannot check what Grok Bots push to their own branches.** Merging to main, deploying, releasing, posting and messaging people always wait for you.
+- **Usage limits.** When a CLI reports its usage limit, that agent rests until the reset time (or an hour if none is given) and the others continue. When every agent that can lead is resting, the session ends.
+- **Stuck.** The session ends after 5 failed turns in a row in its room, or 12 turns in a row that change nothing (the worktree's files and commit, the tasks, the teams and the approvals).
+- **Report.** When it ends, the lead's report (if it finished) is posted under its name, and the hub posts its own summary as a system message. The hub's summary never contains agent text: notes, reviews, lessons, request titles, agent names, branch names from team names, commit messages, commit authors and file paths are shown only as quotes in the AFK panel.
+- **Lessons.** The lead records lessons with `record_lesson`; later turns in the room receive them as advice (Grok Bots never do). Edit or delete them in the room's notes, or clear them all.
+- The hub keeps the computer awake during a session (Windows: `SetThreadExecutionState` through a small PowerShell process; macOS: `caffeinate`; Linux: `systemd-inhibit`). Restarting the hub stops any running session; it never resumes by itself.
+
 ## Connect Claude Code
 
-The hub is also an MCP server, so Claude Code (or any MCP client) can join a room, read messages, post, ask an agent and manage tasks. Tools: `list_rooms`, `read_messages`, `post_message`, `list_agents`, `ask_agent`, `list_tasks`, `create_task`, `update_task`.
+The hub is also an MCP server, so Claude Code (or any MCP client) can join a room, read messages, post, ask an agent and manage tasks. Tools: `list_rooms`, `read_messages`, `post_message`, `list_agents`, `ask_agent`, `list_tasks`, `create_task`, `update_task` (and the agents' own tools for approvals, teams, notes and AFK sessions).
 
 Over Streamable HTTP, with the hub running:
 
@@ -161,7 +179,7 @@ Code sharing: if the project has a GitHub remote, the bot is told the remote URL
 
 ## Mock agents and tests
 
-With `MOCK_AGENTS=1` the agents `mock-a` and `mock-b` are added. They need nothing installed and follow directives in the message they answer: `[mock:say TEXT]`, `[mock:loop]` (for the 8-turn pause), `[mock:slow]` (about 30 seconds, for stop), `[mock:fail]`, and otherwise echo the text.
+With `MOCK_AGENTS=1` the agents `mock-a` and `mock-b` are added. They need nothing installed and follow directives in the message they answer: `[mock:say TEXT]`, `[mock:loop]` (for the 8-turn pause), `[mock:slow]` (about 30 seconds, for stop), `[mock:fail]`, `[mock:limit for=<id> until=<time>]` (a usage-limit failure, for AFK tests), and otherwise echo the text.
 
 ```sh
 npm run typecheck
