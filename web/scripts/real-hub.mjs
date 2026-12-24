@@ -11,7 +11,7 @@
 //   /signin          302 to a fresh sign-in link
 //   /signin-used     302 to a link whose code was already used
 //   /signin-expired  302 to a link whose code expired
-//   /signout         ends every browser session
+//   /signout         ends every browser session (as a restart does)
 //   /room            creates a room with both mock agents (?name=)
 //   /approval        an agent asks for approval (?room=<id>&agent=mock-a&kind=normal|hostile|long)
 //   /project         room on a Git project (bare local remote), edit access, sharing on
@@ -142,8 +142,15 @@ const control = createServer((req, res) => {
       case '/signin-expired':
         return redirect(res, signInUrl(app.port, createSignInCode(app.store, Date.now() - CODE_TTL_MS - 60_000)));
       case '/signout':
-        app.store.deleteExpiredSessions(Date.now() + 365 * 24 * 3600_000);
+      {
+        // Sessions live only in the hub's memory (test script: reaches into it to end them all).
+        const sessions = app.auth.sessions;
+        for (const hash of [...sessions.keys()]) {
+          sessions.delete(hash);
+          for (const l of app.auth.endListeners) l(hash);
+        }
         return json(res, 200, { ok: true });
+      }
       case '/room': {
         const room = app.hub.createRoom({ name: q('name') ?? `Test room ${new Date().toISOString().slice(11, 19)}`, agentIds: ['mock-a', 'mock-b'] });
         return json(res, 200, { id: room.id, name: room.name });
