@@ -74,3 +74,30 @@
   color: var(--t-text-faint);
   font-style: italic;
 }
+
+/* Fit the side panel (about 330px) without sideways scrolling. */
+.up-table {
+  table-layout: fixed;
+}
+.up-table th,
+.up-table td {
+  padding: var(--t-space-1) var(--t-space-2);
+}
+.up-table thead th {
+  white-space: normal;
+  line-height: 1.25;
+  vertical-align: bottom;
+}
+.up-table thead th:first-child {
+  width: 34%;
+}
+.up-table thead th:nth-child(2) {
+  width: 16%;
+}
+.up-table th[scope='row'] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.up-table tfoot td {
+  white-space: normal;
+}
