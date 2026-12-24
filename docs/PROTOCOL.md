@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.19)
+# Backend/frontend contract (v1.20)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -137,8 +137,47 @@ If the room does not exist, the server accepts the socket and closes it with cod
 - An agent may work in several rooms at once, except a `grokbot`.
 - `webhookUrl` and `webhookKey` are for `grokbot` only, and both are required to create one. They are write-only, because the URL may itself grant access; the API returns only its host and whether a key is stored.
 - Keys are stored under the service name `agent-hub` with the agent id as the account. If the store is missing or fails, creating or changing the key returns 503 `credential_store_unavailable`, and an existing bot is `unavailable` with a plain reason.
-- Deleting an agent stops its turn, removes it from its rooms and deletes its stored key. Its messages stay, with its name, and its tasks become unassigned. A room left with no agents is kept, and a message sent there gets a system message asking for an agent.
+- Deleting an agent stops its turn, removes it from its rooms and deletes its stored key (see "One-button agents" for the full rules). Its messages stay, with its name, and its tasks become unassigned. A room left with no agents is kept, and a message sent there gets a system message asking for an agent.
 - Adding or deleting a `grokbot` only connects or disconnects it here. The bot itself is created and deleted in Grok, which has no public way for this app to do that.
+
+### One-button agents
+
+The owner adds and deletes agents with a button, with no URLs or keys to copy.
+
+```ts
+interface AgentOption {
+  provider: 'claude' | 'gpt' | 'gemini'; // always these three, in this order; the Grok CLI is left out
+  state: 'ready' | 'not_installed' | 'not_signed_in' | 'checking' | 'error';
+  reason: string | null; // plain words from the hub, never raw command output; null when ready
+  version: string | null; // the CLI's version if the hub knows it
+  defaults: { id: string; name: string; model: string | null }; // id is free right now; model null = provider default
+  agentIds: string[]; // the owner's existing agents of this provider (not team helpers)
+  setup: {
+    install: { text: string; command: string | null; url: string | null };
+    signIn: { text: string; command: string | null; url: string | null };
+  }; // the supported steps, so the interface never invents one
+}
+```
+
+- `GET /api/agent-options` returns `AgentOption[]`. `POST /api/agent-options/refresh` checks every CLI again and returns `AgentOption[]` when done; meanwhile the state is `checking`. Both need the browser session. The event `{ type: 'agent-options.updated'; options: AgentOption[] }` goes to the app-wide socket after each check (including the five-minute recheck) when anything changed.
+- `error` covers everything that is neither missing nor signed out, such as a CLI signed in with an API key, or a sign-in the hub cannot check; `reason` says which.
+- `setup`, from `server/README.md` and each vendor's documentation:
+
+| provider | install | sign in |
+| --- | --- | --- |
+| `claude` | Install Claude Code from <https://code.claude.com/docs> | Run `claude` once and sign in with your Claude plan |
+| `gpt` | `npm install -g @openai/codex` | `codex login`, with your ChatGPT plan |
+| `gemini` | `npm install -g @google/gemini-cli` | Run `gemini` once and choose *Sign in with Google* (a Google AI Pro or Ultra account; free accounts no longer work) |
+
+- `POST /api/agents` with `{ provider }` alone (`claude`, `gpt` or `gemini`) fills in `defaults` on the server. If the owner already has an agent of that provider (not a team helper), it returns that agent with 200 and creates nothing. `{ provider, another: true }` always adds one more, with the next free id. Calls with explicit fields work as before. A `grokbot` still needs its webhook (or the pairing below).
+- `DELETE /api/agents/:id` works at any moment, with one confirmation in the interface:
+  - It cancels the agent's running turn (the message becomes `stopped`), drops its queued turns in every room, takes it out of every room and team, unassigns its tasks, and expires its pending approvals. Its past messages and the files it changed stay.
+  - If it leads a team that is not finished, the team is stopped and the parent room gets a system message, because no one else can finish it.
+  - If it leads a running AFK session (phase 3), that session ends with status `stopped` and the report says the lead was deleted. *Note for the phase-3 branch: implement this in deleteAgent.*
+  - For a `grokbot`: its stored webhook key is deleted, its turn token expires at once so a late reply is rejected, and its webhook is never called again.
+  - What a deleted Grok Bot can still read: all of the owner's bots share one connector in Grok, so the hub cannot tell bots apart outside a turn. A deleted bot keeps `recall` access (room list, latest messages, notes and search, in rooms with `recall` on and a Grok Bot in them) as long as the connector exists in Grok and the password is valid. It gets no new turns, and `read_turn` and `submit_reply` reject it. When the last Grok Bot is deleted, `recall` stops at once. To cut a deleted bot off completely while keeping others, the owner presses **New password** (all remaining bots then need the new header in the connector) or removes the connector in Grok. The interface says this in the delete confirmation for a Grok Bot.
+
+Planned in the same area (step 3, design under review): adding a Grok Bot by one pasted message. The pairing code is single use, expires in minutes and adds one Grok Bot only. The new bot waits for the owner to accept it in the app, its name is shown as text written by the bot, it joins no room by itself, and an event announces it. The permanent password is never put in a message to a bot.
 
 ## No paid usage
 
