@@ -46,11 +46,11 @@ export function applyAppEvent(s: AppState, e: HubEvent): AppState {
       // A deleted parent takes its team rooms with it; the hub sends room.deleted for each.
       return { ...s, rooms: s.rooms.filter((r) => r.id !== e.roomId) };
     case 'approval.updated':
-      return { ...s, approvals: newestFirst(upsertById(s.approvals, e.approval)) };
+      return { ...s, approvals: upsertNewestFirst(s.approvals, e.approval) };
     case 'notice':
       return {
         ...s,
-        notices: newestFirst(upsertById(s.notices, e.notice)).slice(0, MAX_NOTICES),
+        notices: upsertNewestFirst(s.notices, e.notice).slice(0, MAX_NOTICES),
       };
     default:
       return s;
@@ -61,6 +61,15 @@ const MAX_NOTICES = 50;
 
 function newestFirst<T extends { createdAt: string; id: string }>(list: T[]): T[] {
   return list.slice().sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+}
+
+/** Replace in place if held; otherwise put it first (events arrive newest last, even within one millisecond). */
+function upsertNewestFirst<T extends { id: string }>(list: T[], item: T): T[] {
+  const i = list.findIndex((x) => x.id === item.id);
+  if (i === -1) return [item, ...list];
+  const next = list.slice();
+  next[i] = item;
+  return next;
 }
 
 /** After a sync: the fresh pending list, plus decided approvals we already hold. Held pending ones that are gone were decided while away. */
