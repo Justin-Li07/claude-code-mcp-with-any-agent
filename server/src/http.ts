@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import type { Caller, Hub } from './hub.js';
 import type { GrokBotConnectionManager } from './grokbot/connection.js';
+import type { GrokBotPairing } from './grokbot/pairing.js';
 import { checkMainRequest } from './security.js';
 import { serveMissingApp, serveStatic } from './static.js';
 import { HubError } from './types.js';
@@ -73,6 +74,7 @@ export interface MainHandlerOptions {
   mcp: (req: IncomingMessage, res: ServerResponse, caller: Caller, callerKey: string) => Promise<void>;
   /** The Grok Bot connection (made after the handler, so a getter). */
   connection?: () => GrokBotConnectionManager;
+  pairing?: () => GrokBotPairing;
   /** Folder of the built web app, or null. */
   webDist?: string | null;
 }
@@ -125,6 +127,25 @@ export function createMainHandler(opts: MainHandlerOptions) {
   add('PUT', '/api/grokbot/connection/ngrok-token', async ({ res, body }) => sendJson(res, 200, await conn().setNgrokToken(body.text)));
   add('DELETE', '/api/grokbot/connection/ngrok-token', async ({ res }) => {
     sendJson(res, 200, await conn().deleteNgrokToken());
+  });
+  // Adding a Grok Bot by one message.
+  const pairing = () => {
+    const p = opts.pairing?.();
+    if (!p) throw new HubError(503, 'not_ready', 'Adding Grok Bots is not ready');
+    return p;
+  };
+  add('GET', '/api/grokbot/invite', () => pairing().inviteView());
+  add('POST', '/api/grokbot/invite', () => pairing().openInvite());
+  add('DELETE', '/api/grokbot/invite', () => {
+    pairing().closeInvite();
+    return null;
+  });
+  add('GET', '/api/grokbot/pending', () => pairing().listPending());
+  add('POST', '/api/grokbot/pending/:id/paste', async ({ res, params, body }) => sendJson(res, 200, await pairing().paste(params[0]!, body.text)));
+  add('POST', '/api/grokbot/pending/:id/allow', ({ params, body }) => pairing().allow(params[0]!, body.name));
+  add('DELETE', '/api/grokbot/pending/:id', ({ params }) => {
+    pairing().refuse(params[0]!);
+    return null;
   });
   // The only place the password leaves the hub: for the owner's Copy button. Never cached.
   add('GET', '/api/grokbot/connection/authorization', async () => conn().authorization());

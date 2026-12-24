@@ -1102,6 +1102,11 @@ export class Hub extends EventEmitter {
     }
   }
 
+  /** Checks a Grok Bot webhook URL with the rules for one typed by hand. */
+  checkGrokBotWebhook(v: unknown): Promise<string> {
+    return this.validWebhookUrl(v);
+  }
+
   private async validWebhookUrl(v: unknown): Promise<string> {
     if (typeof v !== 'string' || !v.trim()) throw new HubError(400, 'invalid_webhook', 'webhookUrl is required for a Grok Bot');
     const problem = await checkWebhookUrl(v.trim(), this.allowUnsafeWebhooks);
