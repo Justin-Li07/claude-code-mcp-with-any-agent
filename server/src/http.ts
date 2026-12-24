@@ -125,7 +125,13 @@ export function createMainHandler(opts: MainHandlerOptions) {
   add('GET', '/api/grokbot/connection/authorization', async () => conn().authorization());
 
   add('GET', '/api/agents', () => hub.listAgents());
-  add('POST', '/api/agents', ({ body }) => hub.createAgent(body));
+  add('POST', '/api/agents', async ({ res, body }) => {
+    // { provider } alone returns the existing agent of that provider with 200 and creates nothing.
+    const r = await hub.createAgentFull(body);
+    sendJson(res, r.created ? 201 : 200, r.agent);
+  });
+  add('GET', '/api/agent-options', () => hub.agentOptions());
+  add('POST', '/api/agent-options/refresh', async ({ res }) => sendJson(res, 200, await hub.refreshAgentOptions()));
   add('PATCH', '/api/agents/:id', ({ params, body }) => hub.updateAgent(params[0]!, body));
   add('DELETE', '/api/agents/:id', async ({ params }) => {
     await hub.deleteAgent(params[0]!);

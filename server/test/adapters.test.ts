@@ -183,7 +183,7 @@ describe('launching CLIs', () => {
 
   it('reports plain reasons when nothing is installed, and never uses an API key', async () => {
     const empty = { PATH: work, PATHEXT: '.CMD', ...BILLING };
-    expect((await new ClaudeAdapter(empty).detect())).toEqual({ available: false, reason: 'Claude Code is not installed', model: null });
+    expect((await new ClaudeAdapter(empty).detect())).toEqual({ available: false, reason: 'Claude Code is not installed', model: null, kind: 'not_installed' });
     expect((await new GeminiAdapter(empty).detect()).reason).toBe('Gemini CLI is not installed');
     expect((await new GrokAdapter(empty).detect()).reason).toBe('Grok CLI is not installed');
     expect((await new GptAdapter(empty).detect()).reason).toBe('Codex CLI is not installed');
@@ -234,7 +234,7 @@ describe('vendor adapters with fake CLIs', () => {
     try {
       const a = new GeminiAdapter(env());
       // No settings yet: cannot tell.
-      expect(await a.detect()).toEqual({ available: false, reason: GEMINI_CANNOT_TELL, model: null });
+      expect(await a.detect()).toEqual({ available: false, reason: GEMINI_CANNOT_TELL, model: null, kind: 'not_signed_in' });
       await expect(a.run(turn())).rejects.toThrow('not available');
       // Account sign-in, with comments and a URL containing // in a string.
       write(userFile, '\uFEFF{\n  // chosen in the CLI\n  "general": { "link": "https://x//y" },\n  "security": { "auth": { "selectedType": "oauth-personal" } } /* end */\n}');
@@ -357,7 +357,7 @@ describe('vendor adapters with fake CLIs', () => {
 
   it('grok: unavailable (sign-in cannot be told), refuses read rooms; its prompt is one argument', async () => {
     const a = new GrokAdapter(env());
-    expect(await a.detect()).toEqual({ available: false, reason: GROK_CANNOT_TELL, model: null });
+    expect(await a.detect()).toEqual({ available: false, reason: GROK_CANNOT_TELL, model: null, kind: 'error' });
     await expect(a.run(turn())).rejects.toThrow(GROK_NO_READ_ONLY);
     const launch = resolveLaunch(findOnPath('grok', env())!)!;
     const cli = a as unknown as { runCli(i: TurnInput, m: string | null, l: typeof launch, e: NodeJS.ProcessEnv): Promise<unknown>; env: NodeJS.ProcessEnv };

@@ -172,7 +172,9 @@ export async function runQuick(
       launch,
       args,
       cwd,
-      env,
+      // Status checks must never open a browser or sign-in page by themselves: BROWSER names no
+      // real program, standard input is closed at once, and a hung check is killed.
+      env: { ...env, BROWSER: 'none' },
       signal: ac.signal,
       timeoutMs,
       onStdout: (d) => {

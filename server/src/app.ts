@@ -51,6 +51,8 @@ export interface AppOptions {
   mockSlowMs?: number;
   /** False replaces the vendor CLIs and APIs with an unavailable stub (tests). */
   realAgents?: boolean;
+  /** Tests only: drivers that replace the built-in ones. */
+  drivers?: Partial<Record<Provider, Driver>>;
   secrets?: SecretStore;
   /** Gateway settings, or a string saying why it is off. */
   gateway?: GatewayConfig | string;
@@ -139,6 +141,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
       allowUnsafeWebhooks,
     }),
   };
+  Object.assign(drivers, opts.drivers ?? {});
   if (opts.mockAgents) drivers.mock = new MockDriver(opts.mockChunkMs ?? 40, opts.mockSlowMs ?? 30_000);
 
   // GATEWAY_TOKEN / GATEWAY_PUBLIC_HOST (or a config from the caller) win over the app's button.
