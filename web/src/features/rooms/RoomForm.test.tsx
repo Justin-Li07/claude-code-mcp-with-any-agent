@@ -22,6 +22,7 @@ function agent(id: string, over: Partial<Agent> = {}): Agent {
 }
 const agents = [
   agent('claude'),
+  agent('grokbot', { name: 'Grok Bot', provider: 'grokbot', webhookHost: 'hooks.example.com', hasWebhookKey: true }),
   agent('gemini', { provider: 'gemini', status: 'unavailable', statusReason: 'Gemini CLI is not installed' }),
   agent('helper', { teamRoomId: 'team-1' }),
 ];
@@ -35,6 +36,7 @@ function room(over: Partial<Room> = {}): Room {
     paused: false,
     createdAt: '2026-12-01T00:00:00Z',
     access: 'read',
+    recall: true,
     shareToGitHub: false,
     team: null,
     ...over,
@@ -188,5 +190,89 @@ describe('isAbsolutePath', () => {
     expect(isAbsolutePath('\\\\server\\share\\x')).toBe(true);
     expect(isAbsolutePath('/home/me')).toBe(true);
     expect(isAbsolutePath('code')).toBe(false);
+  });
+});
+
+describe('RoomForm recall', () => {
+  const recallBox = () => screen.queryByRole('checkbox', { name: /let grok bots look this room up/i });
+
+  it('is hidden without a Grok Bot', async () => {
+    const user = userEvent.setup();
+    render(<RoomForm mode="create" agents={agents} onSubmit={vi.fn()} />);
+    expect(recallBox()).toBeNull();
+    await user.click(screen.getByRole('checkbox', { name: /claude/i }));
+    expect(recallBox()).toBeNull();
+  });
+
+  it('appears on, with the warning, as soon as a Grok Bot is chosen, and is not sent without one', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(room());
+    render(<RoomForm mode="create" agents={agents} onSubmit={onSubmit} />);
+    await user.type(screen.getByLabelText(/room name/i), 'Review');
+    await user.click(screen.getByRole('checkbox', { name: /^grok bot/i }));
+    const box = recallBox()!;
+    expect(box).toBeChecked();
+    expect(box).toHaveAccessibleDescription(/any grok bot on your grok account could read this room/i);
+    await user.click(screen.getByRole('button', { name: /create room/i }));
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith({ name: 'Review', agentIds: ['grokbot'], access: 'read', recall: true }),
+    );
+  });
+
+  it('saves recall off when creating', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(room());
+    render(<RoomForm mode="create" agents={agents} onSubmit={onSubmit} />);
+    await user.type(screen.getByLabelText(/room name/i), 'Review');
+    await user.click(screen.getByRole('checkbox', { name: /^grok bot/i }));
+    await user.click(recallBox()!);
+    await user.click(screen.getByRole('button', { name: /create room/i }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ recall: false })));
+  });
+
+  it('omits recall when creating a room without a Grok Bot', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(room());
+    render(<RoomForm mode="create" agents={agents} onSubmit={onSubmit} />);
+    await user.type(screen.getByLabelText(/room name/i), 'Plain');
+    await user.click(screen.getByRole('checkbox', { name: /claude/i }));
+    await user.click(screen.getByRole('button', { name: /create room/i }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('recall');
+  });
+
+  it('shows the saved value when a Grok Bot is added to an existing room, and saves a change', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(room());
+    render(<RoomForm mode="edit" room={room({ recall: true })} agents={agents} onSubmit={onSubmit} />);
+    expect(recallBox()).toBeNull();
+    await user.click(screen.getByRole('checkbox', { name: /^grok bot/i }));
+    expect(recallBox()).toBeChecked();
+    expect(screen.getByText(/any grok bot on your grok account could read/i)).toBeVisible();
+    await user.click(recallBox()!);
+    await user.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ agentIds: ['claude', 'grokbot'], recall: false }));
+  });
+
+  it('removing the last Grok Bot hides recall, drops the "still on" note and leaves the saved value alone', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(room());
+    render(
+      <RoomForm mode="edit" room={room({ agentIds: ['claude', 'grokbot'], recall: true })} agents={agents} onSubmit={onSubmit} />,
+    );
+    expect(recallBox()).toBeChecked();
+    await user.click(screen.getByRole('checkbox', { name: /^grok bot/i }));
+    expect(recallBox()).toBeNull();
+    expect(screen.queryByText(/still look up this room/i)).toBeNull();
+    expect(screen.getByText(/no grok bot can look this room up/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ agentIds: ['claude'] }));
+  });
+
+  it('shows the saved value (off), not a fresh default, when a Grok Bot is added back', async () => {
+    const user = userEvent.setup();
+    render(<RoomForm mode="edit" room={room({ agentIds: ['claude'], recall: false })} agents={agents} onSubmit={vi.fn()} />);
+    await user.click(screen.getByRole('checkbox', { name: /^grok bot/i }));
+    expect(recallBox()).not.toBeChecked();
   });
 });

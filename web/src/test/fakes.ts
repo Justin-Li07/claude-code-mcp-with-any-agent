@@ -62,6 +62,7 @@ export function room(p: Partial<Room> & { id: string }): Room {
     paused: false,
     createdAt: '2026-12-24T10:00:00.000Z',
     access: 'read',
+    recall: true,
     shareToGitHub: false,
     webAccess: true,
     team: null,

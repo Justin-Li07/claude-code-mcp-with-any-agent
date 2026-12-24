@@ -19,6 +19,7 @@ npm run dev:fake      # fake hub + Vite on http://127.0.0.1:5173
 | `FAKE_MOCK_AGENTS` | `1` | `0` hides `mock-a` and `mock-b` |
 | `FAKE_GATEWAY` | `1` | `0` makes Grok Bots unavailable ("gateway is off") |
 | `FAKE_QUIET` | | `1` turns off the request log |
+| `FAKE_STATIC` | | Folder to serve at `/` (e.g. `dist`), like the real hub serving the built app. `npm run serve:fake` sets it |
 
 ## Behaviour
 

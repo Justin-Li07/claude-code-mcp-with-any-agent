@@ -42,7 +42,6 @@ export const MessageItem = memo(function MessageItem({ message, agent }: { messa
               <i />
             </span>
           )}
-          {streaming && m.text && <span className="stream-caret" aria-hidden="true" />}
           {m.status === 'failed' && (
             <p className="msg-error" role="note">
               {m.error ?? 'This message failed for an unknown reason.'}

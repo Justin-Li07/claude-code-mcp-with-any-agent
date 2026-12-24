@@ -37,6 +37,8 @@ export interface Room {
   createdAt: string;
   /** What agents may do in projectPath. */
   access: 'read' | 'edit';
+  /** Grok Bots on the owner's account may look this room up later (gateway `recall`). Default true. */
+  recall: boolean;
   /** Phase 2: a team's local agents may ask to push its branch. Default false. Owner only. */
   shareToGitHub: boolean;
   /**

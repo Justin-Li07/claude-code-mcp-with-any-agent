@@ -12,11 +12,13 @@ export interface RoomCreateBody {
   projectPath?: string;
   agentIds: string[];
   access?: Room['access'];
+  recall?: boolean;
 }
 export interface RoomPatchBody {
   name?: string;
   agentIds?: string[];
   access?: Room['access'];
+  recall?: boolean;
 }
 
 export type RoomFormProps =
@@ -54,6 +56,8 @@ export function RoomForm(props: RoomFormProps) {
   const [projectPath, setProjectPath] = useState(room?.projectPath ?? '');
   const [agentIds, setAgentIds] = useState<string[]>(room?.agentIds ?? []);
   const [access, setAccess] = useState<Room['access']>(room?.access ?? 'read');
+  // Contract: recall is on by default.
+  const [recall, setRecall] = useState(room?.recall ?? true);
   const [errors, setErrors] = useState<Errors>({});
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -63,6 +67,12 @@ export function RoomForm(props: RoomFormProps) {
   const folder = room ? room.projectPath : projectPath.trim() || null;
   const choosable = props.agents.filter((a) => !isTeamHelper(a));
   const agentsChanged = room ? !sameList(agentIds, room.agentIds) : true;
+  const isBot = (id: string) => props.agents.find((a) => a.id === id)?.provider === 'grokbot';
+  const hasBot = agentIds.some(isBot);
+  const hadBot = !!room && room.agentIds.some(isBot);
+  // Contract v1.17: recall works only while the room has a Grok Bot. It stops when the last one
+  // leaves, but the saved value is kept and applies again (and is shown) if one is added later.
+  const showRecall = hasBot;
   const byId = new Map(props.agents.map((a) => [a.id, a]));
   const first = agentIds.length ? byId.get(agentIds[0]) : undefined;
 
@@ -90,12 +100,14 @@ export function RoomForm(props: RoomFormProps) {
       if (props.mode === 'create') {
         const body: RoomCreateBody = { name: trimmed, agentIds, access: folder ? access : 'read' };
         if (projectPath.trim()) body.projectPath = projectPath.trim();
+        if (hasBot) body.recall = recall;
         result = await props.onSubmit(body);
       } else {
         const patch: RoomPatchBody = {};
         if (trimmed !== props.room.name) patch.name = trimmed;
         if (agentsChanged) patch.agentIds = agentIds;
         if (access !== props.room.access) patch.access = access;
+        if (showRecall && recall !== props.room.recall) patch.recall = recall;
         result = await props.onSubmit(patch);
       }
       props.onSaved?.(result);
@@ -294,6 +306,33 @@ export function RoomForm(props: RoomFormProps) {
             <p className="tf-hint">Agents go back to read only from the next turn.</p>
           ) : null}
         </fieldset>
+
+        {showRecall ? (
+          <fieldset className="tf-fieldset rf-recall">
+            <legend className="tf-legend">Grok Bot recall</legend>
+            <label className="tf-choice" htmlFor={`${uid}-recall`}>
+              <input
+                id={`${uid}-recall`}
+                type="checkbox"
+                checked={recall}
+                aria-describedby={`${uid}-recall-help`}
+                onChange={(e) => setRecall(e.target.checked)}
+              />
+              <span className="tf-choice-text">
+                <span>Let Grok Bots look this room up later</span>
+              </span>
+            </label>
+            <p className="tf-warn" id={`${uid}-recall-help`}>
+              When this is on, any Grok Bot on your Grok account could read this room’s messages later from the Grok app,
+              not only the bots in this room, because they all share one connection to Tessera. Turn it off to keep this
+              room private from them.
+            </p>
+          </fieldset>
+        ) : hadBot ? (
+          <p className="tf-hint" role="note">
+            Without a Grok Bot, no Grok Bot can look this room up. Your recall choice is kept for if you add one again.
+          </p>
+        ) : null}
 
         <FormError message={errors.form ?? null} />
 

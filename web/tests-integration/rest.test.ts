@@ -150,7 +150,9 @@ describe('rooms and tasks', () => {
       '400 invalid_project_path',
     );
     const r = await h.api.createRoom({ name: 'R', agentIds: ['claude', 'gemini'], projectPath: 'C:\\Users\\owner\\code\\x' });
-    expect(r).toMatchObject({ access: 'read', paused: false, shareToGitHub: false, team: null });
+    expect(r).toMatchObject({ access: 'read', recall: true, paused: false, shareToGitHub: false, team: null });
+    expect((await h.api.updateRoom(r.id, { recall: false })).recall).toBe(false);
+    expect((await h.api.createRoom({ name: 'R3', agentIds: ['claude'], recall: false })).recall).toBe(false);
     expect(await code(h.api.updateRoom(r.id, { agentIds: [] }))).toBe('400 invalid_agent');
     expect((await h.api.updateRoom(r.id, { access: 'edit', name: 'R2' })).access).toBe('edit');
     expect(await code(h.api.messages('missing-room'))).toBe('404 not_found');

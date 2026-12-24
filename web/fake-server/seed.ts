@@ -95,6 +95,7 @@ export function buildSeed(opts: SeedOptions = {}): SeedData {
       paused: false,
       createdAt: tick(30),
       access: 'read',
+      recall: true,
       shareToGitHub: false,
       webAccess: true,
       team: null,
