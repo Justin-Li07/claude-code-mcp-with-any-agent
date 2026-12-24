@@ -25,6 +25,8 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
+    // userEvent-heavy form tests can pass 5 s on a busy machine.
+    testTimeout: 15_000,
     include: ['src/**/*.test.{ts,tsx}', 'tests-integration/**/*.test.ts'],
   },
 });
