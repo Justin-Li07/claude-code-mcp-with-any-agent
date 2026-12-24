@@ -1,4 +1,4 @@
-import { bearerToken, hashSecret, type OwnerAuth } from './auth.js';
+import { bearerToken, hashSecret, OLD_SESSION_COOKIE, readCookie, type OwnerAuth } from './auth.js';
 import { existsSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -82,15 +82,15 @@ export function createMainHandler(opts: MainHandlerOptions) {
     routes.push({ method, pattern: new RegExp('^' + path.replace(/:\w+/g, '([^/]+)') + '$'), handler });
 
   add('GET', '/api/health', () => ({ ok: true, version: opts.version }));
+  // Sign-in: the page sends the single-use code and keeps the token in localStorage. 200, not
+  // 201, and never cached (sendJson sends Cache-Control: no-store).
   add('POST', '/api/session', ({ res, body }) => {
-    const token = opts.auth.signIn(body.code);
-    res.setHeader('set-cookie', opts.auth.cookie(token));
-    return null;
+    sendJson(res, 200, { sessionToken: opts.auth.signIn(body.code) });
+    return undefined;
   });
-  // Sign out: ends this browser's session and closes its sockets at once.
-  add('DELETE', '/api/session', ({ req, res }) => {
+  // Sign out: ends this session (its bearer token) and closes its sockets at once.
+  add('DELETE', '/api/session', ({ req }) => {
     opts.auth.signOut(req);
-    res.setHeader('set-cookie', opts.auth.clearCookie());
     return null;
   });
   add('GET', '/api/notices', () => hub.listNotices());
@@ -139,6 +139,9 @@ export function createMainHandler(opts: MainHandlerOptions) {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const isApi = url.pathname === '/api' || url.pathname.startsWith('/api/');
     const isMcp = url.pathname === '/mcp';
+    // Earlier builds used a session cookie, which browsers also send to other ports. It is never
+    // accepted; a browser that still has one is told to delete it.
+    if (readCookie(req, OLD_SESSION_COOKIE) !== null) res.setHeader('set-cookie', opts.auth.clearOldCookie());
     if (!isApi && !isMcp) {
       // Host and proxy checks apply to every request; this server serves nothing else.
       const bad = checkMainRequest(req, opts.port());
@@ -163,7 +166,8 @@ export function createMainHandler(opts: MainHandlerOptions) {
       }
       return;
     }
-    // Everything under /api except health and sign-in needs the owner's browser session.
+    // Everything under /api except health and sign-in needs the owner's session token, as a bearer
+    // token. The owner key and turn tokens are not sessions.
     if (url.pathname !== '/api/health' && url.pathname !== '/api/session' && !opts.auth.hasSession(req))
       return sendError(res, 401, 'not_signed_in', 'Sign in from the link the hub opened, or run `npm run sign-in-link` in server/');
     try {
@@ -176,6 +180,7 @@ export function createMainHandler(opts: MainHandlerOptions) {
         const body = req.method === 'GET' || req.method === 'DELETE' ? {} : objectBody(await readJson(req));
         const params = m.slice(1).map((p) => decodeURIComponent(p));
         const out = await r.handler({ req, res, params, url, body });
+        if (res.writableEnded) return;
         if (out === null) {
           res.writeHead(204).end();
         } else {

@@ -282,16 +282,13 @@ export class Store {
         text TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
-      -- Sign-in codes and browser sessions are stored only as SHA-256 hashes.
+      -- Sign-in codes are stored only as SHA-256 hashes. Browser sessions are never stored: they
+      -- live in the running hub's memory (auth.ts).
       CREATE TABLE IF NOT EXISTS sign_in_codes (
         hash TEXT PRIMARY KEY,
         expires_at INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS sessions (
-        hash TEXT PRIMARY KEY,
-        created_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL
-      );
+      DROP TABLE IF EXISTS sessions;
       CREATE TABLE IF NOT EXISTS teams (
         room_id TEXT PRIMARY KEY,
         data TEXT NOT NULL
@@ -494,21 +491,7 @@ export class Store {
     return !!row && row.expires_at > now;
   }
 
-  insertSession(hash: string, createdAt: number, expiresAt: number): void {
-    this.db.prepare('INSERT INTO sessions (hash, created_at, expires_at) VALUES (?, ?, ?)').run(hash, createdAt, expiresAt);
-  }
 
-  hasSession(hash: string, now: number): boolean {
-    return !!this.db.prepare('SELECT 1 FROM sessions WHERE hash = ? AND expires_at > ?').get(hash, now);
-  }
-
-  deleteSession(hash: string): void {
-    this.db.prepare('DELETE FROM sessions WHERE hash = ?').run(hash);
-  }
-
-  deleteExpiredSessions(now: number): void {
-    this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now);
-  }
 
   /** Rooms that have recall on and have had a Grok Bot, for the gateway's recall tool. */
   listRecallRooms(): Room[] {

@@ -328,8 +328,9 @@ async function main() {
     say('(To restart it, close the window it is running in first.)');
     const serves = await servesInterface(PORT);
     openBrowser(serves ? appUrl : `http://${HOST}:${PREVIEW_PORT}`);
-    // The page works while the browser's session is valid. If it shows "You are signed out",
-    // the owner can ask for a new link here, with the same typed word as npm run sign-in-link.
+    // The page stays signed in while this app keeps running. If it shows "You are signed out"
+    // (for example in another browser), the owner can ask for a new link here, with the same
+    // typed word as npm run sign-in-link.
     if (serves) offerSignInLink();
     return 'already-running';
   }
@@ -385,6 +386,7 @@ async function main() {
   say(` The app is running at ${url}`);
   say(' Keep this window open while you use it.');
   say(' Close this window (or press Ctrl+C) to stop the app.');
+  say(' Stopping the app signs every browser out; the next start signs you in again by itself.');
   say('============================================================');
   // The server itself opens a single-use sign-in page when it serves the interface (see the
   // [server] lines), so a second, plain page would only show the sign-in screen.

@@ -575,9 +575,20 @@ describe('web app', () => {
       expect(index.status).toBe(200);
       expect(await index.text()).toContain('<title>app</title>');
       const csp = index.headers.get('content-security-policy')!;
-      expect(csp).toContain("default-src 'self'");
-      expect(csp).toContain("frame-ancestors 'none'");
-      expect(csp).toContain(`ws://127.0.0.1:${t.port}`);
+      // Strict: the page holds the session token, so only its own scripts run and it talks only to itself.
+      const directives = Object.fromEntries(csp.split(';').map((d) => d.trim().split(/\s+/)).map(([k, ...v]) => [k, v]));
+      expect(directives['default-src']).toEqual(["'none'"]);
+      expect(directives['script-src']).toEqual(["'self'"]);
+      expect(csp).not.toMatch(/unsafe-eval|'unsafe-inline'[^;]*;?\s*$|script-src[^;]*unsafe/);
+      expect(directives['connect-src']).toEqual([`http://127.0.0.1:${t.port}`, `ws://127.0.0.1:${t.port}`, `http://localhost:${t.port}`, `ws://localhost:${t.port}`]);
+      for (const k of ['object-src', 'base-uri', 'form-action', 'frame-ancestors']) expect(directives[k], k).toEqual(["'none'"]);
+      // Images, fonts and styles only from the app itself: nothing in a message loads from another site.
+      expect(directives['img-src']).toEqual(["'self'", 'data:', 'blob:']);
+      expect(directives['font-src']).toEqual(["'self'"]);
+      expect(directives['style-src']![0]).toBe("'self'");
+      expect(csp).not.toMatch(/https?:\/\/(?!127\.0\.0\.1|localhost)|\*/);
+      expect(index.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(index.headers.get('referrer-policy')).toBe('no-referrer');
       const js = await fetch(`${t.base}/assets/app.js`);
       expect(js.headers.get('content-type')).toMatch(/javascript/);
       expect((await fetch(`${t.base}/rooms/abc`)).status).toBe(200);

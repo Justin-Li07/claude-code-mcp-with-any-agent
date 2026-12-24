@@ -95,8 +95,8 @@ describe('approvals', () => {
     const a = await ask(t.app.hub.issueTurnToken('mock-a', room.id), room.id);
     await appSock.waitFor((e) => e.type === 'approval.updated' && e.approval.id === a.id);
 
-    expect((await t.api('GET', '/api/approvals?status=pending', undefined, { cookie: '' })).status).toBe(401);
-    expect((await t.api('POST', `/api/approvals/${a.id}`, { decision: 'approve' }, { cookie: '', authorization: `Bearer ${t.ownerKey}` })).status).toBe(401);
+    expect((await t.api('GET', '/api/approvals?status=pending', undefined, { authorization: '' })).status).toBe(401);
+    expect((await t.api('POST', `/api/approvals/${a.id}`, { decision: 'approve' }, { authorization: `Bearer ${t.ownerKey}` })).status).toBe(401);
     expect((await t.api<Approval[]>('GET', '/api/approvals?status=pending')).body.map((x) => x.id)).toEqual([a.id]);
     expect((await t.api('GET', '/api/approvals?status=bogus')).status).toBe(400);
     expect((await t.api('POST', `/api/approvals/${a.id}`, { decision: 'maybe' })).status).toBe(400);

@@ -122,6 +122,8 @@ type Event =
 Open the socket first, then refetch agents, the room, messages, tasks and usage. `GET` messages returns the full text so far of a streaming message.
 `offset` is the length of the message text before this delta, in JavaScript string units. If it is less than the length you hold, ignore the delta; if equal, append; if greater, refetch.
 
+In phase 2 the socket must be opened with two subprotocols, `hub.v1` and `hub-session.<sessionToken>`; the server answers with `hub.v1` only. Without both, or with a token that is not a live session, the upgrade gets 401.
+
 If the room does not exist, the server accepts the socket and closes it with code 4404. When a room is deleted, it sends `room.deleted` and then closes with 4404. Do not reconnect after 4404.
 
 ## Agents
@@ -302,13 +304,16 @@ interface Approval {
 
 Phase 2 closes a gap: without it, an agent able to run network commands on this computer could call the hub as if it were the owner.
 
-- On first run the hub creates a random owner key and keeps it in the credential store. All of `/api` except `/api/health` and `/api/session`, plus `/ws` and `/mcp`, then need signing in. `/api` and `/ws` accept only the owner's browser session. `/mcp` accepts only the owner key or a turn token. Anything else gets 401 `not_signed_in`. So a program holding the owner key can use the MCP tools, but cannot approve requests, change access or start AFK mode.
-- The hub opens the browser with a single-use code in the URL fragment. The page sends it to `POST /api/session` as `{ code }`, gets an `HttpOnly`, `SameSite=Strict` cookie, and removes it from the address bar. A command in `server/` opens a new link.
+- On first run the hub creates a random owner key and keeps it in the credential store. All of `/api` except `/api/health` and `/api/session`, plus `/ws` and `/mcp`, then need signing in. `/api` and `/ws` accept only the owner's browser session token. The owner key and turn tokens are not accepted there, and a session token is not accepted on `/mcp`. `/mcp` accepts only the owner key or a turn token. Anything else gets 401 `not_signed_in`. So a program holding the owner key can use the MCP tools, but cannot approve requests, change access or start AFK mode.
+- The hub opens the browser with a single-use code in the URL fragment. The page sends it to `POST /api/session` as `{ code }`, gets a `sessionToken`, and removes the code from the address bar. A command in `server/` opens a new link.
+- There is no session cookie, because browsers send cookies for `127.0.0.1` to every port, so a server an agent starts on another port would receive it. The page keeps the token in `localStorage`, which pages on other ports cannot read, and sends it as `Authorization: Bearer <sessionToken>` on every `/api` call except `/api/health` and `/api/session`, and as a WebSocket subprotocol (see "Reconnecting"). The token never appears in a URL, a log or an error. A cookie is never set or accepted; a request that still carries the old `hub_session` cookie gets a `Set-Cookie` that deletes it.
+- Sessions live only in the memory of the running hub, stored as SHA-256 hashes, so closing or restarting the app ends all of them, and each fresh start signs the browser in again with a new link. This matters because another program could take port 4317 while the app is closed and read what the page stored; a token it finds there is already dead.
+- The web app's Content-Security-Policy is strict, because the page holds the token: `default-src 'none'`, `script-src 'self'` (no inline script or eval), `connect-src` only its own HTTP and WebSocket address, images, fonts and styles only from itself (so nothing in a message loads from another site by itself), and `object-src`, `base-uri`, `form-action` and `frame-ancestors` all `'none'`, with `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 - MCP clients send the owner key as a bearer token. The stdio server reads it from the credential store itself. A command shows the key for setting up a client.
 - Both commands need an interactive terminal and a typed confirmation, and refuse otherwise. Each use, and each new sign-in, shows a notice in the app. This makes misuse by an agent harder and visible, not impossible.
 - The key is never given to agents, or put in their environment, prompts or project folders.
 - This is not a complete barrier. Agents run under the owner's own computer account, so the CLIs' permission checks and sandboxes remain the main protection. `server/README.md` says so plainly.
-- In particular, any program running as the owner can change the hub's database directly, for example to add a browser session or an approval, and the app cannot prevent or always detect that.
+- In particular, any program running as the owner can change the hub's database directly, for example to add an approval or a sign-in code, and the app cannot prevent or always detect that.
 
 ### Limits
 
@@ -410,7 +415,7 @@ interface Notice {
 - Notes: `GET /api/rooms/:id/notes` returns `Note[]`, oldest first. `PATCH /api/notes/:id` takes `{ text }` and returns the `Note`. `DELETE /api/notes/:id` returns 204. Text that is empty or over 500 characters returns 400 `invalid_text`. When a room has 100 notes, `remember` returns the error `notes_full`; none is removed silently.
 - Note events, on the room's socket: `{ type: 'note.updated'; note: Note }` when created or changed, and `{ type: 'note.deleted'; roomId: string; noteId: string }`.
 - `GET /api/approvals/:id/diff` returns `ApprovalDiff`, or 404 `no_diff` if the approval has no push. `GET /api/approvals` without `status` returns all, newest first.
-- The sign-in link is `http://127.0.0.1:<port>/#signin=<code>`. `POST /api/session` returns 204 and sets the cookie. An unknown, used or expired code returns 401 `invalid_code`, with no difference between them. A code expires after 5 minutes. A `/ws` upgrade without a session is refused. `DELETE /api/session` signs this browser out: it ends the session, clears the cookie and returns 204, even without a session. When a session ends, by sign-out or expiry, its sockets close with code 4401; do not reconnect until signed in again.
+- The sign-in link is `http://127.0.0.1:<port>/#signin=<code>`. `POST /api/session` returns 200 with `{ sessionToken }` (random, 256 bits) and `Cache-Control: no-store`, and sets no cookie. An unknown, used or expired code returns 401 `invalid_code`, with no difference between them. A code expires after 5 minutes and stops working once used. A `/ws` upgrade without a session is refused. `DELETE /api/session` with the bearer token signs this browser out: it ends the session and returns 204, even without a session. When a session ends, by sign-out or expiry, its sockets close with code 4401; do not reconnect until signed in again.
 - `GET /api/notices` returns the last 50, newest first. The app-wide socket sends `{ type: 'notice'; notice: Notice }`.
 - Teams have no REST of their own. The owner changes a team room's `access` and `shareToGitHub` with `PATCH /api/rooms/:id`, stops it with `POST /api/rooms/:id/stop`, and continues a paused team by posting there.
 
