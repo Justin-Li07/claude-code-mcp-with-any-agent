@@ -10,7 +10,7 @@ import { folderKey, TurnLocks } from './locks.js';
 import { resolveMentions } from './mentions.js';
 import { buildPrompt } from './prompt.js';
 import type { SecretStore } from './secrets.js';
-import type { Access, Agent, Approval, ApprovalDiff, ApprovalStatus, Author, HubEvent, Message, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
+import type { Access, Agent, Approval, ApprovalDiff, ApprovalStatus, Author, HubEvent, MemoryHit, Message, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
 import { HubError } from './types.js';
 import { checkWebhookUrl } from './webhook-url.js';
 import type { TeamPromptInfo } from './prompt.js';
@@ -134,6 +134,15 @@ function str(v: unknown, field: string, { max = 100_000, allowEmpty = false } = 
   return v;
 }
 
+export const MAX_NOTE_CHARS = 500;
+export const MAX_NOTES = 100;
+/** Newest notes put in each turn's prompt. */
+const PROMPT_NOTES = 30;
+
+function clip(s: string, n: number): string {
+  return s.length > n ? s.slice(0, n) + '…' : s;
+}
+
 function teamEnded(r: Room): boolean {
   return r.team?.status === 'finished' || r.team?.status === 'stopped';
 }
@@ -251,6 +260,91 @@ export class Hub extends EventEmitter {
     this.emit('event', ev, { roomId } satisfies EventScope);
   }
 
+
+  // Notes and memory ---------------------------------------------------------------------------
+
+  private noteText(v: unknown): string {
+    if (typeof v !== 'string' || !v.trim() || v.trim().length > MAX_NOTE_CHARS)
+      throw new HubError(400, 'invalid_text', `text must be 1 to ${MAX_NOTE_CHARS} characters`);
+    return v.trim();
+  }
+
+  listNotes(roomId: string): Note[] {
+    this.mustRoom(roomId);
+    return this.store.listNotes(roomId);
+  }
+
+  /** remember: saves a short note for everyone in the room. Never removes old notes by itself. */
+  remember(caller: Caller, body: Record<string, unknown>, clientName = ''): Note {
+    const roomId = caller.kind === 'agent' ? this.agentRoom(caller, body.roomId) : str(body.roomId, 'roomId');
+    this.mustRoom(roomId);
+    const text = this.noteText(body.text);
+    if (this.store.countNotes(roomId) >= MAX_NOTES)
+      throw new HubError(409, 'notes_full', `This room already has ${MAX_NOTES} notes. The owner can delete some in the app`);
+    let author: Note['author'];
+    if (caller.kind === 'agent') {
+      const a = this.record(caller.agentId);
+      author = { kind: 'agent', id: caller.agentId, name: a?.name ?? caller.agentId };
+    } else author = { kind: 'agent', id: null, name: this.mcpAuthor(clientName).name };
+    const note: Note = { id: newId('note'), roomId, author, text, createdAt: nowIso(), updatedAt: null };
+    this.store.insertNote(note);
+    this.emitEvent({ type: 'note.updated', note }, roomId);
+    return note;
+  }
+
+  updateNote(id: string, body: Record<string, unknown>): Note {
+    const n = this.store.getNote(id);
+    if (!n) throw new HubError(404, 'not_found', 'No such note');
+    this.store.updateNoteText(id, this.noteText(body.text), nowIso());
+    const note = this.store.getNote(id)!;
+    this.emitEvent({ type: 'note.updated', note }, note.roomId);
+    return note;
+  }
+
+  deleteNote(id: string): void {
+    const n = this.store.getNote(id);
+    if (!n) throw new HubError(404, 'not_found', 'No such note');
+    this.store.deleteNote(id);
+    this.emitEvent({ type: 'note.deleted', roomId: n.roomId, noteId: id }, n.roomId);
+  }
+
+  private searchArgs(body: Record<string, unknown>): { words: string[]; limit: number } {
+    const query = str(body.query, 'query', { max: 500 });
+    const words = [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))].slice(0, 10);
+    const limit = body.limit === undefined || body.limit === null ? 20 : body.limit;
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50) throw new HubError(400, 'invalid_request', 'limit must be a whole number from 1 to 50');
+    return { words, limit };
+  }
+
+  /**
+   * search_memory: past messages and notes containing every word of the query. An agent in a
+   * turn searches the rooms it belongs to; the owner's MCP clients search every room.
+   */
+  searchMemory(caller: Caller, body: Record<string, unknown>): MemoryHit[] {
+    const { words, limit } = this.searchArgs(body);
+    let rooms = this.store.listRooms();
+    if (caller.kind === 'agent') rooms = rooms.filter((r) => r.agentIds.includes(caller.agentId));
+    if (body.roomId !== undefined && body.roomId !== null) {
+      const id = String(body.roomId);
+      if (!rooms.some((r) => r.id === id)) throw new HubError(404, 'unknown_room', 'No room with that id that you can search');
+      rooms = rooms.filter((r) => r.id === id);
+    }
+    return this.store.searchMemory(rooms.map((r) => r.id), words, limit).map((h) => ({ ...h, text: clip(h.text, 2000) }));
+  }
+
+  /** recall with a query: the same search, only in rooms recall can reach. */
+  recallSearch(query: unknown, room: string | undefined, limit: number): MemoryHit[] {
+    const { words } = this.searchArgs({ query });
+    let rooms = this.recallable();
+    if (room !== undefined) {
+      const byId = rooms.filter((r) => r.id === room);
+      const matches = byId.length ? byId : rooms.filter((r) => r.name.trim().toLowerCase() === room.trim().toLowerCase());
+      if (!matches.length) throw new HubError(404, 'unknown_room', 'No room with that name or id can be recalled');
+      if (matches.length > 1) throw new HubError(409, 'ambiguous_room', 'Several rooms have that name. Call recall without room to list them, then use the id');
+      rooms = matches;
+    }
+    return this.store.searchMemory(rooms.map((r) => r.id), words, limit).map((h) => ({ ...h, text: clip(h.text, 2000) }));
+  }
 
   // Teams --------------------------------------------------------------------------------------
 
@@ -1456,6 +1550,7 @@ export class Hub extends EventEmitter {
             tools: !!turnToken,
             roomId: room.id,
             team: this.teamPromptInfo(current, agent.id),
+            notes: this.store.listNotes(room.id).slice(-PROMPT_NOTES),
           }),
           trigger: { id: trigger.id, authorName: trigger.author.name, authorKind: trigger.author.kind, text: trigger.text },
           roomAgents,

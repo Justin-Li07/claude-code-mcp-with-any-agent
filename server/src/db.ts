@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import type { Access, Approval, ApprovalPush, ApprovalStatus, Author, Message, MessageStatus, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
+import type { Access, Approval, ApprovalPush, ApprovalStatus, Author, MemoryHit, Message, MessageStatus, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
 
 /** An agent as stored. Status is computed by the hub. */
 export interface AgentRecord {
@@ -146,6 +146,21 @@ function toTask(r: TaskRow): Task {
   };
 }
 
+interface NoteRow {
+  id: string;
+  room_id: string;
+  author_kind: 'user' | 'agent';
+  author_id: string | null;
+  author_name: string;
+  text: string;
+  created_at: string;
+  updated_at: string | null;
+}
+
+function toNote(r: NoteRow): Note {
+  return { id: r.id, roomId: r.room_id, author: { kind: r.author_kind, id: r.author_id, name: r.author_name }, text: r.text, createdAt: r.created_at, updatedAt: r.updated_at };
+}
+
 interface ApprovalRow {
   id: string;
   room_id: string;
@@ -257,6 +272,18 @@ export class Store {
         room_id TEXT PRIMARY KEY,
         data TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS notes (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        author_kind TEXT NOT NULL,
+        author_id TEXT,
+        author_name TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS notes_room ON notes(room_id, seq);
       CREATE TABLE IF NOT EXISTS approvals (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         id TEXT NOT NULL UNIQUE,
@@ -289,6 +316,68 @@ export class Store {
     if (!cols.includes('had_grokbot')) this.db.exec('ALTER TABLE rooms ADD COLUMN had_grokbot INTEGER NOT NULL DEFAULT 0');
     if (!cols.includes('share_to_github')) this.db.exec('ALTER TABLE rooms ADD COLUMN share_to_github INTEGER NOT NULL DEFAULT 0');
     if (!cols.includes('teams_since_owner')) this.db.exec('ALTER TABLE rooms ADD COLUMN teams_since_owner INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // Notes ----------------------------------------------------------------------------------------
+
+  insertNote(n: Note): void {
+    this.db
+      .prepare('INSERT INTO notes (id, room_id, author_kind, author_id, author_name, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(n.id, n.roomId, n.author.kind, n.author.id, n.author.name, n.text, n.createdAt, n.updatedAt);
+  }
+
+  getNote(id: string): Note | null {
+    const r = this.db.prepare('SELECT * FROM notes WHERE id = ?').get(id) as NoteRow | undefined;
+    return r ? toNote(r) : null;
+  }
+
+  /** Oldest first. */
+  listNotes(roomId: string): Note[] {
+    return (this.db.prepare('SELECT * FROM notes WHERE room_id = ? ORDER BY seq').all(roomId) as NoteRow[]).map(toNote);
+  }
+
+  countNotes(roomId: string): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM notes WHERE room_id = ?').get(roomId) as { n: number }).n;
+  }
+
+  updateNoteText(id: string, text: string, updatedAt: string): void {
+    this.db.prepare('UPDATE notes SET text = ?, updated_at = ? WHERE id = ?').run(text, updatedAt, id);
+  }
+
+  deleteNote(id: string): void {
+    this.db.prepare('DELETE FROM notes WHERE id = ?').run(id);
+  }
+
+  /**
+   * Messages and notes in the given rooms whose text contains every word of the query (ignoring
+   * case), newest first.
+   */
+  searchMemory(roomIds: string[], words: string[], limit: number): MemoryHit[] {
+    if (!roomIds.length || !words.length) return [];
+    const rooms = roomIds.map(() => '?').join(', ');
+    const like = words.map(() => "text LIKE ? ESCAPE '\\'").join(' AND ');
+    const patterns = words.map((w) => '%' + w.replace(/[\\%_]/g, (c) => '\\' + c) + '%');
+    const sql = `
+      SELECT 'message' AS kind, m.id AS id, m.room_id AS room_id, r.name AS room_name, m.author_kind AS author_kind, m.author_id AS author_id, m.author_name AS author_name, m.text AS text, m.created_at AS created_at
+        FROM messages m JOIN rooms r ON r.id = m.room_id
+        WHERE m.room_id IN (${rooms}) AND m.status IN ('complete', 'stopped') AND ${like.replace(/text/g, 'm.text')}
+      UNION ALL
+      SELECT 'note' AS kind, n.id AS id, n.room_id AS room_id, r.name AS room_name, n.author_kind AS author_kind, n.author_id AS author_id, n.author_name AS author_name, n.text AS text, n.created_at AS created_at
+        FROM notes n JOIN rooms r ON r.id = n.room_id
+        WHERE n.room_id IN (${rooms}) AND ${like.replace(/text/g, 'n.text')}
+      ORDER BY created_at DESC LIMIT ?`;
+    const rows = this.db.prepare(sql).all(...roomIds, ...patterns, ...roomIds, ...patterns, limit) as {
+      kind: 'message' | 'note'; id: string; room_id: string; room_name: string; author_kind: string; author_id: string | null; author_name: string; text: string; created_at: string;
+    }[];
+    return rows.map((r) => ({
+      kind: r.kind,
+      id: r.id,
+      roomId: r.room_id,
+      roomName: r.room_name,
+      author: { kind: r.author_kind, id: r.author_id, name: r.author_name },
+      text: r.text,
+      createdAt: r.created_at,
+    }));
   }
 
   // Approvals ----------------------------------------------------------------------------------

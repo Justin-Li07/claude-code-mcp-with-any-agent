@@ -88,6 +88,12 @@ export function createMainHandler(opts: MainHandlerOptions) {
     return null;
   });
   add('GET', '/api/notices', () => hub.listNotices());
+  add('GET', '/api/rooms/:id/notes', ({ params }) => hub.listNotes(params[0]!));
+  add('PATCH', '/api/notes/:id', ({ params, body }) => hub.updateNote(params[0]!, body));
+  add('DELETE', '/api/notes/:id', ({ params }) => {
+    hub.deleteNote(params[0]!);
+    return null;
+  });
   add('GET', '/api/approvals', ({ url }) => hub.listApprovals(url.searchParams.get('status')));
   add('POST', '/api/approvals/:id', ({ params, body }) => hub.decideApproval(params[0]!, body));
   add('GET', '/api/approvals/:id/diff', ({ params }) => hub.approvalDiff(params[0]!));
