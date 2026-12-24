@@ -2,6 +2,7 @@ import WebSocket from 'ws';
 import { createApi, type Api } from '../src/api/client';
 import type { HubEvent } from '../src/api/types';
 import type { WebSocketCtor } from '../src/state/liveSocket';
+import { memorySession, wsProtocols } from '../src/api/session';
 import { startFakeServer, type FakeServer, type FakeServerOptions } from '../fake-server/server';
 
 /** The `ws` client has the browser WebSocket's onopen/onmessage/onclose shape. */
@@ -26,7 +27,8 @@ export async function startHarness(opts: FakeServerOptions = {}): Promise<Harnes
     log: (l) => logs.push(l),
     ...opts,
   });
-  const api = createApi({ baseUrl: server.url });
+  // Without requireSignIn the fake ignores the token, but the app still needs one to start.
+  const api = createApi({ baseUrl: server.url, session: memorySession('unchecked-session-token-0000') });
   return { server, api, logs, close: () => server.close() };
 }
 
@@ -43,11 +45,11 @@ export async function waitFor<T>(fn: () => T | undefined | null | false, timeout
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** A raw socket that records every event and how it closed. */
-export function rawSocket(url: string) {
+export function rawSocket(url: string, token: string | null = null) {
   const events: HubEvent[] = [];
   const raw: string[] = [];
   let closeCode: number | null = null;
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(url, wsProtocols(token));
   const opened = new Promise<void>((resolve, reject) => {
     ws.once('open', () => resolve());
     ws.once('error', reject);
@@ -70,55 +72,28 @@ export function rawSocket(url: string) {
   };
 }
 
-/**
- * A fetch that keeps cookies like a browser tab on one origin, for the phase 2 session cookie.
- * Tests can read the raw Set-Cookie header to check its flags.
- */
-export function cookieJar() {
-  const cookies = new Map<string, string>();
-  const setCookies: string[] = [];
-  const header = () => [...cookies].map(([k, v]) => `${k}=${v}`).join('; ');
-  const doFetch = async (input: string, init: RequestInit = {}) => {
-    const headers = new Headers(init.headers);
-    if (cookies.size) headers.set('Cookie', header());
-    const res = await fetch(input, { ...init, headers });
-    for (const c of res.headers.getSetCookie()) {
-      setCookies.push(c);
-      const [kv] = c.split(';');
-      const i = kv.indexOf('=');
-      cookies.set(kv.slice(0, i).trim(), kv.slice(i + 1).trim());
-    }
-    return res;
-  };
-  /** A WebSocket class that sends this jar's cookies, as a browser would. */
-  const WSWithCookies = class extends WebSocket {
-    constructor(url: string) {
-      super(url, { headers: cookies.size ? { Cookie: header() } : {} });
-    }
-  } as unknown as WebSocketCtor;
-  return { fetch: doFetch, cookies, setCookies, header, WS: WSWithCookies };
-}
-
-/** Start a fake hub that requires sign-in, with a signed-in API and cookie-aware sockets. */
+/** Start a fake hub that requires sign-in, with a signed-in API. Its session holds the token. */
 export async function startSignedIn(opts: FakeServerOptions = {}) {
   const h = await startHarness({ requireSignIn: true, ...opts });
-  const jar = cookieJar();
+  const session = memorySession();
   let signedOut = 0;
-  const api = createApi({ baseUrl: h.server.url, fetch: jar.fetch, onSignedOut: () => signedOut++ });
+  const api = createApi({ baseUrl: h.server.url, session, onSignedOut: () => signedOut++ });
   await api.signIn(codeOf(h.server.signInLink()));
-  return { ...h, api, jar, signedOutCalls: () => signedOut };
+  return { ...h, api, session, signedOutCalls: () => signedOut };
 }
 
 export function codeOf(link: string): string {
   return new URL(link).hash.replace(/^#signin=/, '');
 }
 
-/** A raw socket with extra headers (e.g. a cookie), recording events and how it closed or failed. */
-export function rawSocketWith(url: string, headers: Record<string, string>) {
+/** A raw socket offering exactly these subprotocols, recording events and how it closed or failed. */
+export function rawSocketWith(url: string, protocols: string[], headers: Record<string, string> = {}) {
   const events: HubEvent[] = [];
   let closeCode: number | null = null;
   let refused: number | null = null;
-  const ws = new WebSocket(url, { headers });
+  let protocol = '';
+  const ws = new WebSocket(url, protocols, { headers });
+  ws.once('open', () => (protocol = ws.protocol));
   const settled = new Promise<'open' | 'refused'>((resolve) => {
     ws.once('open', () => resolve('open'));
     ws.once('unexpected-response', (_req, res) => {
@@ -134,6 +109,10 @@ export function rawSocketWith(url: string, headers: Record<string, string>) {
     settled,
     get refused() {
       return refused;
+    },
+    /** The subprotocol the server chose. */
+    get protocol() {
+      return protocol;
     },
     get closeCode() {
       return closeCode;

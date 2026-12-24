@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createApi } from './api/client';
+import { browserSession } from './api/session';
 import { App } from './App';
 import { AppController } from './state/appController';
 import { ServicesContext, type Services } from './state/hooks';
@@ -18,7 +19,7 @@ function wsUrl(roomId?: string) {
 const signInCode = takeSignInCode();
 // eslint-disable-next-line prefer-const
 let app: AppController;
-const api = createApi({ onSignedOut: () => app.signedOut() });
+const api = createApi({ session: browserSession(), onSignedOut: () => app.signedOut() });
 app = new AppController(api, wsUrl());
 app.start({ signInCode });
 // A link pasted into a tab that is already open changes only the fragment, with no reload.

@@ -10,8 +10,9 @@ import type { HubEvent } from '../src/api/types';
 import { FakeHub, HubError, type EventScope, type HubOptions } from './hub';
 
 export const CLOSE_ROOM_GONE = 4404;
-/** The session cookie. HttpOnly and SameSite=Strict, so page scripts never see it. */
-export const SESSION_COOKIE = 'hub_session';
+/** The hub's WebSocket subprotocol, and the prefix of the one that carries the session token. */
+export const WS_PROTOCOL = 'hub.v1';
+export const WS_SESSION_PREFIX = 'hub-session.';
 const MAX_BODY = 1024 * 1024;
 
 export interface FailRule {
@@ -180,18 +181,13 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     [
       'POST',
       /^\/api\/session$/,
-      (_m, b, _q, res) => {
-        const session = hub.exchangeSignInCode(b.code);
-        res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${session}; HttpOnly; SameSite=Strict; Path=/`);
-        return [204];
-      },
+      (_m, b) => [200, { sessionToken: hub.exchangeSignInCode(b.code) }],
     ],
     [
       'DELETE',
       /^\/api\/session$/,
-      (_m, _b, _q, res, req) => {
+      (_m, _b, _q, _res, req) => {
         hub.signOut(sessionOf(req));
-        res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`);
         return [204];
       },
     ],
@@ -240,12 +236,24 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     return `${base}/#signin=${hub.createSignInCode(true)}`;
   }
 
+  /** The session token: `Authorization: Bearer <token>` on requests. Cookies are ignored. */
   function sessionOf(req: IncomingMessage): string | undefined {
-    for (const part of (req.headers.cookie ?? '').split(';')) {
-      const [k, ...v] = part.trim().split('=');
-      if (k === SESSION_COOKIE) return v.join('=');
-    }
-    return undefined;
+    const m = /^Bearer ([A-Za-z0-9_-]+)$/.exec(req.headers.authorization ?? '');
+    return m?.[1];
+  }
+
+  /** The subprotocols a WebSocket offered. */
+  function offeredProtocols(req: IncomingMessage): string[] {
+    return (req.headers['sec-websocket-protocol'] ?? '')
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+  }
+
+  /** The session token on a WebSocket: the subprotocol `hub-session.<token>`. */
+  function wsSessionOf(req: IncomingMessage): string | undefined {
+    const p = offeredProtocols(req).find((x) => x.startsWith(WS_SESSION_PREFIX));
+    return p ? p.slice(WS_SESSION_PREFIX.length) : undefined;
   }
 
   /** /api except health and session, and /ws, need the owner's browser session when sign-in is on. */
@@ -323,7 +331,8 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     if (!path.startsWith('/__fake/state')) log(`${method} ${path} ${status}`);
   });
 
-  const wss = new WebSocketServer({ noServer: true });
+  // Answers with hub.v1 only, never with the session subprotocol.
+  const wss = new WebSocketServer({ noServer: true, handleProtocols: (offered) => (offered.has(WS_PROTOCOL) ? WS_PROTOCOL : false) });
 
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', 'http://fake.invalid');
@@ -335,7 +344,8 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     if (url.pathname !== '/ws') return reject(404, 'not_found');
     const bad = headerCheck(req);
     if (bad) return reject(bad.status, bad.code);
-    if (needsSession('/ws') && !hub.hasSession(sessionOf(req))) return reject(401, 'not_signed_in');
+    if (!offeredProtocols(req).includes(WS_PROTOCOL)) return reject(400, 'bad_protocol');
+    if (needsSession('/ws') && !hub.hasSession(wsSessionOf(req))) return reject(401, 'not_signed_in');
     const roomId = url.searchParams.get('roomId');
     wss.handleUpgrade(req, socket, head, (ws) => {
       const key = roomId ?? '';
@@ -345,7 +355,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
         ws.close(CLOSE_ROOM_GONE, 'Room not found');
         return;
       }
-      clients.set(ws, { roomId, session: sessionOf(req) });
+      clients.set(ws, { roomId, session: wsSessionOf(req) });
       ws.on('close', () => clients.delete(ws));
       ws.on('error', () => clients.delete(ws));
       // Server to client only: anything the client sends is ignored.

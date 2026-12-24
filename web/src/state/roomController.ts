@@ -37,6 +37,7 @@ export class RoomController {
     this.socket = new LiveSocket({
       url: deps.wsUrl(roomId),
       WebSocketImpl: deps.WebSocketImpl,
+      session: deps.api.session,
       delays: deps.delays,
       onOpen: () => this.sync(),
       onEvent: (e) => this.onEvent(e),

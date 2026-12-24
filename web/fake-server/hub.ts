@@ -30,7 +30,7 @@ export interface HubOptions {
   gatewayOn?: boolean;
   /** Log sink. Lines never contain keys, webhook URLs, turn tokens, sign-in codes or session ids. */
   log?: (line: string) => void;
-  /** Phase 2: /api (except health and session) and /ws need the session cookie. Default false. */
+  /** Phase 2: /api (except health and session) and /ws need a session token. Default false. */
   requireSignIn?: boolean;
   /** How long a sign-in code lasts. Default 5 minutes. */
   signInCodeMs?: number;
@@ -113,7 +113,7 @@ export class FakeHub {
   private uncommitted = new Set<string>();
   /** Sign-in code -> expiry time. Used codes are removed. Never logged. */
   private signInCodes = new Map<string, number>();
-  /** Session ids from the cookie. Never logged. */
+  /** Session tokens, in memory only: a restart ends them all. Never logged. */
   private sessions = new Set<string>();
   private recallNoticeAt = new Map<string, number>();
   readonly startedAt = new Date().toISOString();

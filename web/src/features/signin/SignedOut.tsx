@@ -22,7 +22,7 @@ export function SignedOutScreen({ failed, onCheckAgain }: { failed: AppState['si
   const [checked, setChecked] = useState(false);
   const failure = signInFailedText(failed);
 
-  // Signing in from another tab sets the cookie here too, so check again when the tab is shown.
+  // Signing in from another tab stores the token for this tab too (the storage event also reports it), so check again when the tab is shown.
   useEffect(() => {
     const on = () => {
       if (document.visibilityState === 'visible') void onCheckAgain();

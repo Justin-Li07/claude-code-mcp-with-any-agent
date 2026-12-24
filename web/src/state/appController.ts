@@ -134,6 +134,7 @@ export class AppController {
     this.socket = new LiveSocket({
       url: wsUrl,
       WebSocketImpl,
+      session: api.session,
       delays,
       onOpen: async () => {
         // Events from before this sync are older than what it fetches.
@@ -178,7 +179,7 @@ export class AppController {
 
   /**
    * Start the app. With `signInCode` (from takeSignInCode, before the router reads the hash),
-   * exchange it for the session cookie first. The code is used once and not kept.
+   * exchange it for a session token first. The code is used once and not kept.
    */
   start(opts: { signInCode?: string | null } = {}) {
     if (this.started) {
@@ -187,6 +188,7 @@ export class AppController {
       return;
     }
     this.started = true;
+    this.followOtherTabs();
     if (opts.signInCode === undefined || opts.signInCode === null) this.startWithoutCode();
     else void this.begin(opts.signInCode);
   }
@@ -196,8 +198,19 @@ export class AppController {
    * The caller has already taken the code out of the address bar.
    */
   signInFromLink(code: string) {
+    if (!this.started) this.followOtherTabs();
     this.started = true;
     void this.begin(code);
+  }
+
+  private unfollow: (() => void) | null = null;
+
+  /** Another tab signed in or out: the token in localStorage changed. */
+  private followOtherTabs() {
+    this.unfollow ??= this.api.session.onOtherTab((token) => {
+      if (!token) this.signedOut();
+      else if (this.store.get().auth !== 'signedIn') void this.recheck();
+    });
   }
 
   /** Hide the "link did not work" message. */
@@ -221,6 +234,11 @@ export class AppController {
   }
 
   private startWithoutCode() {
+    // No token: signed out, without asking the hub.
+    if (!this.api.session.get()) {
+      this.signedOut();
+      return;
+    }
     // Open the feed at once; a probe in parallel tells "signed out" apart from "hub down".
     this.socket.start();
     void this.probe();
@@ -231,6 +249,10 @@ export class AppController {
    * Screens call this from the signed-out screen after the owner opened a new link in another tab.
    */
   async recheck() {
+    if (!this.api.session.get()) {
+      this.signedOut();
+      return;
+    }
     if (await this.probe()) this.socket.start();
   }
 
@@ -272,11 +294,13 @@ export class AppController {
   }
 
   dispose() {
+    this.unfollow?.();
+    this.unfollow = null;
     this.socket.dispose();
     this.flushEvents();
   }
 
-  /** Sign this browser out (DELETE /api/session). Other tabs learn of it when their sockets close with 4401. */
+  /** Sign this browser out (DELETE /api/session) and remove the token. Other tabs follow through the storage event, and their sockets close with 4401. */
   async signOut() {
     try {
       await this.api.signOut();
