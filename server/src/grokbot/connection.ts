@@ -68,6 +68,10 @@ const MESSAGES: Record<GrokBotConnectionError, string> = {
   ngrok_failed: 'ngrok could not start the tunnel.',
 };
 
+/** The next step when ngrok gave no reason. No command line: ngrok run by hand would not have the token pasted in the app. */
+const NGROK_RETRY =
+  'Close any other ngrok window, then try again. If it keeps happening, paste your ngrok authtoken again under Grok Bot connection, or restart your computer and try once more.';
+
 export class GrokBotConnectionManager {
   private state: GrokBotConnection['state'] = 'off';
   private error: GrokBotConnection['error'] = null;
@@ -256,12 +260,11 @@ export class GrokBotConnectionManager {
 
   /** Plain words for an ngrok start that failed without a known cause, with a next step. */
   private ngrokFailedMessage(f: NgrokFailure): string {
-    const look = `To see ngrok's own message, open a Command Prompt, type  ngrok http ${this.o.port}  and press Enter (close it again afterwards).`;
     if (f.ngrokCode)
       return `ngrok stopped with its error ${f.ngrokCode}. Look it up at https://ngrok.com/docs/errors/${f.ngrokCode.toLowerCase()} , fix what it says, then try again.`;
     if (f.how === 'timeout')
-      return `ngrok started, but no public address appeared within ${Math.round((this.o.startTimeoutMs ?? 30_000) / 1000)} seconds, and ngrok reported no error. Close any other ngrok window, then try again. ${look}`;
-    return `ngrok stopped as soon as it started, without saying why. Close any other ngrok window, then try again. ${look}`;
+      return `ngrok started, but no public address appeared within ${Math.round((this.o.startTimeoutMs ?? 30_000) / 1000)} seconds, and ngrok reported no error. ${NGROK_RETRY}`;
+    return `ngrok stopped as soon as it started, without saying why. ${NGROK_RETRY}`;
   }
 
   private async doTurnOn(atStartup: boolean): Promise<void> {
@@ -358,7 +361,7 @@ export class GrokBotConnectionManager {
       const t = list?.find((x) => x.port === this.o.port);
       if (!t)
         return failed('ngrok_failed', {
-          message: `ngrok started, but its local status page did not list a public address for the Grok Bot port. Close any other ngrok window, then try again. To see ngrok's own message, open a Command Prompt, type  ngrok http ${this.o.port}  and press Enter (close it again afterwards).`,
+          message: `ngrok started, but its local status page did not list a public address for the Grok Bot port. ${NGROK_RETRY}`,
         });
       host = t.host;
       await this.gateway.close();

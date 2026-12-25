@@ -2,7 +2,8 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createServer } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GrokBotPairing, parsePaste } from '../src/grokbot/pairing.js';
 import type { Agent, GrokBotInvite, PendingGrokBot, Room } from '../src/types.js';
 import { createRoom, openSocket, startTestApp, type TestApp } from './helpers.js';
@@ -169,6 +170,56 @@ describe('adding a Grok Bot by one message', () => {
     expect((await t!.api<GrokBotInvite>('GET', '/api/grokbot/invite')).body.open).toBe(false);
   });
 
+  it('two parallel Allow requests make one agent; a failed Allow can be tried again', async () => {
+    const { hookUrl } = await start();
+    const code = codeOf((await t!.api<GrokBotInvite>('POST', '/api/grokbot/invite')).body.message!);
+    await tool('join_hub', { code, name: 'Twin', webhookUrl: hookUrl, webhookKey: 'bot-given-key-123456' });
+    const [p] = (await t!.api<PendingGrokBot[]>('GET', '/api/grokbot/pending')).body;
+    const path = `/api/grokbot/pending/${p!.id}/allow`;
+    const set = t!.secrets.set.bind(t!.secrets);
+    const spy = vi.spyOn(t!.secrets, 'set').mockRejectedValueOnce(new Error('store is locked'));
+    expect((await t!.api('POST', path, {})).status).toBe(503);
+    expect((await t!.api<PendingGrokBot[]>('GET', '/api/grokbot/pending')).body).toHaveLength(1);
+    // A slow credential store keeps the first request inside createAgent while the second arrives.
+    spy.mockImplementation(async (id, key) => {
+      await sleep(300);
+      await set(id, key);
+    });
+    const both = await Promise.all([t!.api<Agent & { error?: { code: string } }>('POST', path, {}), t!.api<Agent & { error?: { code: string } }>('POST', path, { name: 'Other name' })]);
+    expect(both.map((r) => r.status).sort()).toEqual([201, 404]);
+    expect(both.find((r) => r.status === 404)!.body.error!.code).toBe('not_found');
+    expect((await t!.api<Agent[]>('GET', '/api/agents')).body.filter((a) => a.provider === 'grokbot')).toHaveLength(1);
+    expect((await t!.api<PendingGrokBot[]>('GET', '/api/grokbot/pending')).body).toEqual([]);
+    expect(hookCalls).toBe(0);
+  });
+
+  it('parallel join_hub calls with one code add one bot, also while the URL is being checked', async () => {
+    const { hookUrl } = await start();
+    const hub = t!.app.hub;
+    const check = hub.checkGrokBotWebhook.bind(hub);
+    let fail = true;
+    vi.spyOn(hub, 'checkGrokBotWebhook').mockImplementation(async (u) => {
+      await sleep(300);
+      if (fail) throw new Error('that name did not resolve');
+      return check(u);
+    });
+    const code = codeOf((await t!.api<GrokBotInvite>('POST', '/api/grokbot/invite')).body.message!);
+    const join = (name: string, c = code) => tool('join_hub', { code: c, name, webhookUrl: hookUrl });
+    const pending = async () => (await t!.api<PendingGrokBot[]>('GET', '/api/grokbot/pending')).body;
+
+    // The check fails: nobody gets in, a wrong code meanwhile still counts, and the window stays open.
+    const failed = await Promise.all([join('A'), join('B'), join('W', 'ZZZZ-ZZZZ')]);
+    expect(failed.map((r) => r.text.split(':')[0]).sort()).toEqual(['invalid_code', 'invalid_webhook', 'pairing_closed']);
+    expect(failed[2]!.text).toMatch(/4 tries left/);
+    expect(await pending()).toEqual([]);
+
+    fail = false;
+    const both = await Promise.all([join('A'), join('B')]);
+    expect(both.filter((r) => !r.isError)).toHaveLength(1);
+    expect(both.find((r) => r.isError)!.text).toMatch(/^pairing_closed/);
+    expect(await pending()).toHaveLength(1);
+  });
+
   it('agents, turn tokens and the owner key cannot reach the routes', async () => {
     await start();
     const room = await createRoom(t!);
@@ -208,6 +259,25 @@ describe('pairing timing (unit)', () => {
     p.close();
   });
 
+  it('a window replaced during the URL check admits nobody and stays open', async () => {
+    let release = () => {};
+    const p = new GrokBotPairing({
+      connection: () => ({ on: true, serverUrl: 'https://x.example/mcp' }),
+      checkUrl: (u) => new Promise<string>((r) => (release = () => r(u))),
+      createAgent: async () => ({}) as Agent,
+      onInvite: () => {},
+      onPending: () => {},
+      onPendingDeleted: () => {},
+    });
+    const joining = p.join({ code: codeOf(p.openInvite().message!), name: 'Old', webhookUrl: 'https://g.example/h' });
+    p.openInvite();
+    release();
+    await expect(joining).rejects.toThrow(/^pairing_closed/);
+    expect(p.listPending()).toEqual([]);
+    expect(p.inviteView().open).toBe(true);
+    p.close();
+  });
+
   it('parsePaste recognises each part', () => {
     expect(parsePaste('https://grok.example/hooks/abc')).toEqual({ url: 'https://grok.example/hooks/abc', key: null, ambiguous: false });
     expect(parsePaste('Authorization: Bearer abcDEF123456')).toEqual({ url: null, key: 'abcDEF123456', ambiguous: false });
@@ -217,5 +287,45 @@ describe('pairing timing (unit)', () => {
     expect(parsePaste('https://a.example/1 https://b.example/2').ambiguous).toBe(true);
     expect(parsePaste('one two three').ambiguous).toBe(true);
     expect(parsePaste('short')).toMatchObject({ key: null, url: null });
+  });
+});
+
+describe('agents with the same name added at the same moment', () => {
+  /** A key store slow enough that both requests choose their id before either is saved. */
+  function slowKeys(): void {
+    const set = t!.secrets.set.bind(t!.secrets);
+    vi.spyOn(t!.secrets, 'set').mockImplementation(async (id, key) => {
+      await sleep(100);
+      await set(id, key);
+    });
+  }
+
+  async function expectTwo(made: { status: number; body: Agent }[], keys: string[]): Promise<void> {
+    expect(made.map((r) => r.status)).toEqual([201, 201]);
+    expect(made.map((r) => r.body.id).sort()).toEqual(['twin', 'twin-2']);
+    // Each agent has its own key.
+    for (const [i, r] of made.entries()) expect(await t!.secrets.get(r.body.id)).toBe(keys[i]);
+  }
+
+  it('two POST /api/agents both succeed with different ids', async () => {
+    const { hookUrl } = await start();
+    slowKeys();
+    const keys = ['whk_first', 'whk_second'];
+    const made = await Promise.all(keys.map((webhookKey) => t!.api<Agent>('POST', '/api/agents', { name: 'Twin', provider: 'grokbot', webhookUrl: hookUrl, webhookKey })));
+    await expectTwo(made, keys);
+  });
+
+  it('two pending bots allowed together both succeed with different ids', async () => {
+    const { hookUrl } = await start();
+    const keys = ['whk_first', 'whk_second'];
+    for (const webhookKey of keys) {
+      const code = codeOf((await t!.api<GrokBotInvite>('POST', '/api/grokbot/invite')).body.message!);
+      expect((await tool('join_hub', { code, name: 'Twin', webhookUrl: hookUrl, webhookKey })).isError).toBe(false);
+    }
+    const pending = (await t!.api<PendingGrokBot[]>('GET', '/api/grokbot/pending')).body;
+    expect(pending).toHaveLength(2);
+    slowKeys();
+    const made = await Promise.all(pending.map((p) => t!.api<Agent>('POST', `/api/grokbot/pending/${p.id}/allow`, {})));
+    await expectTwo(made, keys);
   });
 });
