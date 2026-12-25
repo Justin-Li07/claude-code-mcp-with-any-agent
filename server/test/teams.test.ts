@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppOptions } from '../src/app.js';
 import type { Agent, Approval, ApprovalDiff, Message, Room } from '../src/types.js';
@@ -42,6 +43,30 @@ async function call(c: Client, name: string, args: Record<string, unknown> = {})
 const room = async (id: string) => (await t!.api<Room[]>('GET', '/api/rooms')).body.find((r) => r.id === id)!;
 
 describe('teams', () => {
+  it('gives each team its leadId, also for a team saved before the field existed', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lead-'));
+    dirs.push(dir);
+    const dbFile = path.join(dir, 'hub.sqlite');
+    await start({ dataDir: dir });
+    const parent = await createRoom(t!);
+    const owner = await connect(t!.ownerKey);
+    const r = await call(owner, 'start_team', { roomId: parent.id, name: 'Led', goal: 'x', members: [{ agentId: 'mock-b' }, { agentId: 'mock-a' }] });
+    expect(r.json.team.leadId).toBe('mock-b');
+    const id = r.json.id as string;
+    await idle(t!, id);
+    expect((await room(id)).team!.leadId).toBe('mock-b');
+    expect((await room(parent.id)).team).toBeNull();
+
+    await clients.pop()!.close();
+    await t!.close();
+    t = undefined;
+    const db = new Database(dbFile);
+    db.prepare("UPDATE rooms SET team = json_remove(team, '$.leadId') WHERE id = ?").run(id);
+    db.close();
+    await start({ dataDir: dir });
+    expect((await room(id)).team!.leadId).toBe('mock-b');
+  });
+
   it('an owner-key client starts a team with a helper, and finishes it with its finishKey', async () => {
     await start();
     const parent = await createRoom(t!, { name: 'Parent' });
@@ -55,7 +80,7 @@ describe('teams', () => {
     expect(r.isError, r.text).toBe(false);
     const team = r.json as Room & { finishKey: string };
     expect(team.finishKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(team.team).toMatchObject({ parentRoomId: parent.id, goal: '[mock:say on it]', startedBy: { id: null, name: 'tester (MCP)' }, branch: null, turnLimit: 8, summary: null });
+    expect(team.team).toMatchObject({ parentRoomId: parent.id, goal: '[mock:say on it]', startedBy: { id: null, name: 'tester (MCP)' }, leadId: 'mock-a', branch: null, turnLimit: 8, summary: null });
     const helper = (await t!.api<Agent[]>('GET', '/api/agents')).body.find((a) => a.name === 'Helper')!;
     expect(helper.teamRoomId).toBe(team.id);
     expect(team.agentIds).toEqual(['mock-a', helper.id]);

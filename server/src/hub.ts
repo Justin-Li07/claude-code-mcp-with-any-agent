@@ -288,6 +288,8 @@ function roomNameField(v: unknown): string {
 export class Hub extends EventEmitter {
   readonly store: Store;
   private readonly secrets: SecretStore;
+  /** Ids chosen for agents that are not saved yet. */
+  private readonly reservedAgentIds = new Set<string>();
   private readonly drivers: Partial<Record<Provider, Driver>>;
   private readonly dataDir: string;
   private readonly mockAgents: boolean;
@@ -726,7 +728,7 @@ export class Hub extends EventEmitter {
       recall: parent.recall,
       shareToGitHub: parent.shareToGitHub,
       webAccess: parent.webAccess,
-      team: { parentRoomId: parentId, goal, startedBy, branch: worktree?.branch ?? null, turnLimit, status: 'waiting', summary: null },
+      team: { parentRoomId: parentId, goal, startedBy, leadId: agentIds[0]!, branch: worktree?.branch ?? null, turnLimit, status: 'waiting', summary: null },
     };
     let finishKey: string | undefined;
     if (caller.kind === 'owner') finishKey = randomBytes(32).toString('base64url');
@@ -1959,7 +1961,7 @@ export class Hub extends EventEmitter {
 
   private makeAgentId(name: string, provider: Provider): string {
     const base = slugify(name) || provider;
-    const taken = (id: string) => id === 'all' || this.store.agentIdUsed(id);
+    const taken = (id: string) => id === 'all' || this.reservedAgentIds.has(id) || this.store.agentIdUsed(id);
     if (!taken(base)) return base;
     for (let n = 2; ; n++) {
       const id = `${base}-${n}`;
@@ -2024,15 +2026,21 @@ export class Hub extends EventEmitter {
       throw new HubError(400, 'invalid_webhook', 'webhookUrl and webhookKey are only for Grok Bots');
     }
     const id = this.makeAgentId(name, provider);
-    if (key) {
-      try {
-        await this.secrets.set(id, key);
-      } catch (err) {
-        throw new HubError(503, 'credential_store_unavailable', (err as Error).message);
+    // Held while the key is saved, so an agent added at the same moment gets another id.
+    this.reservedAgentIds.add(id);
+    try {
+      if (key) {
+        try {
+          await this.secrets.set(id, key);
+        } catch (err) {
+          throw new HubError(503, 'credential_store_unavailable', (err as Error).message);
+        }
+        this.keyState.set(id, { has: true, error: null });
       }
-      this.keyState.set(id, { has: true, error: null });
+      this.store.insertAgent({ id, name, provider, model, instructions, webhookUrl, teamRoomId: null, createdAt: nowIso() });
+    } finally {
+      this.reservedAgentIds.delete(id);
     }
-    this.store.insertAgent({ id, name, provider, model, instructions, webhookUrl, teamRoomId: null, createdAt: nowIso() });
     this.emitAgent(id);
     this.emitOptionsIfChanged();
     return this.getAgent(id)!;

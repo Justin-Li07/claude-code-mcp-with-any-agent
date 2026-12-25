@@ -23,6 +23,8 @@ export interface Team {
   goal: string;
   /** id is null when an MCP client with the owner key started it. */
   startedBy: { id: string | null; name: string };
+  /** The agent that leads the team: deleting it stops an unfinished team. Not always startedBy. */
+  leadId: string | null;
   branch: string | null;
   turnLimit: number;
   status: 'waiting' | 'working' | 'paused' | 'finished' | 'stopped';
