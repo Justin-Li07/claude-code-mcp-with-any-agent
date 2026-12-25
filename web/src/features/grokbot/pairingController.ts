@@ -83,7 +83,7 @@ export interface PairingViewState {
   dropped: string | null;
 }
 
-const NOT_WAITING = 'This bot is no longer waiting: it was turned away, its request expired after 24 hours, or the app restarted.';
+const NOT_WAITING = 'This bot is no longer waiting: it was already allowed or turned away, its request expired after 24 hours, or the app restarted.';
 
 /** Plain words for the one box. Never repeats what was pasted. */
 export function pasteErrorText(err: unknown): string {

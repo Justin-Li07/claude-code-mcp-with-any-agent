@@ -25,7 +25,7 @@ describe('buildRoomGroups', () => {
       id: 't',
       name: 'Team',
       projectPath: 'C:\\code\\shop',
-      team: { parentRoomId: 'a', goal: '', startedBy: { id: 'claude', name: 'Claude' }, branch: null, turnLimit: 8, status: 'working', summary: null },
+      team: { parentRoomId: 'a', goal: '', startedBy: { id: 'claude', name: 'Claude' }, leadId: 'claude', branch: null, turnLimit: 8, status: 'working', summary: null },
     });
     const g = buildRoomGroups([...rooms, team]);
     const shop = g.find((x) => x.label === 'shop')!;

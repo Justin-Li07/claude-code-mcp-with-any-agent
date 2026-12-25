@@ -642,12 +642,12 @@ describe('ngrok sign-in in the app (contract v1.21)', () => {
   });
 });
 
-describe('hub messages from server 4fe0e5f, shown as they are', () => {
+describe('hub ngrok messages (server 29518c2), shown as they are', () => {
   const MESSAGES = [
     'ngrok stopped with its error ERR_NGROK_108. Look it up at https://ngrok.com/docs/errors/err_ngrok_108 , fix what it says, then try again.',
-    "ngrok started, but no public address appeared within 30 seconds, and ngrok reported no error. Close any other ngrok window, then try again. To see ngrok's own message, open a Command Prompt, type  ngrok http 4318  and press Enter (close it again afterwards).",
-    "ngrok stopped as soon as it started, without saying why. Close any other ngrok window, then try again. To see ngrok's own message, open a Command Prompt, type  ngrok http 4318  and press Enter (close it again afterwards).",
-    "ngrok started, but its local status page did not list a public address for the Grok Bot port. Close any other ngrok window, then try again. To see ngrok's own message, open a Command Prompt, type  ngrok http 4318  and press Enter (close it again afterwards).",
+    "ngrok started, but no public address appeared within 30 seconds, and ngrok reported no error. Close any other ngrok window, then try again. If it keeps happening, paste your ngrok authtoken again under Grok Bot connection, or restart your computer and try once more.",
+    "ngrok stopped as soon as it started, without saying why. Close any other ngrok window, then try again. If it keeps happening, paste your ngrok authtoken again under Grok Bot connection, or restart your computer and try once more.",
+    "ngrok started, but its local status page did not list a public address for the Grok Bot port. Close any other ngrok window, then try again. If it keeps happening, paste your ngrok authtoken again under Grok Bot connection, or restart your computer and try once more.",
   ];
   it.each(MESSAGES)('ngrok_failed shows the whole message, with no advice that contradicts it: %s', async (message) => {
     setup(conn({ state: 'failed', error: { code: 'ngrok_failed', message } }));
@@ -655,7 +655,22 @@ describe('hub messages from server 4fe0e5f, shown as they are', () => {
     expect(alert.textContent!.replace(/\s+/g, ' ')).toContain(message.replace(/\s+/g, ' '));
     expect(alert).toHaveTextContent('Do what the message above says, then press Try again.');
     expect(alert).not.toHaveTextContent(/restart the computer/i);
-    expect(alert.querySelector('a')).toBeNull();
+    // The only words that send the owner back to the token are followed by the box for it.
+    const asks = message.includes('paste your ngrok authtoken again');
+    expect(screen.queryByLabelText(/paste it here/) !== null).toBe(asks);
+    expect(alert.querySelector('a') !== null).toBe(asks);
+  });
+
+  it('the box offered by those words is the hidden one, headed as pasting again', async () => {
+    setup(conn({ state: 'failed', hasNgrokToken: true, error: { code: 'ngrok_failed', message: MESSAGES[1]! } }));
+    expect(await screen.findByText('Paste your ngrok token again')).toBeInTheDocument();
+    expect(screen.getByLabelText(/paste it here/)).toHaveAttribute('type', 'password');
+  });
+
+  it('no token box when the connection is set up outside the app', async () => {
+    setup(conn({ state: 'failed', setBy: 'environment', error: { code: 'ngrok_failed', message: MESSAGES[1]! } }));
+    await screen.findAllByRole('alert');
+    expect(screen.queryByLabelText(/paste it here/)).toBeNull();
   });
 
   it('ngrok_missing because of NGROK_PATH shows the hub words and no Microsoft Store button', async () => {

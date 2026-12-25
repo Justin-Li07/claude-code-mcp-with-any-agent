@@ -98,6 +98,7 @@ export function buildPhase2Seed(h: Phase2SeedHelpers): Phase2Seed {
       parentRoomId: parentId,
       goal,
       startedBy: { id: 'claude', name: 'Claude' },
+      leadId: 'claude',
       branch: `team/${id.replace(/^team-/, '')}-${hex(id).slice(0, 6)}`,
       turnLimit: 8,
       status,
