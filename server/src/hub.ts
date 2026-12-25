@@ -41,7 +41,7 @@ import { HubError } from './types.js';
 import { checkWebhookUrl } from './webhook-url.js';
 import type { TeamPromptInfo } from './prompt.js';
 import { teamRemote } from './teams/remote.js';
-import { changedFiles, commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, pushTeamCommit, headContains, redactCredentials, remoteBranchHasCommit, TeamSharingError } from './teams/sharing.js';
+import { changedFiles, commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, mergeLeftNothing, pushTeamCommit, headContains, redactCredentials, remoteBranchHasCommit, TeamSharingError } from './teams/sharing.js';
 import { createTeamWorktree, findTeamGitDirs, getTeamWorktreeStatus, inspectProject, isTeamWorktreeError, projectContains, removeTeamWorktree, sessionWork, teamHead, worktreeFingerprint, type TeamGitDirs } from './teams/worktrees.js';
 
 export const DEFAULT_TURN_LIMIT = 8;
@@ -272,6 +272,13 @@ interface UnreviewedCommit {
   /** The worktree's commit before and after the merge, to list its files again. */
   before?: string;
   after?: string;
+  /**
+   * Worktrees a merge of this commit was started in and not finished: they count as containing it.
+   * Written before Git changes a file, so a crash in between leaves the hold in place.
+   */
+  merging?: string[];
+  /** False until a first merge of it finished. Missing in older records: finished. */
+  merged?: boolean;
 }
 
 /** A push whose result the hub could not confirm: the commit may or may not be on the remote. */
@@ -1072,6 +1079,8 @@ export class Hub extends EventEmitter {
     let open: () => void = () => {};
     const gate: MergeGate = { folder: folderKey(git.root), over: new Promise((r) => (open = r)) };
     let ended: RunningTurn[] = [];
+    let recorded = false;
+    const pending = { roomId: room.id, mergedBy: agentId, branch, commit, at: nowIso() };
     try {
       const r = await mergeBotBranchGit({
         git,
@@ -1090,16 +1099,19 @@ export class Hub extends EventEmitter {
           if (this.shutDown || !this.store.getRoom(room.id) || ended.some((t) => t.cancelled) || (afk && afk.status !== 'running'))
             throw new HubError(409, 'room_stopped', 'The room was stopped before the merge. Nothing was merged');
         },
+        // Until a local agent reviews this code, every turn whose worktree contains this commit, in
+        // any room or team, is held. The commit is tracked, not the room, and it is recorded before
+        // Git changes a file, so a crash or a failed step after the merge cannot lose it.
+        merging: () => {
+          this.mergeStarted({ commit, commonDir: git.commonDir, branch, mergedBy: agentId, roomId: room.id, at: pending.at }, git.root);
+          recorded = true;
+          if (afk?.status === 'running') {
+            afk.pendingReviews.push(pending);
+            this.saveAfk(afk);
+          }
+        },
       });
-      // Until a local agent reviews this code, every turn whose worktree contains this commit, in
-      // any room or team, gets no allowed commands. The commit is tracked, not the room.
-      if (r.merged) {
-        this.addUnreviewed({ commit, commonDir: git.commonDir, branch, mergedBy: agentId, roomId: room.id, at: nowIso(), before: r.before, after: r.after });
-        if (afk && afk.status === 'running') {
-          afk.pendingReviews.push({ roomId: room.id, mergedBy: agentId, branch, commit, at: nowIso() });
-          this.saveAfk(afk);
-        }
-      }
+      if (r.merged) this.mergeFinished(commit, git.root, r.before, r.after);
       const files = listed(r.files);
       const review = files.filter((f) => f.review);
       // Branch and file names come from the bot, so the system message gives only counts.
@@ -1113,9 +1125,19 @@ export class Hub extends EventEmitter {
     } catch (err) {
       const e = err instanceof TeamSharingError ? new HubError(409, err.code, err.message) : err;
       if (err instanceof TeamSharingError) this.afkGitProblem(room.id, err.code, 'fetch');
+      // The record goes only when Git shows that nothing of the merge is left. After a timeout Git
+      // may still be stopping, so it stays then.
+      const clean = recorded && !(err instanceof TeamSharingError && err.code === 'timeout') && !this.shutDown && (await mergeLeftNothing(git, commit));
+      if (clean && !this.shutDown) {
+        this.mergeUndone(commit, git.root);
+        if (afk) {
+          afk.pendingReviews = afk.pendingReviews.filter((p) => p !== pending);
+          this.saveAfk(afk);
+        }
+      }
       // The turn that asked is over, so the room hears why. Only the hub's own code, no bot text.
       if (ended.length && !this.shutDown && this.store.getRoom(room.id))
-        this.postSystem(room.id, `The Grok Bot branch at commit ${commit} was not merged (${e instanceof HubError ? e.code : 'internal_error'}).`);
+        this.postSystem(room.id, `The Grok Bot branch at commit ${commit} ${recorded && !clean ? 'may be merged only in part' : 'was not merged'} (${e instanceof HubError ? e.code : 'internal_error'}).${recorded && !clean ? ' Its worktree needs a review with record_review before anything is run there.' : ''}`);
       throw e;
     } finally {
       this.merges.delete(gate);
@@ -1639,10 +1661,28 @@ export class Hub extends EventEmitter {
     this.store.setMeta(UNREVIEWED_KEY, JSON.stringify(list));
   }
 
-  private addUnreviewed(u: UnreviewedCommit): void {
-    const list = this.unreviewed().filter((x) => x.commit !== u.commit);
-    list.push(u);
+  /** Records a commit right before Git merges it into the worktree `root`. */
+  private mergeStarted(u: UnreviewedCommit, root: string): void {
+    const list = this.unreviewed();
+    const old = list.find((x) => x.commit === u.commit);
+    if (old) {
+      old.merged ??= true;
+      old.merging = [...(old.merging ?? []), root];
+    } else list.push({ ...u, merged: false, merging: [root] });
     this.saveUnreviewed(list);
+  }
+
+  private mergeFinished(commit: string, root: string, before: string, after: string): void {
+    const list = this.unreviewed();
+    for (const x of list) if (x.commit === commit) Object.assign(x, { merged: true, before, after, merging: (x.merging ?? []).filter((r) => r !== root) });
+    this.saveUnreviewed(list);
+  }
+
+  /** The merge into `root` failed and left nothing. Another worktree's record of the commit stays. */
+  private mergeUndone(commit: string, root: string): void {
+    const list = this.unreviewed();
+    for (const x of list) if (x.commit === commit) x.merging = (x.merging ?? []).filter((r) => r !== root);
+    this.saveUnreviewed(list.filter((x) => x.commit !== commit || x.merged !== false || x.merging!.length > 0));
   }
 
   /** The worktree a room's turns run in: an AFK session's, or a team's. */
@@ -1654,13 +1694,13 @@ export class Hub extends EventEmitter {
     return null;
   }
 
-  /** The unreviewed commits a worktree's HEAD contains. Throws if that cannot be read. */
+  /** The unreviewed commits a worktree's HEAD contains, or that a merge there began to bring in. Throws if that cannot be read. */
   private async unreviewedIn(git: TeamGitDirs): Promise<UnreviewedCommit[]> {
     const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
     const list = this.unreviewed().filter((u) => same(u.commonDir, git.commonDir));
     if (!list.length) return [];
     const found = new Set(await headContains(git, list.map((u) => u.commit)));
-    return list.filter((u) => found.has(u.commit));
+    return list.filter((u) => found.has(u.commit) || u.merging?.some((r) => same(r, git.root)));
   }
 
   /** The unreviewed commits in the folder a room's turns work in. Throws if that cannot be read. */

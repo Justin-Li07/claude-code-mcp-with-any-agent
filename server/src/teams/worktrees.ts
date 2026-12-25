@@ -926,6 +926,10 @@ export async function projectContains(projectPath: string, commits: { commit: st
   const found: string[] = [];
   for (const { commit, commonDir } of commits) {
     if (!SHA_PATTERN.test(commit) || !samePath((await realpathOrNull(commonDir)) ?? commonDir, common)) continue;
+    // A commit that is not in the repository gives exit code 1 and no message; the rest is an error.
+    const there = await runGit(info.root, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`]);
+    if (there.code === 1 && there.stderr.trim() === '') continue;
+    if (there.code !== 0) throw new TeamWorktreeError('git_failed', `Git could not look up commit ${commit}: ${there.stderr.trim()}`);
     const result = await runGit(info.root, ['merge-base', '--is-ancestor', commit, 'HEAD']);
     if (result.code === 0) found.push(commit);
     else if (result.code !== 1) throw new TeamWorktreeError('git_failed', `git merge-base failed: ${result.stderr.trim()}`);

@@ -3,7 +3,7 @@
 // so no allowed command runs on unreviewed Grok Bot code in that turn either. Mock agents and
 // local bare repositories only.
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -380,5 +380,92 @@ describe('F1: the hold lasts until a review, not until the session ends', () => 
     expect(await nextTurn(noProject.id, '@mock-a four')).toMatchObject({ reviewHold: false });
     expect((await call(lead, 'record_review', { roomId: room.id, summary: 'fine' })).json).toEqual({ ok: true, commits: [sha] });
     expect(await nextTurn(room.id, '@mock-a five')).toMatchObject({ reviewHold: false });
+  });
+});
+
+describe('F3: the commit is recorded before Git merges it', () => {
+  const recorded = () => (JSON.parse(t!.app.store.getMeta('unreviewed_grokbot_commits') ?? '[]') as { commit: string }[]).map((u) => u.commit);
+
+  it('it is on record while the merge runs, and a hub that dies then still holds the worktree', async () => {
+    const { project, room, first } = await session(['npm test']);
+    const hub = hubOf();
+    // The hub "dies" right after the merge: neither the finish nor the clean-up runs.
+    const seen: { before: boolean; onRecord: string[] }[] = [];
+    const started = hub.mergeStarted.bind(hub);
+    hub.mergeStarted = (...a: unknown[]) => {
+      started(...a);
+      seen.push({ before: !existsSync(path.join(first.cwd, 'bot.js')), onRecord: recorded() });
+    };
+    hub.mergeFinished = () => {
+      throw new Error('gone');
+    };
+    const lead = await connect(hub.issueTurnToken('mock-a', room.id));
+    const sha = botCommit(project);
+    expect((await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: sha })).isError).toBe(true);
+    expect(seen).toEqual([{ before: true, onRecord: [sha] }]);
+    expect(existsSync(path.join(first.cwd, 'bot.js'))).toBe(true);
+    expect(recorded()).toEqual([sha]);
+    const next = await until(() => t!.app.mock!.inputs.filter((i) => i.roomId === room.id)[1], 10_000);
+    expect(next).toMatchObject({ reviewHold: true, allowedCommands: [] });
+  });
+
+  it('a worktree left half merged is held although its HEAD does not contain the commit, and a review clears it', async () => {
+    const { project, room, s } = await session(['npm test']);
+    const hub = hubOf();
+    const sha = botCommit(project);
+    const { git: dirs } = hub.afkRunning.get(room.id);
+    hub.mergeStarted({ commit: sha, commonDir: dirs.commonDir, branch: 'grokbot/bot/feature', mergedBy: 'mock-a', roomId: room.id, at: s.startedAt }, dirs.root);
+    expect(await hub.reviewHoldFor(t!.app.store.getRoom(room.id))).toBe(true);
+    const a = await connect(hub.issueTurnToken('mock-a', room.id));
+    expect((await call(a, 'record_review', { summary: 'looked' })).json).toEqual({ ok: true, commits: [sha] });
+    expect(recorded()).toEqual([]);
+  });
+
+  it('a conflict that Git undid clears the record, and one it did not undo keeps it', async () => {
+    const { project, room, first } = await session(['npm test']);
+    const sha = botCommit(project);
+    writeFileSync(path.join(first.cwd, 'package.json'), '{ "scripts": { "test": "echo ours" } }\n');
+    git(first.cwd, 'commit', '-q', '-am', 'ours');
+    const lead = await connect(hubOf().issueTurnToken('mock-a', room.id));
+    const r = await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: sha });
+    expect(r.text).toContain('merge_conflict');
+    expect(recorded()).toEqual([]);
+    const next = await until(() => t!.app.mock!.inputs.filter((i) => i.roomId === room.id)[1], 10_000);
+    expect(next).toMatchObject({ reviewHold: false, allowedCommands: ['npm test'] });
+    expect((await messages(t!, room.id)).some((m) => m.text.includes('was not merged (merge_conflict)'))).toBe(true);
+    // The same failure, but Git leaves its merge in place.
+    const undone = hubOf().mergeUndone;
+    hubOf().mergeUndone = () => {
+      throw new Error('must not be called');
+    };
+    const started = hubOf().mergeStarted.bind(hubOf());
+    hubOf().mergeStarted = (...a: unknown[]) => {
+      started(...a);
+      writeFileSync(path.join(first.cwd, 'left-over.txt'), 'x'); // the worktree is not clean afterwards
+    };
+    expect((await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: sha })).isError).toBe(true);
+    expect(recorded()).toEqual([sha]);
+    hubOf().mergeUndone = undone;
+    expect(await hubOf().reviewHoldFor(t!.app.store.getRoom(room.id))).toBe(true);
+  });
+});
+
+describe('F4: a Git error is not "no"', () => {
+  it('holds when a recorded commit cannot be read, and not when it is simply not there', async () => {
+    const { project, room } = await session(['npm test']);
+    const hub = hubOf();
+    const sha = botCommit(project);
+    const { git: dirs } = hub.afkRunning.get(room.id);
+    const plain = await createRoom(t!, { name: 'Plain', projectPath: project, access: 'edit', agentIds: ['mock-b'] });
+    const held = async (id: string) => hub.reviewHoldFor(t!.app.store.getRoom(id));
+    const record = (commit: string) => hub.saveUnreviewed([{ commit, commonDir: dirs.commonDir, branch: 'grokbot/bot/feature', mergedBy: 'mock-a', roomId: 'r', at: '' }]);
+    for (const c of ['1'.repeat(40), sha]) {
+      record(c);
+      expect([await held(room.id), await held(plain.id)]).toEqual([false, false]);
+    }
+    const object = path.join(dirs.commonDir, 'objects', sha.slice(0, 2), sha.slice(2));
+    chmodSync(object, 0o644);
+    writeFileSync(object, 'junk');
+    expect([await held(room.id), await held(plain.id)]).toEqual([true, true]);
   });
 });

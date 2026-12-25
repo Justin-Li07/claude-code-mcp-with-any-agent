@@ -167,6 +167,8 @@ export interface MergeTarget {
    * turns in the worktree here. If it throws, nothing is merged.
    */
   beforeMerge?: () => Promise<void>;
+  /** Called after the last check, with nothing between it and `git merge`: the hub records the commit. */
+  merging?: () => void;
 }
 
 export type ReviewCategory = 'agent_config' | 'script' | 'package' | 'ci' | 'git_config';
@@ -784,8 +786,13 @@ async function readRemoteState(cwd: TeamGitDirs, url: string): Promise<RemoteSta
   return { url, heads, defaultHead, localTips };
 }
 
+/** Whether the repository has the commit. Throws on a Git error, which is not the same as "no". */
 async function hasCommit(cwd: TeamGitDirs, sha: string): Promise<boolean> {
-  return (await run(cwd, ['cat-file', '-e', `${sha}^{commit}`])).code === 0;
+  const result = await run(cwd, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]);
+  if (result.code === 0) return true;
+  // A commit that is not there gives exit code 1 and no message.
+  if (result.code === 1 && result.stderr.trim() === '') return false;
+  throw new TeamSharingError('git_failed', `Git could not look up commit ${sha}: ${result.stderr.trim()}`);
 }
 
 async function requireCommit(cwd: TeamGitDirs, sha: string): Promise<void> {
@@ -1054,6 +1061,22 @@ export async function remoteBranchHasCommit(target: RemoteTarget): Promise<boole
 
 const CATEGORY_ORDER: ReviewCategory[] = ['agent_config', 'script', 'package', 'ci', 'git_config'];
 
+/**
+ * Whether a failed merge of `commit` left nothing behind: HEAD does not contain it, no merge is in
+ * progress and no file is changed. False when that cannot be told.
+ */
+export async function mergeLeftNothing(target: TeamGitDirs, commit: string): Promise<boolean> {
+  try {
+    const t = await requireTeamGit(target);
+    if ((await headContains(t, [commit])).length) return false;
+    const inMerge = await run(t, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
+    if (inMerge.code !== 1 || inMerge.stderr.trim() !== '') return false;
+    return (await git(t, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=no', '--ignore-submodules=all'])) === '';
+  } catch {
+    return false;
+  }
+}
+
 /** Files to review before running anything after a merge. */
 export function reviewCategory(file: string, mode = ''): ReviewCategory | null {
   const f = file.replace(/\\/g, '/');
@@ -1149,6 +1172,7 @@ export async function mergeBotBranch(target: MergeTarget): Promise<MergeResult> 
       throw new TeamSharingError('merge_failed', 'The team branch moved while the merge was prepared; nothing was merged. Try again.');
   }
 
+  target.merging?.();
   const message = `Merge ${branch} (${commit})`;
   const result = await run(
     wt.t,
