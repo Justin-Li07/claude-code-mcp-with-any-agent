@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.30)
+# Backend/frontend contract (v1.31)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -637,16 +637,16 @@ interface AfkReportEntry {
   - Gemini CLI and Grok CLI match by prefix or not at all, so they get none.
 - Code from a Grok Bot branch must be reviewed by a local agent before any allowed command runs on it. The hub tracks the commits, not rooms:
   - Each commit merged by `merge_bot_branch` is recorded as unreviewed, in the hub's database, so the record survives a restart and outlives the session.
-  - Just before each turn starts in the session's room or one of its teams, the hub checks whether that worktree's HEAD contains an unreviewed Grok Bot commit, however it got there: merged there, a team branched from a commit that contains it, a team branch merged back, or a nested merge. If it does, or if the hub cannot tell (for example the worktree cannot be read), the turn gets no `allowedCommands`, and Codex runs there with its read-only sandbox.
+  - The hold lasts until a review is recorded, not until the session ends (v1.31). Just before each turn starts, in every room and team, during a session or not, the hub checks whether the HEAD of the folder it works in contains an unreviewed Grok Bot commit, however it got there: merged there, a team branched from a commit that contains it, a team branch merged back, a nested merge, or the owner merging the branch into the project's own checkout. If it does, or if the hub cannot tell (for example the worktree cannot be read), the turn gets no `allowedCommands`, Codex runs there with its read-only sandbox, and the agent is told not to run the code. A room whose folder is in no Git repository, or without a `projectPath`, is never held.
   - A turn already running got its commands before the merge. So `merge_bot_branch` first fetches and checks everything; then, before Git changes any file (v1.30), the hub ends every local agent's turn working in that worktree, the calling one included, and waits until the turn's CLI and the programs it started are gone. A system message says so, and the same agent gets a new turn that answers that message after the merge. If they are not gone within 30 seconds, or (on Windows) another program still has the worktree as its working folder, nothing is merged: `turn_still_running`. If the room is stopped meanwhile, nothing is merged: `room_stopped`. A team that loses its turn this way is not paused.
   - While the merge runs, no turn starts in that worktree, and a second merge into it returns `merge_running`. A turn that waited, or whose check was running when a merge began, checks for unreviewed code again before it starts (v1.30).
-  - `record_review` must come from a local agent, not a Grok Bot, during a turn in a room whose worktree contains the code; a member of a team can review it in the team's room. It clears exactly the unreviewed commits that worktree's HEAD contains at that moment, and returns them as `{ ok: true, commits }`. A later Grok Bot commit needs its own review. With none there it returns `no_review_needed`, and if the worktree cannot be read, `review_unknown`, recording nothing.
+  - `record_review` must come from a local agent, not a Grok Bot, during a turn in a room whose folder contains the code, in an AFK session or not (v1.31); a member of a team can review it in the team's room. It clears exactly the unreviewed commits that worktree's HEAD contains at that moment, and returns them as `{ ok: true, commits }`. A later Grok Bot commit needs its own review. With none there it returns `no_review_needed`, and if the worktree cannot be read, `review_unknown`, recording nothing. After the session has ended, its report is not changed; the review is a system message in the room.
   - The report lists each review and each commit still unreviewed. Modes that skip all permission checks are still never used.
 - When something needs the owner, agents record it with `afk_note` (`question`), make a reasonable choice if it is easy to undo, and carry on with other work. A blocked command is recorded with `afk_note` (`blocked`), and the agents try another way.
 
 ### MCP tools during a session
 
-All take an optional `roomId` (default: the turn's room) and work only during a turn in the session's room or one of its teams, unless noted. Errors: `not_in_afk` if no session is running there, and `not_an_agent` for an MCP client with the owner key, which is never in a turn.
+All take an optional `roomId` (default: the turn's room) and work only during a turn in the session's room or one of its teams, except `record_review`, which works in any room whose folder contains unreviewed Grok Bot code (v1.31). Errors: `not_in_afk` if no session is running there, and `not_an_agent` for an MCP client with the owner key, which is never in a turn.
 
 | Tool | Arguments | Who | Result |
 | --- | --- | --- | --- |

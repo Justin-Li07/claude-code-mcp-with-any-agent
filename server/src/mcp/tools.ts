@@ -518,8 +518,8 @@ export function registerTools(server: McpServer, backend: McpBackend, caller: Ca
     {
       title: 'Record a review of merged Grok Bot code',
       description:
-        'During an AFK session, for a local agent: after merge_bot_branch, review the merged files (scripts, package files and CI files first) and record what you checked. ' +
-        "Until then, turns in that worktree get none of the session's allowed commands. 1 to 5,000 characters.",
+        'For a local agent, during an AFK session or not: after merge_bot_branch, review the merged files (agent settings, scripts, package files and CI files first) and record what you checked. ' +
+        "Until then, turns in any folder that contains the code get none of the session's allowed commands, and Codex is read-only there. 1 to 5,000 characters.",
       inputSchema: { roomId: afkRoom, summary: z.string().describe('What you reviewed and what you found, 1 to 5,000 characters.') },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },

@@ -22,7 +22,7 @@
 import { showInvisible as vis } from '../names.js';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { promises as fs, rmdirSync, statSync } from 'node:fs';
+import { existsSync, promises as fs, rmdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -907,6 +907,30 @@ export async function findTeamGitDirs(projectPath: string, worktreeRoot: string)
     }
   }
   return null;
+}
+
+/**
+ * Which of these commits the HEAD of a project folder contains, for a room that works in the
+ * owner's own checkout. Commits of other repositories are left out, and a folder in no repository
+ * has none. Throws if the answer cannot be found, so the caller can hold.
+ */
+export async function projectContains(projectPath: string, commits: { commit: string; commonDir: string }[]): Promise<string[]> {
+  const info = await getRepoInfo(projectPath);
+  if (!info) {
+    for (let dir = path.resolve(projectPath); ; dir = path.dirname(dir)) {
+      if (existsSync(path.join(dir, '.git'))) throw new TeamWorktreeError('git_failed', `Git could not read the repository at ${dir}.`);
+      if (path.dirname(dir) === dir) return [];
+    }
+  }
+  const common = (await realpathOrNull(info.commonDir)) ?? info.commonDir;
+  const found: string[] = [];
+  for (const { commit, commonDir } of commits) {
+    if (!SHA_PATTERN.test(commit) || !samePath((await realpathOrNull(commonDir)) ?? commonDir, common)) continue;
+    const result = await runGit(info.root, ['merge-base', '--is-ancestor', commit, 'HEAD']);
+    if (result.code === 0) found.push(commit);
+    else if (result.code !== 1) throw new TeamWorktreeError('git_failed', `git merge-base failed: ${result.stderr.trim()}`);
+  }
+  return found;
 }
 
 // ---------------------------------------------------------------------------

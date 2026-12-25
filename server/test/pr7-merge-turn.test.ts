@@ -329,3 +329,56 @@ describe('N3: no turn starts on a check that is older than a merge', () => {
     expect(next).toMatchObject({ reviewHold: true, allowedCommands: [] });
   });
 });
+
+describe('F1: the hold lasts until a review, not until the session ends', () => {
+  const say = (roomId: string, text: string) => t!.api('POST', `/api/rooms/${roomId}/messages`, { text });
+  const nextTurn = async (roomId: string, text: string) => {
+    const before = t!.app.mock!.inputs.length;
+    await say(roomId, text);
+    return until(() => t!.app.mock!.inputs.slice(before).find((i) => i.roomId === roomId && i.trigger.text === text), 20_000);
+  };
+
+  it('a session team that carries on after finish_afk is held, and can review then', async () => {
+    const { project, room } = await session(['npm test']);
+    const lead = await connect(hubOf().issueTurnToken('mock-a', room.id));
+    const team = (await call(lead, 'start_team', { name: 'team', goal: '[mock:slow]', members: [{ agentId: 'mock-b' }] })).json as Room;
+    await until(() => t!.app.mock!.inputs.find((i) => i.roomId === team.id), 20_000);
+    const member = await connect(hubOf().issueTurnToken('mock-b', team.id));
+    const sha = botCommit(project);
+    expect((await call(member, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: sha })).json).toMatchObject({ merged: true });
+    expect((await call(lead, 'finish_afk', { report: 'done' })).json).toMatchObject({ status: 'finished' });
+    hubOf().runtimes.get(team.id).running?.abort.abort();
+    const held = await nextTurn(team.id, '@mock-b carry on [mock:slow]');
+    expect(held).toMatchObject({ reviewHold: true, allowedCommands: [] });
+    expect(held.prompt).toContain('no local agent has reviewed yet');
+    expect((await call(member, 'record_review', { summary: 'read every file' })).json).toEqual({ ok: true, commits: [sha] });
+    hubOf().runtimes.get(team.id).running?.abort.abort();
+    expect(await nextTurn(team.id, '@mock-b go on [mock:slow]')).toMatchObject({ reviewHold: false });
+    expect(await call(member, 'record_review', { summary: 'again' })).toMatchObject({ isError: true });
+  });
+
+  it('an ordinary team is held too, and so is a room whose own checkout got the code; another project is not', async () => {
+    t = await startTestApp({ allowNonGitHubRemotes: true });
+    const project = repo();
+    const room = await createRoom(t, { name: 'Plain', projectPath: project, access: 'edit', shareToGitHub: true, agentIds: ['mock-a', 'mock-b'] });
+    const other = await createRoom(t, { name: 'Other', projectPath: repo(), access: 'edit', agentIds: ['mock-a'] });
+    const noProject = await createRoom(t, { name: 'None', agentIds: ['mock-a'] });
+    const lead = await connect(hubOf().issueTurnToken('mock-a', room.id));
+    const team = (await call(lead, 'start_team', { roomId: room.id, name: 'team', goal: '[mock:slow]', members: [{ agentId: 'mock-b' }] })).json as Room;
+    const first = await until(() => t!.app.mock!.inputs.find((i) => i.roomId === team.id), 20_000);
+    expect(first.reviewHold).toBe(false);
+    const member = await connect(hubOf().issueTurnToken('mock-b', team.id));
+    const sha = botCommit(project);
+    expect((await call(member, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: sha })).json).toMatchObject({ merged: true });
+    const next = await until(() => t!.app.mock!.inputs.filter((i) => i.roomId === team.id)[1], 20_000);
+    expect(next).toMatchObject({ agentId: first.agentId, reviewHold: true });
+    // The owner's checkout does not have the code yet.
+    expect(await nextTurn(room.id, '@mock-a one')).toMatchObject({ reviewHold: false });
+    git(project, 'merge', '-q', '--no-edit', next.cwd ? git(next.cwd, 'rev-parse', 'HEAD').trim() : '');
+    expect(await nextTurn(room.id, '@mock-a two')).toMatchObject({ reviewHold: true });
+    expect(await nextTurn(other.id, '@mock-a three')).toMatchObject({ reviewHold: false });
+    expect(await nextTurn(noProject.id, '@mock-a four')).toMatchObject({ reviewHold: false });
+    expect((await call(lead, 'record_review', { roomId: room.id, summary: 'fine' })).json).toEqual({ ok: true, commits: [sha] });
+    expect(await nextTurn(room.id, '@mock-a five')).toMatchObject({ reviewHold: false });
+  });
+});

@@ -64,6 +64,11 @@ function afkRule(a: AfkPromptInfo): string {
   return parts.join(' ');
 }
 
+/** Outside an AFK session, while the folder contains unreviewed Grok Bot code. */
+export const REVIEW_RULE_NO_TOOLS =
+  'This folder contains code from a Grok Bot branch that no local agent has reviewed yet. Do not run it, or anything that would load it, such as tests, builds or installs.';
+const REVIEW_RULE = `${REVIEW_RULE_NO_TOOLS} You also have the tool record_review: review the merged files first (agent settings, scripts, package files and CI files above all), then call it with what you checked. Until then you may have read-only access here.`;
+
 /** Size budget for older messages in a prompt; the oldest are left out first. */
 export const HISTORY_BUDGET = 60_000;
 const MAX_HISTORY = 40;
@@ -124,6 +129,8 @@ export interface PromptParts {
   notes?: Note[];
   /** AFK mode: the session this turn belongs to. */
   afk?: AfkPromptInfo;
+  /** The folder contains Grok Bot code no local agent has reviewed. */
+  reviewHold?: boolean;
   /** Lessons from AFK sessions in this room. Never given to Grok Bots. */
   lessons?: Note[];
 }
@@ -160,6 +167,7 @@ export function buildPrompt(p: PromptParts): string {
   if (p.team) lines.push(teamRule(p.team));
   else if (p.tools) lines.push('You can also start a team with start_team, to have helpers work on part of the task in their own room.');
   if (p.afk) lines.push(afkRule(p.afk));
+  else if (p.reviewHold) lines.push(p.tools ? REVIEW_RULE : REVIEW_RULE_NO_TOOLS);
   if (p.lessons?.length) {
     lines.push('', LESSONS_HEADER);
     for (const n of p.lessons) lines.push(`- ${n.text}`);

@@ -42,7 +42,7 @@ import { checkWebhookUrl } from './webhook-url.js';
 import type { TeamPromptInfo } from './prompt.js';
 import { teamRemote } from './teams/remote.js';
 import { changedFiles, commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, pushTeamCommit, headContains, redactCredentials, remoteBranchHasCommit, TeamSharingError } from './teams/sharing.js';
-import { createTeamWorktree, findTeamGitDirs, getTeamWorktreeStatus, inspectProject, isTeamWorktreeError, removeTeamWorktree, sessionWork, teamHead, worktreeFingerprint, type TeamGitDirs } from './teams/worktrees.js';
+import { createTeamWorktree, findTeamGitDirs, getTeamWorktreeStatus, inspectProject, isTeamWorktreeError, projectContains, removeTeamWorktree, sessionWork, teamHead, worktreeFingerprint, type TeamGitDirs } from './teams/worktrees.js';
 
 export const DEFAULT_TURN_LIMIT = 8;
 const AUTH_FAILURE_MS = 2 * 60_000;
@@ -1663,42 +1663,56 @@ export class Hub extends EventEmitter {
     return list.filter((u) => found.has(u.commit));
   }
 
-  /** Whether a turn in this room must go without allowed commands. Held when it cannot be told. */
+  /** The unreviewed commits in the folder a room's turns work in. Throws if that cannot be read. */
+  private async unreviewedFor(room: Room): Promise<UnreviewedCommit[]> {
+    const git = await this.worktreeOf(room);
+    if (git) return this.unreviewedIn(git);
+    // The owner's own checkout, which may contain a team's or a session's branch by now.
+    if (!room.projectPath) return [];
+    const list = this.unreviewed();
+    const found = new Set(await projectContains(room.projectPath, list));
+    return list.filter((u) => found.has(u.commit));
+  }
+
+  /**
+   * Whether a turn in this room must go without allowed commands and with Codex read-only, during
+   * an AFK session or not. Held when it cannot be told.
+   */
   private async reviewHoldFor(room: Room): Promise<boolean> {
     if (!this.unreviewed().length) return false;
     try {
-      const git = await this.worktreeOf(room);
-      if (!git) return true;
-      return (await this.unreviewedIn(git)).length > 0;
+      return (await this.unreviewedFor(room)).length > 0;
     } catch {
       return true;
     }
   }
 
-  /** MCP record_review: a local agent reviewed the Grok Bot code merged in this room. */
+  /** MCP record_review: a local agent reviewed the Grok Bot code in this room's folder, during a session or after it. */
   async recordReview(caller: Caller, body: Record<string, unknown>): Promise<{ ok: true; commits: string[] }> {
-    const { s, roomId, agentId } = this.afkCall(caller, body.roomId);
+    if (caller.kind !== 'agent') throw new HubError(403, 'not_an_agent', 'Only agents taking a turn can record a review');
+    const roomId = this.agentRoom(caller, body.roomId);
+    const { agentId } = caller;
+    const s = this.afkFor(roomId);
     const a = this.record(agentId);
     if (!a || a.provider === 'grokbot') throw new HubError(403, 'not_a_local_agent', 'Only a local agent, not a Grok Bot, can record a review');
     const summary = textField(body.summary, 'summary', MAX_REVIEW);
     // The review covers exactly the unreviewed Grok Bot commits this room's worktree contains now.
     const room = this.mustRoom(roomId);
-    const git = await this.worktreeOf(room).catch(() => null);
-    const covered = git ? await this.unreviewedIn(git).catch(() => null) : null;
-    if (covered === null) throw new HubError(409, 'review_unknown', "The hub could not read this room's worktree, so it cannot tell which Grok Bot commits it contains. Nothing was recorded");
-    if (!covered.length) throw new HubError(409, 'no_review_needed', "This room's worktree contains no Grok Bot code waiting for a review");
+    const covered = await this.unreviewedFor(room).catch(() => null);
+    if (covered === null) throw new HubError(409, 'review_unknown', "The hub could not read this room's folder, so it cannot tell which Grok Bot commits it contains. Nothing was recorded");
+    if (!covered.length) throw new HubError(409, 'no_review_needed', "This room's folder contains no Grok Bot code waiting for a review");
     const commits = new Set(covered.map((u) => u.commit));
     this.saveUnreviewed(this.unreviewed().filter((u) => !commits.has(u.commit)));
     const at = nowIso();
-    for (const u of covered) s.reviews.push({ roomId, agentId, branch: u.branch, commit: u.commit, summary, at });
+    for (const u of covered) s?.reviews.push({ roomId, agentId, branch: u.branch, commit: u.commit, summary, at });
     for (const other of this.afkRunning.values()) {
       other.pendingReviews = other.pendingReviews.filter((p) => !commits.has(p.commit));
       if (other !== s) this.saveAfk(other);
     }
-    this.saveAfk(s);
+    if (s) this.saveAfk(s);
     this.postSystem(
       roomId,
-      `${cap(this.sysName(a.id))} recorded a review of ${covered.length === 1 ? 'the Grok Bot commit' : `${covered.length} Grok Bot commits`} in this room's worktree (${covered.map((u) => u.commit.slice(0, 12)).join(', ')}). The session's allowed commands apply again from the next turn wherever no other unreviewed Grok Bot commit remains.`,
+      `${cap(this.sysName(a.id))} recorded a review of ${covered.length === 1 ? 'the Grok Bot commit' : `${covered.length} Grok Bot commits`} in this room's folder (${covered.map((u) => u.commit.slice(0, 12)).join(', ')}). ${s ? "The session's allowed commands apply" : "Codex's write access applies"} again from the next turn wherever no other unreviewed Grok Bot commit remains.`,
     );
     return { ok: true, commits: [...commits] };
   }
@@ -2763,7 +2777,8 @@ export class Hub extends EventEmitter {
         const seen = this.mergeCount;
         afk = this.afkFor(room.id);
         // Held if its worktree contains an unreviewed Grok Bot commit, or if the hub cannot tell.
-        reviewHold = afk ? await this.reviewHoldFor(current) : false;
+        // In every room, not only during a session: the hold lasts until a review is recorded.
+        reviewHold = await this.reviewHoldFor(current);
         // The hub may have shut down during that check (its database is then closed): start nothing.
         if (this.shutDown) return;
         if (running.abort.signal.aborted) break; // the agent is not started
@@ -2842,6 +2857,7 @@ export class Hub extends EventEmitter {
                 }
               : undefined,
             webAccess: current.webAccess,
+            reviewHold,
           }),
           webAccess: current.webAccess,
           trigger: { id: trigger.id, authorName: trigger.author.name, authorKind: trigger.author.kind, text: trigger.text },
