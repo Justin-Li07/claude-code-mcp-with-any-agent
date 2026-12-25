@@ -362,6 +362,13 @@ export class Store {
     if (!approvalCols.includes('push_url')) this.db.exec('ALTER TABLE approvals ADD COLUMN push_url TEXT');
   }
 
+  /** A room as the API returns it. A team's leadId comes from the hub's own record, so older teams have it too. */
+  private room(r: RoomRow): Room {
+    const room = toRoom(r);
+    if (room.team) room.team.leadId = this.getTeamInternal(room.id)?.leadId ?? null;
+    return room;
+  }
+
   // Notes ----------------------------------------------------------------------------------------
 
   insertNote(n: Note): void {
@@ -502,7 +509,7 @@ export class Store {
 
   /** Rooms that have recall on and have had a Grok Bot, for the gateway's recall tool. */
   listRecallRooms(): Room[] {
-    return (this.db.prepare('SELECT * FROM rooms WHERE recall = 1 AND had_grokbot = 1 ORDER BY seq').all() as RoomRow[]).map(toRoom);
+    return (this.db.prepare('SELECT * FROM rooms WHERE recall = 1 AND had_grokbot = 1 ORDER BY seq').all() as RoomRow[]).map((r) => this.room(r));
   }
 
   markHadGrokBot(id: string): void {
@@ -572,12 +579,12 @@ export class Store {
   // Rooms
 
   listRooms(): Room[] {
-    return (this.db.prepare('SELECT * FROM rooms ORDER BY seq').all() as RoomRow[]).map(toRoom);
+    return (this.db.prepare('SELECT * FROM rooms ORDER BY seq').all() as RoomRow[]).map((r) => this.room(r));
   }
 
   getRoom(id: string): Room | null {
     const row = this.db.prepare('SELECT * FROM rooms WHERE id = ?').get(id) as RoomRow | undefined;
-    return row ? toRoom(row) : null;
+    return row ? this.room(row) : null;
   }
 
   insertRoom(room: Room): void {
