@@ -451,7 +451,7 @@ export class FakeHub {
     }
     for (const room of this.rooms.values()) {
       const t = room.team;
-      if (t && t.startedBy.id === id && (t.status === 'working' || t.status === 'waiting' || t.status === 'paused')) {
+      if (t && t.leadId === id && (t.status === 'working' || t.status === 'waiting' || t.status === 'paused')) {
         const rt = this.runtime.get(room.id);
         if (rt) {
           rt.queue = [];
@@ -1614,6 +1614,7 @@ export class FakeHub {
         parentRoomId,
         goal,
         startedBy: { id: startedById, name: this.agents.get(startedById)?.agent.name ?? startedById },
+        leadId: agentIds[0] ?? null,
         branch: parent.projectPath && parent.access === 'edit' ? `team/${slug}-${randomBytes(3).toString('hex')}` : null,
         turnLimit,
         status: this.workingTeamCount() < this.opts.maxActiveTeams ? 'working' : 'waiting',
@@ -1651,7 +1652,7 @@ export class FakeHub {
     room.team.summary = summary;
     this.emitRoomUpdated(room);
     const parent = this.rooms.get(room.team.parentRoomId);
-    const leadId = room.agentIds[0];
+    const leadId = room.team.leadId ?? room.agentIds[0];
     if (parent) {
       const lead = this.agents.get(leadId)?.agent;
       const m = this.addMessage(parent.id, { kind: 'agent', id: leadId, name: lead?.name ?? leadId }, `**Team ${room.name} finished.** ${summary}`, 'complete');
