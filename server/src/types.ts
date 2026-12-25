@@ -23,6 +23,8 @@ export interface Team {
   goal: string;
   /** id is null when an MCP client with the owner key started it. */
   startedBy: { id: string | null; name: string };
+  /** The agent that leads the team: deleting it stops an unfinished team. Not always startedBy. */
+  leadId: string | null;
   branch: string | null;
   turnLimit: number;
   status: 'waiting' | 'working' | 'paused' | 'finished' | 'stopped';
@@ -95,6 +97,10 @@ export type HubEvent =
   | { type: 'task.updated'; task: Task }
   | { type: 'notice'; notice: Notice }
   | { type: 'grokbot.connection'; connection: GrokBotConnection }
+  | { type: 'agent-options.updated'; options: AgentOption[] }
+  | { type: 'grokbot.invite'; invite: GrokBotInvite }
+  | { type: 'grokbot.pending'; pending: PendingGrokBot }
+  | { type: 'grokbot.pending.deleted'; id: string }
   | { type: 'approval.updated'; approval: Approval }
   | { type: 'note.updated'; note: Note }
   | { type: 'note.deleted'; roomId: string; noteId: string };
@@ -193,6 +199,7 @@ export interface GrokBotConnection {
   serverUrl: string | null;
   headerName: 'Authorization';
   hasPassword: boolean;
+  hasNgrokToken: boolean;
   autoStart: boolean;
   setBy: 'app' | 'environment';
   tunnel: 'hub' | 'owner' | null;
@@ -200,4 +207,36 @@ export interface GrokBotConnection {
   previousServerUrl: string | null;
   lastConnectedAt: string | null;
   notice: string | null;
+}
+
+/** See "One-button agents" in docs/PROTOCOL.md. */
+export interface SetupStep {
+  text: string;
+  command: string | null;
+  url: string | null;
+}
+export interface AgentOption {
+  provider: 'claude' | 'gpt' | 'gemini';
+  state: 'ready' | 'not_installed' | 'not_signed_in' | 'checking' | 'error';
+  reason: string | null;
+  version: string | null;
+  defaults: { id: string; name: string; model: string | null };
+  agentIds: string[];
+  setup: { install: SetupStep; signIn: SetupStep };
+}
+
+/** See "Adding a Grok Bot by one message" in docs/PROTOCOL.md. */
+export interface GrokBotInvite {
+  open: boolean;
+  expiresAt: string | null;
+  message: string | null;
+}
+export interface PendingGrokBot {
+  id: string;
+  name: string;
+  webhookHost: string | null;
+  has: { url: boolean; key: boolean };
+  missing: ('url' | 'key')[];
+  createdAt: string;
+  expiresAt: string;
 }

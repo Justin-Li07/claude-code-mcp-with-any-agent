@@ -7,31 +7,37 @@ export interface ErrorHelp {
   next: string;
   /** Label of the button that tries again. */
   retry: string;
-  /** Show the hub's own message as details (ngrok_failed and unknown codes). */
+  /** Show the hub's own message as details (unknown codes). */
   showDetails?: boolean;
   /**
-   * GAP: server/README.md gives the steps (Microsoft Store, then `ngrok config add-authtoken ...`
-   * from the ngrok dashboard) but no link, so no link is shown. The root README links ngrok.com;
-   * add a link only once the contract or server/README.md gives one.
+   * The hub's message is the explanation and holds the next step (ngrok_failed since server
+   * 4fe0e5f): it is shown as it is, in place of `what`.
    */
-  gap?: true;
+  hubWords?: boolean;
 }
+
+/** Links from the contract, section "ngrok sign-in in the app". Opened in a new tab with noopener noreferrer. */
+export const NGROK_LINKS = {
+  /** Microsoft Store page for ngrok (the link on ngrok's own download page). */
+  store: 'https://apps.microsoft.com/detail/9mvs1j51gmk6',
+  download: 'https://ngrok.com/download',
+  /** Where the owner's authtoken is, after signing in to ngrok. */
+  token: 'https://dashboard.ngrok.com/get-started/your-authtoken',
+} as const;
 
 /** No setting names, commands or links that the contract and server README do not give. */
 export const ERROR_HELP: Record<GrokBotConnectionError, ErrorHelp> = {
   ngrok_missing: {
     title: 'ngrok is not installed',
     what: 'The app uses a free program called ngrok to make the web address Grok uses. It could not find ngrok on this computer.',
-    next: 'Install ngrok from the Microsoft Store, then press Try again. If ngrok then needs signing in, this page will say how.',
+    next: 'Get ngrok from the Microsoft Store with the button below, then press Try again. If ngrok then needs signing in, this page will show you how.',
     retry: 'Try again',
-    gap: true,
   },
   ngrok_signed_out: {
     title: 'ngrok is not signed in',
     what: 'ngrok is installed, but it is not signed in to an ngrok account, so it cannot make a web address.',
-    next: 'Sign ngrok in once: on your ngrok dashboard, copy the line that starts with ngrok config add-authtoken, paste it into a Command Prompt and press Enter. Then press Try again.',
+    next: 'Paste your ngrok token below, once. The app keeps it safe and uses it each time it starts ngrok.',
     retry: 'Try again',
-    gap: true,
   },
   ngrok_busy: {
     title: 'Another ngrok is already running',
@@ -82,11 +88,11 @@ export const ERROR_HELP: Record<GrokBotConnectionError, ErrorHelp> = {
     retry: 'Check again',
   },
   ngrok_failed: {
-    title: 'ngrok reported a problem',
-    what: 'ngrok stopped with a problem. Its error code is below, in case someone helping you asks for it.',
-    next: 'Press Try again. If it keeps failing, restart the computer and try again.',
+    title: 'ngrok could not make the web address',
+    what: 'ngrok stopped before the web address was ready.',
+    next: 'Do what the message above says, then press Try again.',
     retry: 'Try again',
-    showDetails: true,
+    hubWords: true,
   },
 };
 
@@ -98,8 +104,29 @@ export const UNKNOWN_ERROR_HELP: ErrorHelp = {
   showDetails: true,
 };
 
-export function errorHelp(code: string): ErrorHelp {
-  return (ERROR_HELP as Record<string, ErrorHelp | undefined>)[code] ?? UNKNOWN_ERROR_HELP;
+export function errorHelp(code: string, hubMessage?: string | null, opts: { hasNgrokToken?: boolean } = {}): ErrorHelp {
+  const h = (ERROR_HELP as Record<string, ErrorHelp | undefined>)[code] ?? UNKNOWN_ERROR_HELP;
+  // ngrok refused the token saved in the app: the hub's words say so and what to do.
+  if (code === 'ngrok_signed_out' && opts.hasNgrokToken && hubMessage)
+    return { ...h, title: 'ngrok did not accept the saved token', next: 'Paste your token again below.', hubWords: true };
+  // ngrok_missing because NGROK_PATH names no program (server 4fe0e5f): the hub's words say what to
+  // fix; the Microsoft Store advice would contradict them.
+  if (code === 'ngrok_missing' && hubMessage && /\bNGROK_PATH\b/.test(hubMessage))
+    return { ...h, title: 'ngrok was not found where the app was told to look', next: 'Do what the message above says, then press Try again.', hubWords: true };
+  return h;
+}
+
+/**
+ * ngrok_failed with no reason from ngrok: since contract v1.27 the hub's words say to paste the
+ * authtoken again, so the page has to offer the box.
+ */
+export function asksForTokenAgain(code: string, hubMessage?: string | null): boolean {
+  return code === 'ngrok_failed' && /paste your ngrok authtoken again/i.test(hubMessage ?? '');
+}
+
+/** Whether ngrok_missing should offer the Microsoft Store (not when NGROK_PATH is the problem). */
+export function offerNgrokInstall(code: string, hubMessage?: string | null): boolean {
+  return code === 'ngrok_missing' && !errorHelp(code, hubMessage).hubWords;
 }
 
 // Control characters and bidirectional overrides, which could disguise untrusted text.

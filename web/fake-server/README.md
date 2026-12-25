@@ -57,6 +57,20 @@ npm run dev:fake      # fake hub + Vite on http://127.0.0.1:5173
 | `environment: true`, `environmentInvalid?` | Settings come from the environment (`setBy: 'environment'`, changes get 409 `set_by_environment`); `false` goes back to the app |
 | `failAuthorization: true` | The next authorization request fails with 500 |
 
+## One-button agents (contract v1.20)
+
+`GET /api/agent-options` and `POST /api/agent-options/refresh` follow the contract, with `agent-options.updated` on the app-wide socket after a check (and when agents are added or deleted). At start Claude and GPT are found and Gemini is not installed. `POST /api/agents { provider }` returns the existing agent of that provider (not a team helper) or adds one with the defaults; `{ provider, another: true }` always adds one. Deleting an agent also expires its pending approvals and stops the unfinished teams it leads, with a system message in the parent room. `FAKE_AGENT_OPTIONS_MS` (default 1500) is how long a check takes.
+
+`POST /__fake/agent-options` changes what the next check finds: `{ provider, state, reason?, version? }` (`ready`, `not_installed`, `not_signed_in` or `error`), `refreshMs`, `failRefresh: true` (the next refresh gets 500), `recheck: true` (check now, like the five-minute recheck).
+
+## ngrok token and adding a Grok Bot by one message (contracts v1.21 and v1.22)
+
+- `PUT` and `DELETE /api/grokbot/connection/ngrok-token` follow the hub's rules (the token alone, or the whole `ngrok config add-authtoken` line). The token is kept only in memory and never logged or returned.
+  `POST /__fake/grokbot-connection { "refuseToken": true }` makes the next turn-on fail as if ngrok refused the stored token; `{ "failTokenStore": true }` makes the next save or removal fail with 503.
+- `/api/grokbot/invite` and `/api/grokbot/pending/...` follow the contract, with the events `grokbot.invite`, `grokbot.pending` and `grokbot.pending.deleted`. Nothing ever calls a pending bot's webhook.
+- `POST /__fake/grokbot-join { "code": "current" | "ABCD-2345", "name", "webhookUrl"?, "webhookKey"? }` acts as a bot calling the gateway tool `join_hub`, and returns `{ text }` or `{ error }`.
+- `POST /__fake/grokbot-pairing` with `{ "expireInvite": true }`, `{ "expirePending": "<id>" | true }`, `{ "inviteMs": n }`, or `{ "restart": true }` (drops waiting bots and every socket, like a restart of the app).
+
 ## Test controls
 
 `/__fake/*` (same Host and Origin checks as `/api`):

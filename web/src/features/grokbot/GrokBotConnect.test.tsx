@@ -18,6 +18,7 @@ function conn(p: Partial<GrokBotConnection> = {}): GrokBotConnection {
     serverUrl: null,
     headerName: 'Authorization',
     hasPassword: false,
+    hasNgrokToken: false,
     autoStart: false,
     setBy: 'app',
     tunnel: null,
@@ -55,6 +56,9 @@ function fakeDeps(initial: GrokBotConnection) {
     },
     onError: null as unknown,
     authError: null as unknown,
+    tokenError: null as unknown,
+    /** Every text sent as an ngrok token, to check it went to the hub and nowhere else. */
+    tokensSent: [] as string[],
     deps: {
       get: vi.fn(async () => current),
       turnOn: vi.fn(async (b: { autoStart: boolean }) => {
@@ -84,6 +88,19 @@ function fakeDeps(initial: GrokBotConnection) {
       authorization: vi.fn(async () => {
         if (d.authError) throw d.authError;
         return { headerName: 'Authorization', value: PASSWORD };
+      }),
+      setNgrokToken: vi.fn(async (text: string) => {
+        calls.push('set-token');
+        d.tokensSent.push(text);
+        if (d.tokenError) throw d.tokenError;
+        current = conn({ ...current, hasNgrokToken: true });
+        return current;
+      }),
+      deleteNgrokToken: vi.fn(async () => {
+        calls.push('delete-token');
+        if (d.tokenError) throw d.tokenError;
+        current = conn({ ...current, hasNgrokToken: false });
+        return current;
       }),
       subscribe: (cb: (c: GrokBotConnection | null) => void) => {
         listener = cb;
@@ -299,15 +316,17 @@ describe('Connect Grok Bot: steps for Grok', () => {
 describe('Connect Grok Bot: errors', () => {
   it.each(GROKBOT_CONNECTION_ERRORS.filter((c) => c !== 'environment_invalid'))('%s: plain help, one next step, and a retry button', async (code) => {
     const { user, d } = setup(conn({ state: 'failed', error: { code, message: 'ngrok said <b>no</b>' }, hasPassword: true }));
-    const alert = await screen.findByRole('alert');
+    const alert = (await screen.findAllByRole('alert'))[0]!;
     const help = ERROR_HELP[code];
     expect(alert).toHaveTextContent(help.title);
     expect(alert).toHaveTextContent(`What to do: ${help.next}`);
+    if (help.hubWords) expect(alert).toHaveTextContent('ngrok said <b>no</b>');
     expect(alert.textContent).not.toMatch(/[A-Z]+_[A-Z_]+/);
-    // No invented commands or links.
-    expect(alert.querySelector('a')).toBeNull();
-    if (code === 'ngrok_failed') expect(alert).toHaveTextContent('ngrok said <b>no</b>');
-    else expect(alert).not.toHaveTextContent('ngrok said');
+    // No invented commands or links: only the contract's links, for ngrok missing or signed out.
+    const allowed = ['https://apps.microsoft.com/detail/9mvs1j51gmk6', 'https://ngrok.com/download', 'https://dashboard.ngrok.com/get-started/your-authtoken'];
+    for (const a of Array.from(alert.querySelectorAll('a'))) expect(allowed).toContain(a.getAttribute('href'));
+    if (code !== 'ngrok_missing' && code !== 'ngrok_signed_out') expect(alert.querySelector('a')).toBeNull();
+    if (code !== 'ngrok_failed') expect(alert).not.toHaveTextContent('ngrok said');
     await user.click(within(alert).getByRole('button', { name: help.retry }));
     expect(d.calls[0]).toMatch(/^on:/);
   });
@@ -493,5 +512,173 @@ describe('Connect Grok Bot on the Agents screen', () => {
     await user.click(screen.getAllByRole('button', { name: 'Add agent' }).at(-1)!);
     expect(screen.getByLabelText(/webhook address/i)).toBeVisible();
     expect(screen.getByLabelText(/webhook address/i)).toHaveAttribute('aria-invalid', 'true');
+  });
+});
+
+describe('ngrok sign-in in the app (contract v1.21)', () => {
+  const TOKEN = '2abcDEFghiJKLmnoPQRstu_vwxyz-0123456789';
+
+  function expectNoTokenAnywhere(controller: GrokConnectionController) {
+    expect(document.documentElement.outerHTML).not.toContain(TOKEN);
+    for (const el of Array.from(document.querySelectorAll('input'))) expect(el.value).not.toContain(TOKEN);
+    for (const store of [localStorage, sessionStorage]) {
+      for (let i = 0; i < store.length; i++) {
+        const k = store.key(i)!;
+        expect(k + (store.getItem(k) ?? '')).not.toContain(TOKEN);
+      }
+    }
+    expect(JSON.stringify(controller.store.get())).not.toContain(TOKEN);
+  }
+
+  it('ngrok missing: the Microsoft Store link from the contract, as a button, in a new tab without referrer', async () => {
+    setup(conn({ state: 'failed', error: { code: 'ngrok_missing', message: 'x' } }));
+    const link = await screen.findByRole('link', { name: /Get ngrok from the Microsoft Store/ });
+    expect(link).toHaveAttribute('href', 'https://apps.microsoft.com/detail/9mvs1j51gmk6');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link.getAttribute('rel')).toMatch(/noopener/);
+    expect(link.getAttribute('rel')).toMatch(/noreferrer/);
+    const dl = screen.getByRole('link', { name: /ngrok’s own download page/ });
+    expect(dl).toHaveAttribute('href', 'https://ngrok.com/download');
+    expect(dl.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+    expect(screen.queryByLabelText(/paste it here/)).toBeNull();
+  });
+
+  it('signed out: a link to the token page that may ask to sign in, and one hidden box', async () => {
+    setup(conn({ state: 'failed', error: { code: 'ngrok_signed_out', message: 'x' } }));
+    const link = await screen.findByRole('link', { name: /Open the ngrok token page/ });
+    expect(link).toHaveAttribute('href', 'https://dashboard.ngrok.com/get-started/your-authtoken');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.getByText(/may ask you to sign in to ngrok first/)).toBeInTheDocument();
+    const box = screen.getByLabelText(/paste it here/);
+    expect(box).toHaveAttribute('type', 'password');
+    expect(box).toHaveAttribute('autocomplete', 'off');
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0);
+  });
+
+  it('saves the token, empties the box at once, and carries on connecting with the same click', async () => {
+    const { d, controller, user } = setup(conn({ state: 'failed', error: { code: 'ngrok_signed_out', message: 'x' } }));
+    const box = (await screen.findByLabelText(/paste it here/)) as HTMLInputElement;
+    await user.click(box);
+    await user.paste(TOKEN);
+    await user.click(screen.getByRole('button', { name: 'Save and try again' }));
+    expect(box.value).toBe('');
+    expect(d.tokensSent).toEqual([TOKEN]);
+    await waitFor(() => expect(d.calls).toEqual(['set-token', 'on:true']));
+    expect(await screen.findByText('Waiting for Grok', { selector: '.gc-pill' })).toBeInTheDocument();
+    expect(screen.getByText(/An ngrok token is saved in this app/)).toBeInTheDocument();
+    expectNoTokenAnywhere(controller);
+  });
+
+  it('takes the whole command too, and Enter sends it', async () => {
+    const { d, user } = setup(conn({ state: 'failed', error: { code: 'ngrok_signed_out', message: 'x' } }));
+    const box = await screen.findByLabelText(/paste it here/);
+    await user.click(box);
+    await user.paste(`ngrok config add-authtoken ${TOKEN}`);
+    await user.keyboard('{Enter}');
+    expect(d.tokensSent).toEqual([`ngrok config add-authtoken ${TOKEN}`]);
+  });
+
+  it('a refused token: plain words that never repeat it, the box empty, and no turn-on', async () => {
+    const { d, controller, user } = setup(conn({ state: 'failed', error: { code: 'ngrok_signed_out', message: 'x' } }));
+    d.tokenError = new ApiError(400, 'invalid_ngrok_token', `bad token ${TOKEN}`);
+    const box = (await screen.findByLabelText(/paste it here/)) as HTMLInputElement;
+    await user.click(box);
+    await user.paste(TOKEN);
+    await user.click(screen.getByRole('button', { name: 'Save and try again' }));
+    expect(box.value).toBe('');
+    expect(await screen.findByText(/does not look like an ngrok token/)).toBeInTheDocument();
+    expect(d.calls).toEqual(['set-token']);
+    expectNoTokenAnywhere(controller);
+  });
+
+  it('an empty box asks for the token and sends nothing', async () => {
+    const { d, user } = setup(conn({ state: 'failed', error: { code: 'ngrok_signed_out', message: 'x' } }));
+    await user.click(await screen.findByRole('button', { name: 'Save and try again' }));
+    expect(screen.getByText('Paste your token into the box first.')).toBeInTheDocument();
+    expect(d.tokensSent).toEqual([]);
+  });
+
+  it('a stored token that ngrok refused: asks to paste it again', async () => {
+    setup(conn({ state: 'failed', hasNgrokToken: true, error: { code: 'ngrok_signed_out', message: 'ngrok did not accept the token you pasted in the app.' } }));
+    expect(await screen.findByText('Paste your ngrok token again')).toBeInTheDocument();
+    expect(screen.getByText('ngrok did not accept the saved token')).toBeInTheDocument();
+    expect(screen.getByText('ngrok did not accept the token you pasted in the app.')).toBeInTheDocument();
+  });
+
+  it('saving a token while signed out does not claim it was refused before ngrok has tried it', async () => {
+    const { d, user } = setup(conn({ state: 'failed', error: { code: 'ngrok_signed_out', message: 'ngrok is not signed in yet.' } }));
+    d.holdOn = true;
+    const box = await screen.findByLabelText(/paste it here/);
+    await user.click(box);
+    await user.paste(TOKEN);
+    await user.click(screen.getByRole('button', { name: 'Save and try again' }));
+    expect(screen.queryByText('Paste your ngrok token again')).toBeNull();
+    expect(screen.queryByText('ngrok did not accept the saved token')).toBeNull();
+  });
+
+  it('shows that a token is saved, and removes it only after a confirmation', async () => {
+    const { d, user } = setup(conn({ state: 'connected', serverUrl: URL1, hasPassword: true, hasNgrokToken: true, autoStart: true, tunnel: 'hub' }));
+    expect(await screen.findByText(/An ngrok token is saved in this app/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Remove token' }));
+    const dlg = screen.getByRole('alertdialog', { name: 'Remove the saved ngrok token?' });
+    expect(dlg).toHaveTextContent(/keeps working/);
+    await user.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    expect(d.calls).toEqual([]);
+    await user.click(screen.getByRole('button', { name: 'Remove token' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove token' }));
+    await waitFor(() => expect(d.calls).toEqual(['delete-token']));
+    await waitFor(() => expect(screen.queryByText(/An ngrok token is saved/)).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Remove token' })).toBeNull();
+  });
+
+  it('a failed removal says so in plain words', async () => {
+    const { d, user } = setup(conn({ state: 'off', hasNgrokToken: true }));
+    d.tokenError = new ApiError(503, 'credential_store_unavailable', 'x');
+    await user.click(await screen.findByRole('button', { name: 'Remove token' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove token' }));
+    expect(await screen.findByText(/could not use Windows Credential Manager/)).toBeInTheDocument();
+  });
+});
+
+describe('hub ngrok messages (server 29518c2), shown as they are', () => {
+  const MESSAGES = [
+    'ngrok stopped with its error ERR_NGROK_108. Look it up at https://ngrok.com/docs/errors/err_ngrok_108 , fix what it says, then try again.',
+    "ngrok started, but no public address appeared within 30 seconds, and ngrok reported no error. Close any other ngrok window, then try again. If it keeps happening, paste your ngrok authtoken again under Grok Bot connection, or restart your computer and try once more.",
+    "ngrok stopped as soon as it started, without saying why. Close any other ngrok window, then try again. If it keeps happening, paste your ngrok authtoken again under Grok Bot connection, or restart your computer and try once more.",
+    "ngrok started, but its local status page did not list a public address for the Grok Bot port. Close any other ngrok window, then try again. If it keeps happening, paste your ngrok authtoken again under Grok Bot connection, or restart your computer and try once more.",
+  ];
+  it.each(MESSAGES)('ngrok_failed shows the whole message, with no advice that contradicts it: %s', async (message) => {
+    setup(conn({ state: 'failed', error: { code: 'ngrok_failed', message } }));
+    const alert = (await screen.findAllByRole('alert'))[0]!;
+    expect(alert.textContent!.replace(/\s+/g, ' ')).toContain(message.replace(/\s+/g, ' '));
+    expect(alert).toHaveTextContent('Do what the message above says, then press Try again.');
+    expect(alert).not.toHaveTextContent(/restart the computer/i);
+    // The only words that send the owner back to the token are followed by the box for it.
+    const asks = message.includes('paste your ngrok authtoken again');
+    expect(screen.queryByLabelText(/paste it here/) !== null).toBe(asks);
+    expect(alert.querySelector('a') !== null).toBe(asks);
+  });
+
+  it('the box offered by those words is the hidden one, headed as pasting again', async () => {
+    setup(conn({ state: 'failed', hasNgrokToken: true, error: { code: 'ngrok_failed', message: MESSAGES[1]! } }));
+    expect(await screen.findByText('Paste your ngrok token again')).toBeInTheDocument();
+    expect(screen.getByLabelText(/paste it here/)).toHaveAttribute('type', 'password');
+  });
+
+  it('no token box when the connection is set up outside the app', async () => {
+    setup(conn({ state: 'failed', setBy: 'environment', error: { code: 'ngrok_failed', message: MESSAGES[1]! } }));
+    await screen.findAllByRole('alert');
+    expect(screen.queryByLabelText(/paste it here/)).toBeNull();
+  });
+
+  it('ngrok_missing because of NGROK_PATH shows the hub words and no Microsoft Store button', async () => {
+    const message =
+      'NGROK_PATH is set to C:\\Tools\\ngrok.exe, but there is no ngrok program there. Correct NGROK_PATH or remove it (the app then finds ngrok by itself), restart the app, then try again.';
+    setup(conn({ state: 'failed', error: { code: 'ngrok_missing', message } }));
+    const alert = (await screen.findAllByRole('alert'))[0]!;
+    expect(alert).toHaveTextContent('there is no ngrok program there');
+    expect(screen.queryByRole('link', { name: /Microsoft Store/ })).toBeNull();
   });
 });
