@@ -1204,6 +1204,13 @@ kbd {
   .room-header {
     padding-left: 56px;
   }
+  /* The bars above the screen also clear the fixed menu button, which otherwise covers their icon. */
+  .main > .approvals-bar {
+    padding-left: 56px;
+  }
+  .main > .app-banner {
+    margin-left: 56px;
+  }
   .room-title-row {
     flex-wrap: wrap;
     row-gap: 4px;
