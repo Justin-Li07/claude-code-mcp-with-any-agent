@@ -140,6 +140,10 @@ interface RunningTurn {
   agentId: string;
   abort: AbortController;
   messageId: string | null;
+  /** AFK mode: the turn started with allowed commands, or Codex's write sandbox. */
+  canRunCommands?: boolean;
+  /** Set when merge_bot_branch ended this turn; the system message that says so. */
+  endedForReview?: { noteId: string };
 }
 
 interface RoomRuntime {
@@ -1069,7 +1073,20 @@ export class Hub extends EventEmitter {
       `Merged a Grok Bot branch at commit ${commit.slice(0, 12)} into the branch of ${room.team ? `team ${room.id}` : 'this AFK session'}: ${files.length} changed file${files.length === 1 ? '' : 's'}. This code is untrusted; the hub did not run it.`,
     ];
     if (review.length) lines.push(`${review.length} of them need review before anything is run; the agent that merged has the list.`);
-    this.postSystem(room.id, lines.join('\n'));
+    // The turn running in this room was given its commands before the merge, so it cannot keep
+    // running: it ends now, and the same agent gets a new turn under the review hold.
+    const live = r.merged ? this.runtimes.get(room.id)?.running : null;
+    const end = !!live?.canRunCommands && !live.abort.signal.aborted && !live.endedForReview;
+    if (end) {
+      lines.push(
+        `${cap(this.sysName(live!.agentId))}'s turn was ended here, because it could run allowed commands and this code is not reviewed yet. It gets a new turn without the allowed commands; they come back after a local agent calls record_review.`,
+      );
+    }
+    const note = this.postSystem(room.id, lines.join('\n'));
+    if (end) {
+      live!.endedForReview = { noteId: note.id };
+      live!.abort.abort();
+    }
     return { merged: r.merged, before: r.before, after: r.after, files };
   }
 
@@ -2656,6 +2673,7 @@ export class Hub extends EventEmitter {
       // Decided now, just before the turn: held if its worktree contains an unreviewed Grok Bot
       // commit, or if the hub cannot tell.
       const reviewHold = afk ? await this.reviewHoldFor(current) : false;
+      running.canRunCommands = !!afk && !reviewHold && canEdit && (afk.allowedCommands.length > 0 || agent.provider === 'gpt');
       const allNotes = this.store.listNotes(room.id);
       const msg = this.insert(room.id, author, '', trigger.id, 'streaming');
       running.messageId = msg.id;
@@ -2781,6 +2799,12 @@ export class Hub extends EventEmitter {
       // A team never sits idle while "working": an unmentioned reply goes back to the lead, and a
       // lead that hands off to nobody pauses the team. Turns still count toward turnLimit.
       if (!turn.waiter && (final.status === 'complete' || final.status === 'failed')) this.teamIdleCheck(room.id, agent.id, final.id);
+      // A turn ended by merge_bot_branch: the same agent continues, under the review hold.
+      if (running.endedForReview && final.status === 'stopped') {
+        const latest = this.store.getRoom(room.id);
+        if (latest && !latest.paused && latest.agentIds.includes(agent.id) && this.afkFor(room.id)?.status === 'running')
+          this.runtime(room.id).queue.push({ agentId: agent.id, triggerId: running.endedForReview.noteId });
+      }
       // AFK mode: usage limits, the stuck checks, and the lead's next turn.
       await this.afkAfterTurn(room.id, agent.id, turn, final).catch((e: Error) => console.error(`AFK: ${e.message}`));
     } finally {
