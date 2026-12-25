@@ -94,6 +94,8 @@ export interface CommitResult {
 }
 
 export interface RemoteTarget {
+  /** Called right before `git push` starts; throwing stops the push with nothing sent. */
+  beforePush?: () => void;
   /** The team's recorded Git folders. */
   git: TeamGitDirs;
   /** Name of a configured remote, such as `origin`. Its URL is used directly. */
@@ -978,6 +980,8 @@ export async function pushTeamCommit(target: RemoteTarget): Promise<PushResult> 
     );
   }
 
+  // A last check by the caller, such as whether the AFK session that allowed this push still runs.
+  target.beforePush?.();
   const result = await run(
     plan.wtRoot,
     [
@@ -1003,6 +1007,22 @@ export async function pushTeamCommit(target: RemoteTarget): Promise<PushResult> 
     });
   }
   return { ...base, pushed: true, created: plan.remoteTip === null, scannedCommits: scan.count };
+}
+
+/**
+ * Which of `commits` the worktree's HEAD contains, however they got there (a merge, a branch
+ * started from them, a branch merged back). A commit missing from the repository is not
+ * contained. Throws if the answer cannot be found, so the caller can hold.
+ */
+export async function headContains(t: TeamGitDirs, commits: string[]): Promise<string[]> {
+  const root = await requireTeamGit(t);
+  const found: string[] = [];
+  for (const c of commits) {
+    const sha = requireSha(c, 'commit');
+    if (!(await hasCommit(root, sha))) continue;
+    if (await isAncestor(root, sha, 'HEAD')) found.push(sha);
+  }
+  return found;
 }
 
 /**

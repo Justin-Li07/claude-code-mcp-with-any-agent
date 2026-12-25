@@ -397,7 +397,7 @@ describe('AFK: tools and the report', () => {
     expect(held).toMatchObject({ reviewHold: true, allowedCommands: [] });
     expect(held.prompt).toContain('no local agent has reviewed it yet');
     const reviewer = await connect(t!.app.hub.issueTurnToken('mock-b', room.id));
-    expect((await call(reviewer, 'record_review', { summary: '## Reviews\nbot.js only logs' })).json).toEqual({ ok: true });
+    expect((await call(reviewer, 'record_review', { summary: '## Reviews\nbot.js only logs' })).json).toEqual({ ok: true, commits: [botCommit] });
     abortRunning(room.id);
     const m2 = (await t!.api<Message>('POST', `/api/rooms/${room.id}/messages`, { text: '@mock-b [mock:slow]' })).body;
     const free = await until(() => t!.app.mock!.inputs.find((i) => i.trigger.id === m2.id));

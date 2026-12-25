@@ -151,7 +151,7 @@ export function hubBackend(hub: Hub): McpBackend {
           case 'record_lesson':
             return jsonResult(hub.recordLesson(c, a));
           case 'record_review':
-            return jsonResult(hub.recordReview(c, a));
+            return jsonResult(await hub.recordReview(c, a));
           case 'request_approval': {
             if (c.kind !== 'agent' || !a.roomId)
               throw new HubError(403, 'not_an_agent', 'Only an agent taking a turn can ask the owner for approval. The owner decides in the app');
