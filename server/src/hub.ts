@@ -2673,6 +2673,8 @@ export class Hub extends EventEmitter {
       // Decided now, just before the turn: held if its worktree contains an unreviewed Grok Bot
       // commit, or if the hub cannot tell.
       const reviewHold = afk ? await this.reviewHoldFor(current) : false;
+      // The hub may have shut down during that check (its database is then closed): start nothing.
+      if (this.shutDown) return;
       running.canRunCommands = !!afk && !reviewHold && canEdit && (afk.allowedCommands.length > 0 || agent.provider === 'gpt');
       const allNotes = this.store.listNotes(room.id);
       const msg = this.insert(room.id, author, '', trigger.id, 'streaming');
@@ -2871,8 +2873,12 @@ export class Hub extends EventEmitter {
     return rows;
   }
 
+  /** Set by stopAll: the hub is shutting down, and no turn starts after it. */
+  private shutDown = false;
+
   /** Stops every running turn, for shutdown. */
   stopAll(): void {
+    this.shutDown = true;
     if (this.noticeTimer) clearInterval(this.noticeTimer);
     // Running sessions stay recorded as running; the next start ends them as stopped.
     for (const timers of this.afkTimers.values()) for (const t of timers.values()) clearTimeout(t);

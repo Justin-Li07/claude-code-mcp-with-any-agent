@@ -136,6 +136,36 @@ describe('B1 follow-up: the turn that merges Grok Bot code does not keep its all
     expect(await statusOf(room.id, (await until(() => t!.app.mock!.inputs.find((i) => i.roomId === room.id))).messageId)).toBe('streaming');
   });
 
+  it('a turn whose review check is still running when the app closes starts nothing afterwards', async () => {
+    const { room, first } = await session(['npm test']);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let checking = false;
+    hubOf().reviewHoldFor = async () => {
+      checking = true;
+      await gate;
+      return false;
+    };
+    const errors: unknown[] = [];
+    const onError = (e: unknown) => errors.push(e);
+    process.on('unhandledRejection', onError);
+    try {
+      expect(first.agentId).toBe('mock-a');
+      await t!.api('POST', `/api/rooms/${room.id}/messages`, { text: '@mock-b hello' });
+      hubOf().runtimes.get(room.id)?.running?.abort.abort();
+      await until(() => checking, 10_000);
+      const app = t!;
+      await app.close();
+      t = undefined;
+      release();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(errors).toEqual([]);
+      expect(app.app.mock!.inputs.some((i) => i.agentId === 'mock-b')).toBe(false);
+    } finally {
+      process.off('unhandledRejection', onError);
+    }
+  });
+
   it('a turn that could run no command is not ended', async () => {
     const { project, room, first } = await session([]);
     expect(first).toMatchObject({ reviewHold: false, allowedCommands: [] });
