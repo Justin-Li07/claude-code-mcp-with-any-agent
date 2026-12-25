@@ -156,6 +156,8 @@ export class GrokPairingController {
   /** Bots this page is allowing or refusing, so their deleted event is not taken as an expiry. */
   private acting = new Set<string>();
   private reconnecting = false;
+  /** Bots the hub said are gone (ids are never reused), so a list fetched earlier cannot bring one back. */
+  private gone = new Set<string>();
 
   constructor(
     private readonly deps: GrokPairingDeps,
@@ -206,7 +208,8 @@ export class GrokPairingController {
 
   async refresh() {
     try {
-      const [invite, pending] = await Promise.all([this.deps.getInvite(), this.deps.listPending()]);
+      const [invite, listed] = await Promise.all([this.deps.getInvite(), this.deps.listPending()]);
+      const pending = listed.filter((p) => !this.gone.has(p.id));
       const restart = this.reconnecting;
       this.reconnecting = false;
       this.store.update((s) => {
@@ -270,6 +273,7 @@ export class GrokPairingController {
         return { ...s, pending, ended: used ? 'used' : s.ended, dropped: i < 0 ? null : s.dropped };
       });
     } else {
+      this.gone.add(e.id);
       if (this.acting.has(e.id)) return;
       this.store.update((s) => {
         const gone = s.pending.find((p) => p.id === e.id);
@@ -431,15 +435,32 @@ export class GrokPairingController {
       this.store.update((s) => this.removeRow(id, s));
       return true;
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'not_found') {
-        this.store.update((s) => this.removeRow(id, s));
-        return true;
-      }
+      // 404 also answers while an Allow in another tab holds the bot, and that Allow may still fail.
+      if (err instanceof ApiError && err.code === 'not_found') return await this.afterRefuseNotFound(id);
       this.setRow(id, null, actionErrorText(err));
       return false;
     } finally {
       this.acting.delete(id);
     }
+  }
+
+  /** Show what the hub lists now. True if the bot really is no longer waiting. */
+  private async afterRefuseNotFound(id: string): Promise<boolean> {
+    await this.refresh();
+    const s = this.store.get();
+    if (!s.pending.some((p) => p.id === id)) {
+      this.store.update((st) => this.removeRow(id, st));
+      return true;
+    }
+    // If the list was not fetched, refresh() already says why, and the row stays as it was.
+    this.setRow(
+      id,
+      null,
+      s.loadError
+        ? 'Could not check whether this bot is still waiting. Try again.'
+        : 'This bot was not turned away: it is still waiting, perhaps because it is being allowed in another tab. If it stays here, press No thanks again.',
+    );
+    return false;
   }
 
   dismissAdded(id: string) {

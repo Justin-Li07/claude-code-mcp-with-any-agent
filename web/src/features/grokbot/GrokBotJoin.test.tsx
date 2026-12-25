@@ -329,6 +329,46 @@ describe('Add Grok Bot by one message (contract v1.22)', () => {
     expect(f.calls).toEqual(['refuse:pending-1']);
   });
 
+  // The hub answers 404 to No thanks while an Allow in another tab holds the bot, and still lists it.
+  async function refuseWhileAllowedElsewhere() {
+    const s = setup();
+    s.f.setPending([pend({ has: { url: true, key: true }, missing: [] })]);
+    await act(async () => s.pairing.refresh());
+    s.f.deps.refuse.mockRejectedValueOnce(new ApiError(404, 'not_found', 'No such Grok Bot is waiting'));
+    await s.user.click(await screen.findByRole('button', { name: 'No thanks' }));
+    expect(await screen.findByText(/it is still waiting/)).toBeInTheDocument();
+    expect(screen.getByRole('listitem')).toHaveTextContent('Research bot');
+    return s;
+  }
+
+  it('No thanks during an Allow in another tab that succeeds: the row goes when the bot is added', async () => {
+    const { f } = await refuseWhileAllowedElsewhere();
+    f.setPending([]);
+    f.push({ type: 'deleted', id: 'pending-1' });
+    expect(screen.queryByRole('listitem')).toBeNull();
+    expect(screen.queryByText(/waited 24 hours|no longer waiting/)).toBeNull();
+  });
+
+  it('No thanks during an Allow in another tab that fails: the bot stays and can still be turned away', async () => {
+    const { f, user } = await refuseWhileAllowedElsewhere();
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'No thanks' }));
+    await waitFor(() => expect(screen.queryByRole('listitem')).toBeNull());
+    expect(f.deps.refuse).toHaveBeenCalledTimes(2);
+  });
+
+  it('No thanks on a bot that is really gone removes the row', async () => {
+    const { f, pairing, user } = setup();
+    f.setPending([pend()]);
+    await act(async () => pairing.refresh());
+    await screen.findByRole('listitem');
+    f.setPending([]);
+    f.deps.refuse.mockRejectedValueOnce(new ApiError(404, 'not_found', 'No such Grok Bot is waiting'));
+    await user.click(screen.getByRole('button', { name: 'No thanks' }));
+    await waitFor(() => expect(screen.queryByRole('listitem')).toBeNull());
+    expect(screen.queryByText(/it is still waiting/)).toBeNull();
+  });
+
   it('a restart that dropped waiting bots is explained', async () => {
     const { f, pairing } = setup();
     f.setPending([pend()]);
