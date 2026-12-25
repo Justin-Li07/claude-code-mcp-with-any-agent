@@ -234,8 +234,8 @@ export function checkCommands(lines: string[]): { ok: true; commands: string[] }
     if (c.length > 200) return { ok: false, error: `Each command can have at most 200 characters.` };
     if (/[()]/.test(c)) return { ok: false, error: `A command cannot contain ( or ): “${c.slice(0, 60)}”.` };
     if (/[\u0000-\u001f\u007f]/.test(raw)) return { ok: false, error: 'A command cannot contain control characters.' };
-    // v1.25: the hub refuses *, which Claude Code would read as a wildcard or a prefix rule.
-    if (c.includes('*')) return { ok: false, error: `A command cannot contain *: list each allowed command on its own, exactly: “${c.slice(0, 60)}”.` };
+    // v1.25: the hub refuses * with invalid_request. That check is left to the hub, so the dialog
+    // shows the hub's own words beside the field (AfkStartDialog, cmdsError).
     if (c.startsWith('-')) return { ok: false, error: `A command cannot start with -: “${c.slice(0, 60)}”.` };
     if (!out.includes(c)) out.push(c);
   }

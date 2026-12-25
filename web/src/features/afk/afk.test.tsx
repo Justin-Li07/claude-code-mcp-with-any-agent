@@ -227,9 +227,24 @@ describe('starting from a room', () => {
     expect(dialog).toHaveTextContent('cannot contain ( or )');
     fireEvent.change(cmds, { target: { value: '--force' } });
     expect(dialog).toHaveTextContent('cannot start with -');
-    fireEvent.change(cmds, { target: { value: 'npm run *' } });
-    expect(dialog).toHaveTextContent('A command cannot contain *');
-    expect(cmds).toHaveValue('npm run *');
+  });
+
+  it('shows the hub’s words about * beside the commands field and keeps what was typed', async () => {
+    const hubWords = '"npm run *" contains *, which Claude Code would read as a wildcard or prefix rule. Allowed commands must be exact, such as "npm test"; list each command you allow on its own';
+    const startAfk = vi.fn(async () => {
+      throw new ApiError(400, 'invalid_request', hubWords);
+    });
+    await mount(newHub({ rooms: [editRoom()], agents }), { startAfk });
+    await userEvent.type(screen.getByRole('combobox'), '/afk go{Enter}');
+    const dialog = screen.getByRole('dialog');
+    const cmds = within(dialog).getByLabelText(/Allowed commands/);
+    fireEvent.change(cmds, { target: { value: 'npm test\nnpm run *' } });
+    await userEvent.click(within(dialog).getByRole('checkbox'));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start away mode' }));
+    expect(startAfk).toHaveBeenCalledWith('r1', expect.objectContaining({ allowedCommands: ['npm test', 'npm run *'] }));
+    expect(cmds).toHaveAccessibleDescription(expect.stringContaining('contains *, which Claude Code would read as a wildcard'));
+    expect(cmds).toHaveValue('npm test\nnpm run *');
+    expect(cmds).toHaveAttribute('aria-invalid', 'true');
   });
 });
 
