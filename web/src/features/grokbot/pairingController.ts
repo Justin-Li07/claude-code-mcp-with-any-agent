@@ -2,7 +2,7 @@ import { ApiError, isSignedOutError } from '../../api/client';
 import type { Agent, GrokBotInvite, PendingGrokBot } from '../../api/types';
 import { Store } from '../../state/store';
 import { actionErrorText, copyText, type ClipboardLike, type GrokConnectionController } from './connectionController';
-import { isolateName } from '../../lib/safeText';
+import { isolateName } from '../../lib/reveal';
 
 /** A live change for the pairing part. `null` means "the live feed reconnected: fetch again". */
 export type PairingEvent =

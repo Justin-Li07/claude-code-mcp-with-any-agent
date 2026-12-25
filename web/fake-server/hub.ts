@@ -1397,6 +1397,14 @@ export class FakeHub {
       this.emitApproval(stored);
       this.later(() => {
         if (stored.status !== 'pushing') return;
+        if (sess.status !== 'running') {
+          // v1.25: after the session ended (the owner's Stop included) no new push starts under it.
+          stored.status = 'failed';
+          stored.note = `${stored.note}\n\nNot pushed: the AFK session ended before the push started, so its standing approval no longer covered it. Nothing was sent.`;
+          this.emitApproval(stored);
+          this.systemIfRoom(roomId, `Committed ${commit.slice(0, 12)} on the branch of ${where}, but the AFK session ended before the push started, so nothing was pushed. Request ${stored.id} in the Approvals list says so.`);
+          return;
+        }
         const how = this.takePushFailure(stored.id);
         if (!how) {
           stored.status = 'approved';
