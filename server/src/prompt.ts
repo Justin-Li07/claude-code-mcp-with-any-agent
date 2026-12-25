@@ -101,7 +101,7 @@ function teamRule(t: TeamPromptInfo): string {
   );
   if (t.canShare)
     parts.push(
-      'Before asking a Grok Bot for code work, call share_branch with a commit message and wait for the owner to approve the push, so the bot can see the code. When a bot names its grokbot/... branch and full commit hash, call merge_bot_branch, then review the listed scripts, package files and CI files before running anything.',
+      'Before asking a Grok Bot for code work, call share_branch with a commit message and wait for the owner to approve the push, so the bot can see the code. When a bot names its grokbot/... branch and full commit hash, call merge_bot_branch as the last thing in your turn: the turn ends, and you get a new one after the merge. There, call it again with the same branch and commit to list the files, and review the agent settings, scripts, package files and CI files before running anything.',
     );
   return parts.join(' ');
 }

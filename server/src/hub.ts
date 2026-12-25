@@ -6,7 +6,8 @@ import type { Detection, Driver, TurnResult } from './adapters/types.js';
 import { AdapterError, isAbort } from './adapters/types.js';
 import type { AgentRecord, Store, TeamInternal } from './db.js';
 import { newId, nowIso } from './db.js';
-import { folderKey, TurnLocks } from './locks.js';
+import { folderKey, overlaps, TurnLocks } from './locks.js';
+import { folderInUse } from './spawn.js';
 import { resolveMentions } from './mentions.js';
 import { buildPrompt } from './prompt.js';
 import type { SecretStore } from './secrets.js';
@@ -40,7 +41,7 @@ import { HubError } from './types.js';
 import { checkWebhookUrl } from './webhook-url.js';
 import type { TeamPromptInfo } from './prompt.js';
 import { teamRemote } from './teams/remote.js';
-import { commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, pushTeamCommit, headContains, redactCredentials, remoteBranchHasCommit, TeamSharingError } from './teams/sharing.js';
+import { changedFiles, commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, pushTeamCommit, headContains, redactCredentials, remoteBranchHasCommit, TeamSharingError } from './teams/sharing.js';
 import { createTeamWorktree, findTeamGitDirs, getTeamWorktreeStatus, inspectProject, isTeamWorktreeError, removeTeamWorktree, sessionWork, teamHead, worktreeFingerprint, type TeamGitDirs } from './teams/worktrees.js';
 
 export const DEFAULT_TURN_LIMIT = 8;
@@ -140,10 +141,20 @@ interface RunningTurn {
   agentId: string;
   abort: AbortController;
   messageId: string | null;
-  /** AFK mode: the turn started with allowed commands, or Codex's write sandbox. */
-  canRunCommands?: boolean;
+  /** Set right before the agent starts: the folder it works in. */
+  startedIn?: string;
   /** Set when merge_bot_branch ended this turn; the system message that says so. */
   endedForReview?: { noteId: string };
+  /** The room was stopped, or the turn cancelled some other way. */
+  cancelled?: boolean;
+  /** Settles when the turn is over and every program it started is gone. */
+  over?: Promise<void>;
+}
+
+/** A running merge of Grok Bot code into a worktree. */
+interface MergeGate {
+  folder: string;
+  over: Promise<void>;
 }
 
 interface RoomRuntime {
@@ -258,6 +269,9 @@ interface UnreviewedCommit {
   mergedBy: string;
   roomId: string;
   at: string;
+  /** The worktree's commit before and after the merge, to list its files again. */
+  before?: string;
+  after?: string;
 }
 
 /** A push whose result the hub could not confirm: the commit may or may not be on the remote. */
@@ -1049,47 +1063,108 @@ export class Hub extends EventEmitter {
     const afk = this.afkFor(room.id);
     if (afk?.publish === 'hold')
       throw new HubError(409, 'afk_hold', 'This AFK session holds publishing for the owner, so Grok Bots cannot deliver code now. They can still discuss and review');
-    let r;
+    const listed = (files: { path: string; status: string; category: string | null }[]) => files.map((f) => ({ path: f.path, status: f.status, review: f.category }));
+    // Already merged here and waiting for a review: the same call lists its files again, for the
+    // turn that carries on after the merge.
+    const waiting = (await this.unreviewedIn(git).catch(() => [])).find((u) => u.commit === commit);
+    if (waiting?.before && waiting.after)
+      return { merged: false, before: waiting.after, after: waiting.after, files: listed(await changedFiles(git, waiting.before, waiting.after)) };
+    let open: () => void = () => {};
+    const gate: MergeGate = { folder: folderKey(git.root), over: new Promise((r) => (open = r)) };
+    let ended: RunningTurn[] = [];
     try {
-      r = await mergeBotBranchGit({ git, remote: remoteName, branch, commit, requireGitHub: !this.allowNonGitHubRemotes });
+      const r = await mergeBotBranchGit({
+        git,
+        remote: remoteName,
+        branch,
+        commit,
+        requireGitHub: !this.allowNonGitHubRemotes,
+        // Everything is fetched and checked. From here until the merge is recorded, no turn starts
+        // in this worktree, and the turns in it, this one included, are ended and gone first.
+        beforeMerge: async () => {
+          if ([...this.merges].some((m) => overlaps(m.folder, gate.folder))) throw new HubError(409, 'merge_running', 'Another merge into this worktree is running. Try again after it');
+          this.merges.add(gate);
+          this.mergeCount++;
+          ended = this.turnsIn(gate.folder);
+          await this.endTurnsForMerge(ended, git.root);
+          if (this.shutDown || !this.store.getRoom(room.id) || ended.some((t) => t.cancelled) || (afk && afk.status !== 'running'))
+            throw new HubError(409, 'room_stopped', 'The room was stopped before the merge. Nothing was merged');
+        },
+      });
+      // Until a local agent reviews this code, every turn whose worktree contains this commit, in
+      // any room or team, gets no allowed commands. The commit is tracked, not the room.
+      if (r.merged) {
+        this.addUnreviewed({ commit, commonDir: git.commonDir, branch, mergedBy: agentId, roomId: room.id, at: nowIso(), before: r.before, after: r.after });
+        if (afk && afk.status === 'running') {
+          afk.pendingReviews.push({ roomId: room.id, mergedBy: agentId, branch, commit, at: nowIso() });
+          this.saveAfk(afk);
+        }
+      }
+      const files = listed(r.files);
+      const review = files.filter((f) => f.review);
+      // Branch and file names come from the bot, so the system message gives only counts.
+      const lines = [
+        `Merged a Grok Bot branch at commit ${commit} into the branch of ${room.team ? `team ${room.id}` : 'this AFK session'}: ${files.length} changed file${files.length === 1 ? '' : 's'}. This code is untrusted; the hub did not run it.`,
+      ];
+      if (review.length) lines.push(`${review.length} of them need review before anything is run.`);
+      if (r.merged) lines.push('To list the files, call merge_bot_branch again with the same branch and commit. After reviewing them, a local agent calls record_review.');
+      this.postSystem(room.id, lines.join('\n'));
+      return { merged: r.merged, before: r.before, after: r.after, files };
     } catch (err) {
-      if (err instanceof TeamSharingError) {
-        this.afkGitProblem(room.id, err.code, 'fetch');
-        throw new HubError(409, err.code, err.message);
+      const e = err instanceof TeamSharingError ? new HubError(409, err.code, err.message) : err;
+      if (err instanceof TeamSharingError) this.afkGitProblem(room.id, err.code, 'fetch');
+      // The turn that asked is over, so the room hears why. Only the hub's own code, no bot text.
+      if (ended.length && !this.shutDown && this.store.getRoom(room.id))
+        this.postSystem(room.id, `The Grok Bot branch at commit ${commit} was not merged (${e instanceof HubError ? e.code : 'internal_error'}).`);
+      throw e;
+    } finally {
+      this.merges.delete(gate);
+      open();
+    }
+  }
+
+  /** Merges of Grok Bot code running now. No turn starts in their worktrees until they are over. */
+  private readonly merges = new Set<MergeGate>();
+  /** Goes up with every merge, so a turn can tell that one ran while it was waiting. */
+  private mergeCount = 0;
+  /** How long a merge waits for ended turns and their programs to be gone. */
+  private mergeWaitMs = 30_000;
+
+  /** Local agents' turns running in a folder, or in one inside or around it. */
+  private turnsIn(folder: string): RunningTurn[] {
+    return [...this.runtimes.values()]
+      .map((rt) => rt.running)
+      .filter((t): t is RunningTurn => !!t?.startedIn && overlaps(t.startedIn, folder) && this.record(t.agentId)?.provider !== 'grokbot');
+  }
+
+  /**
+   * Ends the turns before a merge writes unreviewed code where their programs work, and waits until
+   * those programs are gone. Throws if they do not go; then nothing may be merged.
+   */
+  private async endTurnsForMerge(turns: RunningTurn[], root: string): Promise<void> {
+    for (const [roomId, rt] of this.runtimes) {
+      const t = rt.running;
+      if (!t || !turns.includes(t)) continue;
+      if (!t.abort.signal.aborted) {
+        const note = this.postSystem(
+          roomId,
+          `${cap(this.sysName(t.agentId))}'s turn was ended here, because a Grok Bot branch is being merged and nothing may run in its worktree meanwhile. The same agent gets a new turn after the merge; until a local agent calls record_review it gets no allowed commands.`,
+        );
+        t.endedForReview = { noteId: note.id };
       }
-      throw err;
+      t.abort.abort();
     }
-    // Until a local agent reviews this code, every turn whose worktree contains this commit, in
-    // any room or team, gets no allowed commands. The commit is tracked, not the room.
-    if (r.merged) {
-      this.addUnreviewed({ commit, commonDir: git.commonDir, branch, mergedBy: agentId, roomId: room.id, at: nowIso() });
-      if (afk && afk.status === 'running') {
-        afk.pendingReviews.push({ roomId: room.id, mergedBy: agentId, branch, commit, at: nowIso() });
-        this.saveAfk(afk);
-      }
+    const end = Date.now() + this.mergeWaitMs;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), this.mergeWaitMs)));
+    const gone = await Promise.race([Promise.all(turns.map((t) => t.over)).then(() => true), late]);
+    clearTimeout(timer);
+    if (!gone) throw new HubError(409, 'turn_still_running', 'A program of a turn in this worktree did not stop. Nothing was merged. Try again later');
+    // A program its parent left behind can still have the worktree as its folder.
+    while (folderInUse(root)) {
+      if (Date.now() >= end) throw new HubError(409, 'turn_still_running', 'A program is still running in this worktree. Nothing was merged. Close it and try again');
+      await new Promise((r) => setTimeout(r, 200));
     }
-    const files = r.files.map((f) => ({ path: f.path, status: f.status, review: f.category }));
-    const review = files.filter((f) => f.review);
-    // Branch and file names come from the bot, so the system message gives only counts.
-    const lines = [
-      `Merged a Grok Bot branch at commit ${commit.slice(0, 12)} into the branch of ${room.team ? `team ${room.id}` : 'this AFK session'}: ${files.length} changed file${files.length === 1 ? '' : 's'}. This code is untrusted; the hub did not run it.`,
-    ];
-    if (review.length) lines.push(`${review.length} of them need review before anything is run; the agent that merged has the list.`);
-    // The turn running in this room was given its commands before the merge, so it cannot keep
-    // running: it ends now, and the same agent gets a new turn under the review hold.
-    const live = r.merged ? this.runtimes.get(room.id)?.running : null;
-    const end = !!live?.canRunCommands && !live.abort.signal.aborted && !live.endedForReview;
-    if (end) {
-      lines.push(
-        `${cap(this.sysName(live!.agentId))}'s turn was ended here, because it could run allowed commands and this code is not reviewed yet. It gets a new turn without the allowed commands; they come back after a local agent calls record_review.`,
-      );
-    }
-    const note = this.postSystem(room.id, lines.join('\n'));
-    if (end) {
-      live!.endedForReview = { noteId: note.id };
-      live!.abort.abort();
-    }
-    return { merged: r.merged, before: r.before, after: r.after, files };
   }
 
   // AFK mode (phase 3) -------------------------------------------------------------------------
@@ -2564,6 +2639,7 @@ export class Hub extends EventEmitter {
     const rt = this.runtimes.get(roomId);
     if (!rt) return;
     this.dropQueued(rt, () => true, reason);
+    if (rt.running) rt.running.cancelled = true;
     rt.running?.abort.abort();
   }
 
@@ -2616,7 +2692,7 @@ export class Hub extends EventEmitter {
     const next = rt.queue.shift()!;
     const running: RunningTurn = { agentId: next.agentId, abort: new AbortController(), messageId: null };
     rt.running = running;
-    void this.runTurn(room, next, running).finally(() => {
+    running.over = this.runTurn(room, next, running).finally(() => {
       if (rt.running === running) rt.running = null;
       this.pump(roomId);
     });
@@ -2677,13 +2753,25 @@ export class Hub extends EventEmitter {
         return;
       }
       // AFK mode: the session this turn belongs to, its allowed commands and lessons.
-      const afk = this.afkFor(room.id);
-      // Decided now, just before the turn: held if its worktree contains an unreviewed Grok Bot
-      // commit, or if the hub cannot tell.
-      const reviewHold = afk ? await this.reviewHoldFor(current) : false;
-      // The hub may have shut down during that check (its database is then closed): start nothing.
-      if (this.shutDown) return;
-      running.canRunCommands = !!afk && !reviewHold && canEdit && (afk.allowedCommands.length > 0 || agent.provider === 'gpt');
+      let afk: AfkInternal | null;
+      let reviewHold: boolean;
+      const folder = folderKey(cwd);
+      for (;;) {
+        // No turn starts while Grok Bot code is merged into its folder.
+        const merging = [...this.merges].filter((m) => overlaps(m.folder, folder));
+        if (merging.length) await Promise.race([Promise.all(merging.map((m) => m.over)), aborted(running.abort.signal)]);
+        const seen = this.mergeCount;
+        afk = this.afkFor(room.id);
+        // Held if its worktree contains an unreviewed Grok Bot commit, or if the hub cannot tell.
+        reviewHold = afk ? await this.reviewHoldFor(current) : false;
+        // The hub may have shut down during that check (its database is then closed): start nothing.
+        if (this.shutDown) return;
+        if (running.abort.signal.aborted) break; // the agent is not started
+        // A merge that began during the check may have brought code the check did not see.
+        if (seen === this.mergeCount && ![...this.merges].some((m) => overlaps(m.folder, folder))) break;
+      }
+      // Nothing waits between the check above and this, so a merge either sees this turn or was seen.
+      running.startedIn = folder;
       const allNotes = this.store.listNotes(room.id);
       const msg = this.insert(room.id, author, '', trigger.id, 'streaming');
       running.messageId = msg.id;
@@ -2812,7 +2900,7 @@ export class Hub extends EventEmitter {
       // A turn ended by merge_bot_branch: the same agent continues, under the review hold.
       if (running.endedForReview && final.status === 'stopped') {
         const latest = this.store.getRoom(room.id);
-        if (latest && !latest.paused && latest.agentIds.includes(agent.id) && this.afkFor(room.id)?.status === 'running')
+        if (latest && !latest.paused && latest.agentIds.includes(agent.id) && !running.cancelled)
           this.runtime(room.id).queue.push({ agentId: agent.id, triggerId: running.endedForReview.noteId });
       }
       // AFK mode: usage limits, the stuck checks, and the lead's next turn.
@@ -2906,6 +2994,11 @@ export class Hub extends EventEmitter {
   static isLocalProvider(p: Provider): boolean {
     return LOCAL_PROVIDERS.includes(p);
   }
+}
+
+/** Settles when the signal fires. */
+function aborted(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => (signal.aborted ? resolve() : signal.addEventListener('abort', () => resolve(), { once: true })));
 }
 
 /** An MCP client's self-chosen name: invisible and direction characters removed, at most 60 characters. */

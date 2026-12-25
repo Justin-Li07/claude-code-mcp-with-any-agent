@@ -162,6 +162,11 @@ export interface MergeTarget {
   /** Full hash the bot named. */
   commit: string;
   requireGitHub?: boolean;
+  /**
+   * Called when everything is ready, right before `git merge` touches a file. The hub ends the
+   * turns in the worktree here. If it throws, nothing is merged.
+   */
+  beforeMerge?: () => Promise<void>;
 }
 
 export type ReviewCategory = 'agent_config' | 'script' | 'package' | 'ci' | 'git_config';
@@ -1091,7 +1096,7 @@ function sortForReview(files: MergedFile[]): MergedFile[] {
   return [...files].sort((a, b) => rank(a) - rank(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
-async function changedFiles(cwd: TeamGitDirs, from: string, to: string): Promise<MergedFile[]> {
+export async function changedFiles(cwd: TeamGitDirs, from: string, to: string): Promise<MergedFile[]> {
   const raw = await run(cwd, ['diff-tree', '-r', '--raw', '-z', '--no-abbrev', '--no-renames', from, to, '--']);
   if (raw.code !== 0) throw new TeamSharingError('git_failed', `git diff-tree failed: ${raw.stderr.trim()}`);
   return sortForReview(
@@ -1134,6 +1139,15 @@ export async function mergeBotBranch(target: MergeTarget): Promise<MergeResult> 
     return { merged: false, fastForward: false, before, after: before, remoteUrl, files: [] };
   }
   const fastForward = await isAncestor(wt.t, before, commit);
+
+  if (target.beforeMerge) {
+    await target.beforeMerge();
+    // The turn that just ended may have changed files or committed since the checks above.
+    const again = await git(wt.t, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=no', '--ignore-submodules=all']);
+    if (again !== '') throw new TeamSharingError('uncommitted_changes', 'The team worktree has uncommitted changes; share or discard them before merging.');
+    if ((await requireTeamWorktree(await requireTeamGit(target.git))).head !== before)
+      throw new TeamSharingError('merge_failed', 'The team branch moved while the merge was prepared; nothing was merged. Try again.');
+  }
 
   const message = `Merge ${branch} (${commit})`;
   const result = await run(

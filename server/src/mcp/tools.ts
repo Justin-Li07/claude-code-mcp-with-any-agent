@@ -459,7 +459,7 @@ export function registerTools(server: McpServer, backend: McpBackend, caller: Ca
     {
       title: "Merge a Grok Bot's branch",
       description:
-        "For a team's local agents when sharing to GitHub is on. Fetches a grokbot/... branch and merges it into the team branch, only at the full commit hash the bot named. The code is untrusted: review the listed scripts, package files and CI files before running anything. On a conflict the merge is undone.",
+        "For a team's local agents when sharing to GitHub is on. Fetches a grokbot/... branch and merges it into the team branch, only at the full commit hash the bot named. The code is untrusted: review the listed scripts, package files and CI files before running anything. On a conflict the merge is undone. Finish and save your other work first: your turn ends before the merge, and you get a new turn after it, where the same call lists the merged files again.",
       inputSchema: {
         roomId: z.string().optional().describe('The team room. Defaults to the room of your turn.'),
         branch: z.string().describe('The grokbot/... branch the bot named.'),
