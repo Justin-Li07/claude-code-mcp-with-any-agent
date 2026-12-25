@@ -1,3 +1,4 @@
+import { runningAfk } from '../../state/appController';
 import { useAppState, useServices } from '../../state/hooks';
 import { useAgentOptionsController } from '../addAgent';
 import { useGrokConnectionController, useGrokPairingController } from '../grokbot';
@@ -17,6 +18,7 @@ export function ConnectedAgentsScreen() {
       roomNames={roomNames}
       rooms={state.rooms}
       approvals={state.approvals}
+      afk={runningAfk(state)}
       onCreate={(b) => app.createAgent(b)}
       onQuickAdd={(b) => app.createAgent(b)}
       onUpdate={(id, p) => app.updateAgent(id, p)}

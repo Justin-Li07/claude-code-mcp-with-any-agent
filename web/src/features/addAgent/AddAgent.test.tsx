@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { ApiError } from '../../api/client';
 import type { Agent, AgentOption, Approval, OptionProvider, Room } from '../../api/types';
 import { AgentsScreen } from '../agents';
-import { agent as mkAgent, iso, room as mkRoom } from '../../test/fakes';
+import { afkSession, agent as mkAgent, iso, room as mkRoom } from '../../test/fakes';
 import { AddAgentPanel } from './AddAgentPanel';
 import { deleteConsequences } from './deleteText';
 import { AgentOptionsController } from './optionsController';
@@ -278,7 +278,7 @@ describe('Delete: what happens', () => {
       return deleteConsequences(a, { rooms: [room], agents: [a], approvals: [] }).items.join('\n');
     };
     const STOPS = /so that team stops/;
-    const UNKNOWN = /Tessera does not know who leads the team “Crew”/;
+    const UNKNOWN = /Tessera does not know who leads the team “\u2068Crew\u2069”/;
 
     it('a lead who did not start the team is told it stops', () => {
       expect(items('lead', team('lead', 'starter'))).toMatch(STOPS);
@@ -304,9 +304,40 @@ describe('Delete: what happens', () => {
     it('leadId null: an unfinished team\u2019s member is told the lead is not known, and no one else is', () => {
       const d = items('member', team(null, 'member'));
       expect(d).toMatch(UNKNOWN);
-      expect(d).toMatch(/It leaves the team “Crew”/);
+      expect(d).toMatch(/It leaves the team “\u2068Crew\u2069”/);
       expect(d).not.toMatch(STOPS);
       expect(items('starter', team(null, 'starter'))).not.toMatch(/team/);
+    });
+
+    describe('away mode leads', () => {
+      const parent = mkRoom({ id: 'r1', name: 'Main', agentIds: ['lead', 'member'] });
+      const running = afkSession({ id: 'afk-1', roomId: 'r1', leadId: 'lead', status: 'running' });
+      const AWAY = /It leads away mode in “\u2068Main\u2069”, so that session stops as if you had pressed Stop/;
+      const withAfk = (id: string, rooms: Room[], afk = [running]) => {
+        const a = mkAgent({ id, provider: 'claude' });
+        return deleteConsequences(a, { rooms, agents: [a], approvals: [], afk }).items.join('\n');
+      };
+
+      it('the lead of a running session is told it stops; a member and a finished session are not', () => {
+        expect(withAfk('lead', [parent])).toMatch(AWAY);
+        expect(withAfk('member', [parent])).not.toMatch(/away mode/);
+        expect(withAfk('lead', [parent], [{ ...running, status: 'finished' }])).not.toMatch(/away mode/);
+        expect(withAfk('lead', [parent], [])).not.toMatch(/away mode/);
+      });
+
+      it('an agent that leads a team and a session hears both, once each', () => {
+        const d = withAfk('lead', [parent, team('lead', 'starter')]);
+        expect(d).toMatch(AWAY);
+        expect(d).toMatch(STOPS);
+        expect(d.match(/away mode/g)).toHaveLength(1);
+        expect(d.match(/so that team stops/g)).toHaveLength(1);
+      });
+
+      it('the team lead who does not lead the session hears only about the team', () => {
+        const d = withAfk('member', [parent, team('member', 'lead')]);
+        expect(d).toMatch(STOPS);
+        expect(d).not.toMatch(/away mode/);
+      });
     });
   });
 

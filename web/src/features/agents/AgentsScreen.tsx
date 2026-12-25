@@ -1,6 +1,6 @@
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import type { AgentCreate, AgentPatch, AgentQuickCreate } from '../../api/client';
-import type { Agent, Approval, Room } from '../../api/types';
+import type { AfkSession, Agent, Approval, Room } from '../../api/types';
 import { AddAgentPanel, deleteConsequences, type AgentOptionsController } from '../addAgent';
 import { GROKBOT_CONNECT_ID } from '../grokbot/GrokBotConnect';
 import { AgentForm, providerLabel } from './AgentForm';
@@ -25,6 +25,8 @@ export interface AgentsScreenProps {
   /** For the delete confirmation: rooms and teams it is in, and its waiting approvals. */
   rooms?: Room[];
   approvals?: Approval[];
+  /** Running away mode sessions, for the delete confirmation. */
+  afk?: AfkSession[];
   /** Contract v1.22: adding a Grok Bot by one message. */
   pairing?: GrokPairingController;
   /** Adds an agent to a room (offered after a Grok Bot is allowed). */
@@ -223,7 +225,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
                   }}
                   onConfirm={() => void confirmDelete(a)}
                 >
-                  <DeleteDetails agent={a} agents={props.agents} rooms={props.rooms ?? []} approvals={props.approvals ?? []} roomNames={props.roomNames} />
+                  <DeleteDetails agent={a} agents={props.agents} rooms={props.rooms ?? []} approvals={props.approvals ?? []} roomNames={props.roomNames} afk={props.afk} />
                 </ConfirmDelete>
               ) : (
                 <div className="tf-actions ag-actions">
@@ -268,14 +270,16 @@ function DeleteDetails({
   rooms,
   approvals,
   roomNames,
+  afk,
 }: {
   agent: Agent;
   agents: Agent[];
   rooms: Room[];
   approvals: Approval[];
   roomNames?: Record<string, string>;
+  afk?: AfkSession[];
 }) {
-  const d = deleteConsequences(agent, { agents, rooms, approvals, roomNames });
+  const d = deleteConsequences(agent, { agents, rooms, approvals, roomNames, afk });
   return (
     <>
       <p>This happens at once:</p>
