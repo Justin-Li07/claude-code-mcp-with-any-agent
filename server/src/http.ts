@@ -3,6 +3,8 @@ import { existsSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import type { Caller, Hub } from './hub.js';
+import type { GrokBotConnectionManager } from './grokbot/connection.js';
+import type { GrokBotPairing } from './grokbot/pairing.js';
 import { checkMainRequest } from './security.js';
 import { serveMissingApp, serveStatic } from './static.js';
 import { HubError } from './types.js';
@@ -70,6 +72,9 @@ export interface MainHandlerOptions {
   port: () => number;
   /** Handles /mcp after the security checks. */
   mcp: (req: IncomingMessage, res: ServerResponse, caller: Caller, callerKey: string) => Promise<void>;
+  /** The Grok Bot connection (made after the handler, so a getter). */
+  connection?: () => GrokBotConnectionManager;
+  pairing?: () => GrokBotPairing;
   /** Folder of the built web app, or null. */
   webDist?: string | null;
 }
@@ -104,8 +109,55 @@ export function createMainHandler(opts: MainHandlerOptions) {
   add('POST', '/api/approvals/:id', ({ params, body }) => hub.decideApproval(params[0]!, body));
   add('GET', '/api/approvals/:id/diff', ({ params }) => hub.approvalDiff(params[0]!));
 
+  // The Grok Bot connection: browser session only, like everything under /api.
+  const conn = () => {
+    const c = opts.connection?.();
+    if (!c) throw new HubError(503, 'not_ready', 'The Grok Bot connection is not ready');
+    return c;
+  };
+  add('GET', '/api/grokbot/connection', () => conn().view());
+  add('PATCH', '/api/grokbot/connection', ({ body }) => conn().setAutoStart(body.autoStart));
+  add('POST', '/api/grokbot/connection/on', async ({ res, body }) => {
+    if (body.autoStart !== undefined && typeof body.autoStart !== 'boolean') throw new HubError(400, 'invalid_request', 'autoStart must be true or false');
+    sendJson(res, 200, await conn().on(body.autoStart !== false));
+  });
+  add('POST', '/api/grokbot/connection/off', async ({ res }) => sendJson(res, 200, await conn().off()));
+  add('POST', '/api/grokbot/connection/new-password', async ({ res }) => sendJson(res, 200, await conn().newPassword()));
+  // The owner's ngrok authtoken: write-only.
+  add('PUT', '/api/grokbot/connection/ngrok-token', async ({ res, body }) => sendJson(res, 200, await conn().setNgrokToken(body.text)));
+  add('DELETE', '/api/grokbot/connection/ngrok-token', async ({ res }) => {
+    sendJson(res, 200, await conn().deleteNgrokToken());
+  });
+  // Adding a Grok Bot by one message.
+  const pairing = () => {
+    const p = opts.pairing?.();
+    if (!p) throw new HubError(503, 'not_ready', 'Adding Grok Bots is not ready');
+    return p;
+  };
+  add('GET', '/api/grokbot/invite', () => pairing().inviteView());
+  add('POST', '/api/grokbot/invite', () => pairing().openInvite());
+  add('DELETE', '/api/grokbot/invite', () => {
+    pairing().closeInvite();
+    return null;
+  });
+  add('GET', '/api/grokbot/pending', () => pairing().listPending());
+  add('POST', '/api/grokbot/pending/:id/paste', async ({ res, params, body }) => sendJson(res, 200, await pairing().paste(params[0]!, body.text)));
+  add('POST', '/api/grokbot/pending/:id/allow', ({ params, body }) => pairing().allow(params[0]!, body.name));
+  add('DELETE', '/api/grokbot/pending/:id', ({ params }) => {
+    pairing().refuse(params[0]!);
+    return null;
+  });
+  // The only place the password leaves the hub: for the owner's Copy button. Never cached.
+  add('GET', '/api/grokbot/connection/authorization', async () => conn().authorization());
+
   add('GET', '/api/agents', () => hub.listAgents());
-  add('POST', '/api/agents', ({ body }) => hub.createAgent(body));
+  add('POST', '/api/agents', async ({ res, body }) => {
+    // { provider } alone returns the existing agent of that provider with 200 and creates nothing.
+    const r = await hub.createAgentFull(body);
+    sendJson(res, r.created ? 201 : 200, r.agent);
+  });
+  add('GET', '/api/agent-options', () => hub.agentOptions());
+  add('POST', '/api/agent-options/refresh', async ({ res }) => sendJson(res, 200, await hub.refreshAgentOptions()));
   add('PATCH', '/api/agents/:id', ({ params, body }) => hub.updateAgent(params[0]!, body));
   add('DELETE', '/api/agents/:id', async ({ params }) => {
     await hub.deleteAgent(params[0]!);
@@ -134,6 +186,15 @@ export function createMainHandler(opts: MainHandlerOptions) {
   add('POST', '/api/rooms/:id/tasks', ({ params, body }) => hub.createTask(params[0]!, body));
   add('PATCH', '/api/tasks/:id', ({ params, body }) => hub.updateTask(params[0]!, body));
   add('GET', '/api/rooms/:id/usage', ({ params }) => hub.listUsage(params[0]!));
+  // AFK mode: only the signed-in browser reaches these routes.
+  add('POST', '/api/rooms/:id/afk', ({ params, body }) => hub.startAfk(params[0]!, body));
+  add('GET', '/api/rooms/:id/afk', ({ params }) => hub.listAfk(params[0]!));
+  add('POST', '/api/afk/:id/stop', ({ params }) => hub.stopAfk(params[0]!));
+  add('GET', '/api/afk', ({ url }) => hub.listAllAfk(url.searchParams.get('status')));
+  add('DELETE', '/api/rooms/:id/lessons', ({ params }) => {
+    hub.deleteLessons(params[0]!);
+    return null;
+  });
 
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -184,8 +245,8 @@ export function createMainHandler(opts: MainHandlerOptions) {
         if (out === null) {
           res.writeHead(204).end();
         } else {
-          // POST creates (201), except deciding an approval, which changes one (200).
-          const created = req.method === 'POST' && !url.pathname.startsWith('/api/approvals/');
+          // POST creates (201), except deciding an approval or stopping a session, which change one (200).
+          const created = req.method === 'POST' && !url.pathname.startsWith('/api/approvals/') && !url.pathname.startsWith('/api/afk/');
           sendJson(res, created ? 201 : 200, out);
         }
         return;

@@ -1,6 +1,6 @@
 {
   "name": "agent-hub-server",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Local hub where Claude, Gemini, Grok and GPT agents share one chat room.",
   "type": "module",
@@ -21,7 +21,8 @@
     "prestart": "npm run build",
     "start:built": "node dist/index.js",
     "sign-in-link": "node dist/commands/sign-in-link.js",
-    "owner-key": "node dist/commands/owner-key.js"
+    "owner-key": "node dist/commands/owner-key.js",
+    "grok-connect": "node dist/commands/grok-connect.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

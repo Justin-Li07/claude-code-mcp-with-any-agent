@@ -13,7 +13,7 @@
  * stored credentials. The prompt goes over stdin where the CLI supports it, so message text never
  * appears on a command line.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Launch } from '../spawn.js';
@@ -71,19 +71,24 @@ abstract class VendorDriver implements Driver {
   /** Locates the CLI and checks its sign-in. */
   protected async detectCli(binary: string, name: string, model: string | null): Promise<Detection> {
     const cli = locate(binary, this.env);
-    if (!cli) return this.no(`${name} is not installed`);
+    if (!cli) return this.no(`${name} is not installed`, 'not_installed');
     if (!cli.launch) return this.no(SHIM_REASON(name));
     const problem = await this.checkSignIn(cli.launch, process.cwd());
-    if (problem) return this.no(problem);
+    if (problem) return this.no(problem, signInKind(problem));
     this.launch = cli.launch;
     this.model = model;
     return { available: true, reason: null, model };
   }
 
-  protected no(reason: string): Detection {
+  protected no(reason: string, kind: Detection['kind'] = 'error'): Detection {
     this.launch = null;
-    return { available: false, reason, model: null };
+    return { available: false, reason, model: null, kind };
   }
+}
+
+/** A sign-in problem is "not signed in" only when no sign-in exists; any other problem is an error. */
+export function signInKind(problem: string): 'not_signed_in' | 'error' {
+  return /\bis not signed in\b/.test(problem) || problem === GEMINI_CANNOT_TELL ? 'not_signed_in' : 'error';
 }
 
 // Claude ---------------------------------------------------------------------------------------
@@ -110,10 +115,11 @@ export class ClaudeAdapter extends VendorDriver {
     return this.detectCli('claude', 'Claude Code', this.env.CLAUDE_MODEL || null);
   }
 
-  protected async checkSignIn(launch: Launch, cwd: string): Promise<string | null> {
+  protected async checkSignIn(launch: Launch): Promise<string | null> {
     // `claude auth status` prints JSON and exits 0 when signed in. Only authMethod is read; the
-    // rest (which names the account) is discarded and never logged.
-    const st = await runQuick(launch, ['auth', 'status'], this.env, cwd);
+    // rest (which names the account) is discarded and never logged. It runs outside the room's
+    // folder: turns ignore that folder's settings, and a helper named there must not start.
+    const st = await runQuick(launch, ['auth', 'status'], this.env, os.homedir());
     return claudeSignInProblem(st.code, st.stdout);
   }
 
@@ -122,15 +128,22 @@ export class ClaudeAdapter extends VendorDriver {
     if (input.access === 'edit') {
       // Edit access: acceptEdits auto-accepts file edits in the working folder; other tools keep
       // their normal checks.
-      args.push('--permission-mode', 'acceptEdits');
+      // Only the owner's user settings load. In -p mode Claude Code would otherwise trust the
+      // folder: it would run hooks from its .claude/settings.json and start the servers in its
+      // .mcp.json by itself, and that code may come from a merged Grok Bot branch.
+      args.push('--permission-mode', 'acceptEdits', '--setting-sources', 'user');
     } else {
       // Read access: --restricted confines the file tools to the working folder, removes the
       // tools that run commands, and ignores the user's and project's settings files, so their
       // allow rules cannot widen it. --tools offers only reading tools (no Edit or Write), and
       // dontAsk refuses anything not allowed instead of waiting for a person.
       const tools = ['Read', 'Grep', 'Glob', ...(input.webAccess === false ? [] : ['WebSearch', 'WebFetch'])];
-      args.push('--permission-mode', 'dontAsk', '--restricted', '--tools', tools.join(','));
+      // --restricted still starts the servers in .mcp.json, so --strict-mcp-config leaves only the
+      // hub's own server.
+      args.push('--permission-mode', 'dontAsk', '--restricted', '--strict-mcp-config', '--tools', tools.join(','));
     }
+    // No hooks at all: the owner's own hooks could run project files too (a formatter, for example).
+    args.push('--settings', '{"disableAllHooks":true}');
     // Web research: let its own WebSearch and WebFetch tools run without a prompt. This gives
     // shell commands no network access; Bash still needs approval, which -p cannot give.
     // With web research off in the room, both tools are denied outright.
@@ -142,6 +155,10 @@ export class ClaudeAdapter extends VendorDriver {
       const config = { mcpServers: { [TURN_MCP_SERVER]: { type: 'http', url: input.mcp.url, headers: { Authorization: `Bearer \${${TURN_TOKEN_VAR}}` } } } };
       args.push('--mcp-config', JSON.stringify(config), '--allowedTools', `mcp__${TURN_MCP_SERVER}`);
     }
+    // AFK mode: one exact Bash rule per allowed command. Claude Code matches `Bash(cmd)` against
+    // that exact command only; `cmd:*` prefix rules are never used.
+    if (input.access === 'edit' && !input.reviewHold)
+      for (const c of input.allowedCommands ?? []) args.push('--allowedTools', `Bash(${c})`);
     if (model) args.push('--model', model);
     const out = new TextJoiner(input.onDelta);
     let partial = false;
@@ -271,6 +288,68 @@ export function geminiEnvFileProblem(env: Env, cwd: string): string | null {
   return null;
 }
 
+/** `.env` names that can load code into, or change the settings of, the programs Gemini CLI starts. */
+const GEMINI_CODE_VARS = /^(NODE_.*|PATH|PATHEXT|COMSPEC|SHELL|BASH_ENV|ENV|LD_.*|DYLD_.*|GIT_.*|GEMINI_.*|PYTHON.*|NPM_CONFIG_.*)$/i;
+/** Settings a project's .gemini/settings.json may have: they start nothing. */
+const GEMINI_PLAIN_KEYS = new Set(['selectedAuthType', 'theme', 'ui', 'model']);
+/** Entries of a project's .gemini folder that start nothing by themselves. */
+const GEMINI_PLAIN_FILES = new Set(['settings.json', '.env', 'gemini.md', '.gitignore', 'commands', 'styleguide.md', 'config.yaml']);
+
+/**
+ * Why Gemini cannot run in this folder, or null. A project's `.gemini` folder can start programs by
+ * itself (hooks, MCP servers, tool discovery, extensions, a sandbox), and Gemini CLI documents no
+ * run option that ignores it: an untrusted folder makes a run without a person fail. The code may
+ * come from a merged Grok Bot branch, so the hub refuses instead of guessing.
+ */
+export function geminiProjectProblem(env: Env, cwd: string): string | null {
+  const home = path.resolve(env.USERPROFILE || env.HOME || os.homedir());
+  for (let dir = path.resolve(cwd); dir !== home; ) {
+    const why = (what: string) =>
+      `Gemini CLI would load ${what} from this project by itself, which can run programs without asking. The hub does not run Gemini here. Remove it from the project to use Gemini`;
+    const folder = path.join(dir, '.gemini');
+    let entries: string[] = [];
+    try {
+      entries = readdirSync(folder);
+    } catch (err) {
+      if (!['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '')) return why(folder);
+    }
+    if (entries.some((e) => !GEMINI_PLAIN_FILES.has(e.toLowerCase()))) return why(folder);
+    if (entries.some((e) => e.toLowerCase() === 'settings.json')) {
+      const file = path.join(folder, 'settings.json');
+      let data: Record<string, unknown>;
+      try {
+        data = JSON.parse(stripJsonComments(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) || '{}') as Record<string, unknown>;
+      } catch {
+        return why(file);
+      }
+      const security = (data.security ?? {}) as Record<string, unknown>;
+      if (Object.keys(data).some((k) => k !== 'security' && !GEMINI_PLAIN_KEYS.has(k)) || Object.keys(security).some((k) => k !== 'auth')) return why(file);
+    }
+    for (const file of [path.join(folder, '.env'), path.join(dir, '.env')]) {
+      let text: string;
+      try {
+        text = readFileSync(file, 'utf8');
+      } catch {
+        continue;
+      }
+      const bad = envFileNames(text).filter((n) => GEMINI_CODE_VARS.test(n));
+      if (bad.length) return why(`${[...new Set(bad)].join(', ')} in ${file}`);
+    }
+    // Up to the repository's top folder; without one, only the room's own folder.
+    const up = path.dirname(dir);
+    if (up === dir || existsSync(path.join(dir, '.git')) || !insideRepo(up)) break;
+    dir = up;
+  }
+  return null;
+}
+
+function insideRepo(start: string): boolean {
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    if (existsSync(path.join(dir, '.git'))) return true;
+    if (path.dirname(dir) === dir) return false;
+  }
+}
+
 /**
  * Gemini CLI's settings files, lowest precedence first: system defaults, user, workspace, system.
  * These hold preferences only; the sign-in itself is cached elsewhere and never opened.
@@ -340,7 +419,7 @@ export class GeminiAdapter extends VendorDriver {
     // (security.auth.selectedType) without any secret, so those are read, in the room's folder
     // too because workspace settings can change it. The cached sign-in itself is never opened.
     // API-key and Vertex variables are already removed from its environment (billing.ts).
-    return geminiSignInProblem(geminiSettingsFiles(this.env, cwd)) ?? geminiEnvFileProblem(this.env, cwd);
+    return geminiSignInProblem(geminiSettingsFiles(this.env, cwd)) ?? geminiEnvFileProblem(this.env, cwd) ?? geminiProjectProblem(this.env, cwd);
   }
 
   protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
@@ -432,6 +511,45 @@ export function configuredCodexModel(env: Env): string | null {
   return null;
 }
 
+/** The main checkout a linked worktree belongs to, from its `.git` file, or null. */
+function mainCheckout(root: string): string | null {
+  try {
+    const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(path.join(root, '.git'), 'utf8'));
+    if (!m) return null;
+    const common = path.resolve(root, m[1]!, '..', '..');
+    return path.basename(common).toLowerCase() === '.git' ? path.dirname(common) : null;
+  } catch {
+    return null; // a folder, or none
+  }
+}
+
+/**
+ * A `-c` value that marks the turn's folder untrusted for this run: the folder, every folder above
+ * it, and the main checkout of its worktree, since Codex may look the trust up under any of them.
+ * An inline table, because a dotted key would split a path at its dots.
+ */
+export function codexUntrusted(cwd: string): string {
+  const dirs = new Set<string>();
+  const add = (d: string) => {
+    for (const form of [d, d.toLowerCase()]) dirs.add(process.platform === 'win32' ? form : d);
+  };
+  const starts = [path.resolve(cwd)];
+  try {
+    starts.push(realpathSync.native(cwd));
+  } catch {
+    // the turn fails by itself when the folder is missing
+  }
+  for (const start of starts) {
+    for (let dir = start; ; dir = path.dirname(dir)) {
+      add(dir);
+      const main = mainCheckout(dir);
+      if (main) add(main);
+      if (path.dirname(dir) === dir) break;
+    }
+  }
+  return `projects={${[...dirs].map((d) => `${JSON.stringify(d)}={trust_level="untrusted"}`).join(',')}}`;
+}
+
 export class GptAdapter extends VendorDriver {
   readonly label = 'GPT';
   readonly provider = 'gpt' as const;
@@ -462,24 +580,31 @@ export class GptAdapter extends VendorDriver {
     return visible[0]!;
   }
 
-  protected async checkSignIn(launch: Launch, cwd: string): Promise<string | null> {
-    // `codex login status` exits 0 when signed in and names the method (on stderr).
-    const st = await runQuick(launch, ['login', 'status'], this.env, cwd);
+  protected async checkSignIn(launch: Launch): Promise<string | null> {
+    // `codex login status` exits 0 when signed in and names the method (on stderr). It runs
+    // outside the room's folder, whose .codex/ settings the turns ignore too.
+    const st = await runQuick(launch, ['login', 'status'], this.env, os.homedir());
     return codexSignInProblem(st.code, st.stdout + '\n' + st.stderr);
   }
 
   protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
     // `codex exec` keeps its default read-only sandbox. `-` reads the prompt from stdin.
     // Read access keeps the default read-only sandbox; edit access uses workspace-write.
-    const args = ['exec', '--json', '--cd', input.cwd, '--sandbox', input.access === 'edit' ? 'workspace-write' : 'read-only'];
+    // AFK mode: until a local agent reviews merged Grok Bot code, Codex runs read-only there.
+    const write = input.access === 'edit' && !input.reviewHold;
+    const args = ['exec', '--json', '--cd', input.cwd, '--sandbox', write ? 'workspace-write' : 'read-only'];
     // workspace-write also lets Codex write to the temp folders ($TMPDIR, which is %TEMP% on
     // Windows, and /tmp) by default. Edit access means the project folder only, so exclude them.
-    if (input.access === 'edit') {
+    if (write) {
       args.push('-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true');
     }
     // Codex refuses to run outside a Git repository (or a folder it trusts). Rooms may use any
     // folder, so skip that check; the sandbox above is always set explicitly and stays on.
     args.push('--skip-git-repo-check');
+    // Codex loads a project's .codex/ folder (settings, MCP servers that run outside the sandbox,
+    // hooks) once the owner trusted the project, and a worktree can inherit that. The code may come
+    // from a merged Grok Bot branch, so the folder counts as untrusted for this run.
+    args.push('-c', codexUntrusted(input.cwd), '-c', 'approval_policy="never"');
     // Use the OpenAI provider with the ChatGPT sign-in, whatever config.toml says, so a custom
     // paid provider set there is never used.
     args.push('-c', 'model_provider="openai"');

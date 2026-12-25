@@ -7,6 +7,10 @@ import { randomBytes } from 'node:crypto';
 import type { Agent, Approval, ApprovalDiff, ApprovalDiffFile, HubEvent, Message, Note, Notice, Provider, Room, Task, Usage } from '../src/api/types';
 import { buildSeed } from './seed';
 import { EXPIRED_SIGN_IN_CODE } from './seed2';
+import { DEFAULT_NAMES, FakeAgentOptions, OPTION_PROVIDERS } from './agentOptions';
+import type { OptionProvider } from '../src/api/types';
+import { FakeGrokConnection, type ConnectionStart } from './grokbotConnection';
+import { FakeGrokPairing } from './grokbotPairing';
 import { chunkText, parseMentions, slugifyAgentId, validProjectPath, webhookHostOf } from './util';
 
 export interface HubOptions {
@@ -26,8 +30,14 @@ export interface HubOptions {
   mockAgents?: boolean;
   /** Start with seed data. Default true. */
   seed?: boolean;
-  /** Whether the Grok Bot gateway is "on". Default true. */
+  /** Whether the Grok Bot gateway is "on" at startup. Default true. Ignored when grokbotConnection is set. */
   gatewayOn?: boolean;
+  /** Contract v1.19: the Grok Bot connection's state at startup. Default: connected if gatewayOn, else off. */
+  grokbotConnection?: ConnectionStart;
+  /** How long turning the connection on stays `starting`. Default 4 s. */
+  grokbotConnectMs?: number;
+  /** Contract v1.20: how long checking the CLIs takes. Default 1500 ms. */
+  agentOptionsMs?: number;
   /** Log sink. Lines never contain keys, webhook URLs, turn tokens, sign-in codes or session ids. */
   log?: (line: string) => void;
   /** Phase 2: /api (except health and session) and /ws need a session token. Default false. */
@@ -129,6 +139,9 @@ export class FakeHub {
       mockAgents: true,
       seed: true,
       gatewayOn: true,
+      grokbotConnection: options.grokbotConnection ?? (options.gatewayOn === false ? 'off' : 'connected'),
+      grokbotConnectMs: 4000,
+      agentOptionsMs: 1500,
       requireSignIn: false,
       signInCodeMs: 5 * 60_000,
       maxActiveTeams: 4,
@@ -138,6 +151,49 @@ export class FakeHub {
       log: options.log ?? ((line) => console.log(line)),
     };
     if (this.opts.seed) this.loadSeed();
+    this.agentOptions.control({ refreshMs: this.opts.agentOptionsMs });
+    this.grokbot = new FakeGrokConnection({
+      start: this.opts.grokbotConnection,
+      startMs: this.opts.grokbotConnectMs,
+      changed: (connection) => {
+        this.emit({ type: 'grokbot.connection', connection }, { kind: 'app' });
+        for (const [id, s] of this.agents) if (s.agent.provider === 'grokbot') this.emitAgent(id);
+      },
+    });
+    this.pairing = new FakeGrokPairing({
+      connection: () => ({ on: this.grokbot.gatewayOn, serverUrl: this.grokbot.view().serverUrl }),
+      createAgent: (b) => this.createAgent(b),
+      onInvite: (invite) => this.emit({ type: 'grokbot.invite', invite }, { kind: 'app' }),
+      onPending: (pending) => this.emit({ type: 'grokbot.pending', pending }, { kind: 'app' }),
+      onPendingDeleted: (id) => this.emit({ type: 'grokbot.pending.deleted', id }, { kind: 'app' }),
+    });
+  }
+
+  /** Contract v1.22: adding a Grok Bot by one message (REST under /api/grokbot/invite and /pending). */
+  readonly pairing: FakeGrokPairing;
+
+  /** Contract v1.19: the Grok Bot connection (REST under /api/grokbot/connection). */
+  readonly grokbot: FakeGrokConnection;
+
+  /** Contract v1.20: one-button agents (REST under /api/agent-options). */
+  readonly agentOptions = new FakeAgentOptions(1500, {
+    defaults: (p) => this.defaultsFor(p),
+    agentIds: (p) => this.ownAgentsOf(p),
+    emit: (options) => this.emit({ type: 'agent-options.updated', options }, { kind: 'app' }),
+  });
+
+  private ownAgentsOf(p: OptionProvider): string[] {
+    return [...this.agents.values()].filter((s) => s.agent.provider === p && s.agent.teamRoomId === null).map((s) => s.agent.id);
+  }
+
+  private defaultsFor(p: OptionProvider): { id: string; name: string; model: string | null } {
+    const n = this.ownAgentsOf(p).length;
+    const name = n === 0 ? DEFAULT_NAMES[p] : `${DEFAULT_NAMES[p]} ${n + 1}`;
+    return { id: slugifyAgentId(name, p, (x) => this.usedAgentIds.has(x)), name, model: null };
+  }
+
+  private emitOptions() {
+    this.emit({ type: 'agent-options.updated', options: this.agentOptions.list() }, { kind: 'app' });
   }
 
   // ---------------------------------------------------------------- events
@@ -216,9 +272,9 @@ export class FakeHub {
       } else if (!this.webhooks.has(id)) {
         unavailable = true;
         statusReason = 'No webhook key is stored for this Grok Bot';
-      } else if (!this.opts.gatewayOn) {
+      } else if (!this.grokbot.gatewayOn) {
         unavailable = true;
-        statusReason = 'The Grok Bot gateway is off. Set GATEWAY_TOKEN and GATEWAY_PUBLIC_HOST';
+        statusReason = 'The Grok Bot connection is off. Turn it on with Connect Grok Bot on the Agents screen.';
       }
     }
     return {
@@ -241,6 +297,16 @@ export class FakeHub {
   }
 
   createAgent(body: Record<string, unknown>): Agent {
+    // Contract v1.20: { provider } alone, or { provider, another: true }, uses the hub's defaults.
+    const keys = Object.keys(body).filter((k) => body[k] !== undefined);
+    if (OPTION_PROVIDERS.includes(body.provider as OptionProvider) && keys.every((k) => k === 'provider' || k === 'another')) {
+      const p = body.provider as OptionProvider;
+      if (body.another !== undefined && body.another !== true) throw new HubError(400, 'invalid_another', 'another must be true');
+      const existing = this.ownAgentsOf(p)[0];
+      if (existing && body.another !== true) return this.getAgent(existing);
+      const d = this.defaultsFor(p);
+      return this.createAgent({ provider: p, name: d.name, model: d.model });
+    }
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     if (!name || name.length > 80) throw new HubError(400, 'invalid_name', 'A name needs 1 to 80 characters');
     const provider = body.provider as Provider;
@@ -276,6 +342,7 @@ export class FakeHub {
     if (provider === 'grokbot') this.webhooks.set(id, { url: body.webhookUrl as string, key: body.webhookKey as string });
     this.opts.log(`agent created: ${id} (${provider})`);
     this.emitAgent(id);
+    this.emitOptions();
     return this.getAgent(id);
   }
 
@@ -340,10 +407,33 @@ export class FakeHub {
         this.emitRoom(t.roomId, { type: 'task.updated', task: { ...t } });
       }
     }
+    // Contract v1.20: its pending approvals expire, and a team it leads that is not finished stops.
+    for (const a of this.approvals.values()) {
+      if (a.status === 'pending' && a.agentId === id) {
+        a.status = 'expired';
+        a.decidedAt = new Date().toISOString();
+        this.emitApproval(a);
+      }
+    }
+    for (const room of this.rooms.values()) {
+      const t = room.team;
+      if (t && t.startedBy.id === id && (t.status === 'working' || t.status === 'waiting' || t.status === 'paused')) {
+        const rt = this.runtime.get(room.id);
+        if (rt) {
+          rt.queue = [];
+          if (rt.running) this.cancelRunning(room.id, 'stopped');
+        }
+        t.status = 'stopped';
+        this.emitRoomUpdated(room);
+        this.systemIfRoom(t.parentRoomId, `Team ${room.id} was stopped because its lead, ${s.agent.name}, was deleted. Its work so far is kept.`);
+      }
+    }
     this.agents.delete(id);
     this.webhooks.delete(id);
     this.opts.log(`agent deleted: ${id}`);
     this.emit({ type: 'agent.deleted', agentId: id }, { kind: 'app' });
+    this.emitOptions();
+    this.promoteWaitingTeams();
   }
 
   // ---------------------------------------------------------------- rooms
@@ -1383,6 +1473,9 @@ export class FakeHub {
 
   /** Stop every turn and timer. */
   shutdown() {
+    this.grokbot.shutdown();
+    this.pairing.shutdown();
+    this.agentOptions.shutdown();
     for (const id of this.runtime.keys()) this.stopRoom(id);
     this.tokens.clear();
     this.closed = true;

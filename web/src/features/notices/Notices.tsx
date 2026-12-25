@@ -11,6 +11,7 @@ export const NOTICE_LABEL: Record<Notice['kind'], string> = {
   owner_key_shown: 'Owner key shown',
   sign_in_link_created: 'Sign-in link made',
   recall_used: 'Recall used',
+  grokbot_connection: 'Grok Bot connection',
 };
 
 /** Why a notice matters, in the app's own words. The notice text itself comes from the hub. */
@@ -19,6 +20,7 @@ const NOTICE_HINT: Record<Notice['kind'], string> = {
   owner_key_shown: 'The owner key lets a program use the hub’s MCP tools as you. If you did not do this, find out what did.',
   sign_in_link_created: 'If you did not run the command, a program on this computer may be trying to sign in.',
   recall_used: 'A Grok Bot read this room from outside a turn.',
+  grokbot_connection: 'The Grok Bot connection was turned on from outside this page. You can turn it off on the Agents screen.',
 };
 
 function readSeen(): string {

@@ -14,7 +14,7 @@ export function folderKey(p: string): string {
   return process.platform === 'win32' ? real.toLowerCase() : real;
 }
 
-function overlaps(a: string, b: string): boolean {
+export function overlaps(a: string, b: string): boolean {
   return a.startsWith(b) || b.startsWith(a);
 }
 

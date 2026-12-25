@@ -19,9 +19,10 @@
  * own config that would make Git run a program or send data elsewhere are
  * refused (`unsafe_git_config`), since agents can write that config.
  */
-import { execFile } from 'node:child_process';
+import { showInvisible as vis } from '../names.js';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { promises as fs, rmdirSync } from 'node:fs';
+import { existsSync, promises as fs, rmdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -97,6 +98,8 @@ export interface CreateTeamWorktreeOptions {
   shortId: string;
   /** Folder that holds team worktrees. Created if missing. Should be outside the repository. */
   worktreesDir: string;
+  /** Start from this full commit hash (which must exist in the repository) instead of the project's current commit. */
+  baseCommit?: string;
 }
 
 export interface TeamWorktree {
@@ -187,6 +190,105 @@ export interface GitTarget {
   root?: string;
 }
 
+/**
+ * Settings that keep every Git process the hub starts from waiting on a person: no terminal
+ * prompt, no askpass program (Git's, SSH's or Git Credential Manager's window), and SSH in batch
+ * mode unless the owner set their own SSH command. Credential helpers stay on, so a stored
+ * sign-in (such as Git Credential Manager's or `gh auth setup-git`) still works silently; a
+ * missing sign-in fails at once instead of opening a window.
+ */
+export function nonInteractiveGitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base };
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_ASKPASS = '';
+  env.SSH_ASKPASS = '';
+  env.SSH_ASKPASS_REQUIRE = 'never';
+  env.GCM_INTERACTIVE = 'never';
+  env.GCM_GUI_PROMPT = 'false';
+  // Git takes GIT_SSH_COMMAND first, then GIT_SSH, then core.sshCommand. The owner's own command
+  // (and so their key or program) is kept, with batch mode added to it.
+  if (env.GIT_SSH_COMMAND) env.GIT_SSH_COMMAND = withBatchMode(env.GIT_SSH_COMMAND);
+  else if (!env.GIT_SSH) env.GIT_SSH_COMMAND = withBatchMode(ownerSshCommand(env) ?? 'ssh');
+  return env;
+}
+
+/** An SSH command with batch mode added: `-o BatchMode=yes` for OpenSSH, `-batch` for PuTTY's plink. */
+export function withBatchMode(command: string): string {
+  const first = (/^\s*("[^"]*"|'[^']*'|\S+)/.exec(command)?.[1] ?? '').replace(/^["']|["']$/g, '');
+  const name = path.basename(first.replace(/\\/g, '/')).toLowerCase().replace(/\.exe$/, '');
+  if (/batchmode/i.test(command) || /(^|\s)-batch(\s|$)/.test(command)) return command;
+  if (name === 'ssh') return `${command} -o BatchMode=yes`;
+  if (name === 'plink' || name === 'tortoiseplink') return `${command} -batch`;
+  return command; // another program of the owner's: kept as it is
+}
+
+let sshCache: { key: string; at: number; value: string | null } | null = null;
+
+/**
+ * The owner's core.sshCommand from their global or system Git config. Repository-level values
+ * are never read here (the hub refuses them), and relative programs are refused by
+ * findUnsafeGitConfig before a team's Git runs.
+ */
+function ownerSshCommand(env: NodeJS.ProcessEnv): string | null {
+  // A change to the owner's global config file is seen at once; the system file within 2 seconds.
+  const globalFile = env.GIT_CONFIG_GLOBAL || path.join(env.HOME || env.USERPROFILE || os.homedir(), '.gitconfig');
+  let stamp = '';
+  try {
+    const st = statSync(globalFile);
+    stamp = `${st.mtimeMs}:${st.size}`;
+  } catch {
+    // No global config file.
+  }
+  const key = [globalFile, stamp, env.GIT_CONFIG_SYSTEM, env.GIT_CONFIG_NOSYSTEM].join('\0');
+  if (sshCache && sshCache.key === key && Date.now() - sshCache.at < 2_000) return sshCache.value;
+  let value: string | null = null;
+  for (const scope of ['--global', '--system']) {
+    try {
+      const out = execFileSync('git', ['config', scope, '--get', 'core.sshCommand'], {
+        cwd: os.tmpdir(),
+        env: { ...env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_TERMINAL_PROMPT: '0' },
+        encoding: 'utf8',
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 5_000,
+      }).trim();
+      if (out) {
+        value = out;
+        break;
+      }
+    } catch {
+      // Not set at this level, or Git could not be run.
+    }
+  }
+  sshCache = { key, at: Date.now(), value };
+  return value;
+}
+
+/** `-c` settings with the same purpose: an askpass program set in any Git config is not used. */
+export const NON_INTERACTIVE_GIT_ARGS = ['-c', 'core.askPass='];
+
+/** Plain words for a remote that needs a sign-in Git does not have. */
+export function notSignedInMessage(url: string, what: string): string {
+  let host = 'that host';
+  const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/\/)/.exec(url);
+  try {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) host = new URL(url).host || host;
+    else if (scp) host = scp[1]!;
+  } catch {
+    // keep the general words
+  }
+  return (
+    `Git is not signed in to ${host}, so ${what}. Sign in once in a terminal, for example with ` +
+    '`gh auth login` and then `gh auth setup-git` for GitHub (or add your SSH key for an SSH address), then try again. ' +
+    'The hub never opens a sign-in window itself.'
+  );
+}
+
+/** Whether Git's error output means the remote wanted a sign-in that Git could not give. */
+export function looksLikeMissingSignIn(stderr: string): boolean {
+  return /could not read (?:Username|Password)|terminal prompts disabled|Authentication failed|Invalid username or password|HTTP Basic: Access denied|returned error: 40[13]|Permission denied \((?:publickey|password|keyboard-interactive)|Host key verification failed|unable to get password|No anonymous write access|fatal: authentication/i.test(stderr);
+}
+
 let noHooksDir: Promise<string> | undefined;
 
 /** An empty folder used as `core.hooksPath` so no repository hook can run. */
@@ -202,6 +304,27 @@ function getNoHooksDir(): Promise<string> {
     return dir;
   });
   return noHooksDir;
+}
+
+let neutralDir: Promise<string> | undefined;
+
+/**
+ * An empty folder of the hub's own, outside every worktree and project, used as the working
+ * folder for Git commands that name their repository with `--git-dir`. A relative program or a
+ * file Git looks up from its working folder can then never be one an agent wrote.
+ */
+export function hubGitCwd(): Promise<string> {
+  neutralDir ??= fs.mkdtemp(path.join(os.tmpdir(), 'hub-git-cwd-')).then((dir) => {
+    process.once('exit', () => {
+      try {
+        rmdirSync(dir);
+      } catch {
+        // Best effort; the folder is empty.
+      }
+    });
+    return dir;
+  });
+  return neutralDir;
 }
 
 interface GitResult {
@@ -221,11 +344,10 @@ export async function gitInvocation(
   target?: GitTarget,
 ): Promise<{ args: string[]; env: NodeJS.ProcessEnv }> {
   const hooks = await getNoHooksDir();
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const env: NodeJS.ProcessEnv = nonInteractiveGitEnv(process.env);
   for (const name of Object.keys(env)) {
     if (STRIPPED_GIT_ENV.includes(name.toUpperCase())) delete env[name];
   }
-  env.GIT_TERMINAL_PROMPT = '0';
   // Read-only commands must not take the index lock or rewrite the index.
   env.GIT_OPTIONAL_LOCKS = '0';
   // English messages, so failures can be recognised.
@@ -238,6 +360,7 @@ export async function gitInvocation(
   return {
     args: [
       '-c', `core.hooksPath=${hooks}`,
+      ...NON_INTERACTIVE_GIT_ARGS,
       '-c', 'core.fsmonitor=false',
       '-c', 'core.longpaths=true',
       '-c', 'core.quotepath=false',
@@ -251,16 +374,26 @@ export async function gitInvocation(
   };
 }
 
+const LOCAL_GIT_TIMEOUT_MS = 120_000;
+
 async function runGit(cwd: string, args: string[], target?: GitTarget): Promise<GitResult> {
   const { args: fullArgs, env } = await gitInvocation(args, {}, target);
+  // With the repository named explicitly, Git starts outside it; commands that need the files
+  // move into the work tree themselves.
+  if (target) cwd = await hubGitCwd();
 
   return new Promise((resolve, reject) => {
     execFile(
       'git',
       fullArgs,
-      { cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' },
+      // Commands here are local; the limit only stops one that hangs.
+      { cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8', timeout: LOCAL_GIT_TIMEOUT_MS },
       (error, stdout, stderr) => {
         if (error) {
+          if ((error as { killed?: boolean }).killed) {
+            reject(new TeamWorktreeError('git_failed', `git ${args[0] ?? ''} took longer than ${LOCAL_GIT_TIMEOUT_MS / 1000} seconds and was stopped.`, { args }));
+            return;
+          }
           const errno = (error as NodeJS.ErrnoException).code;
           if (typeof errno === 'string') {
             if (errno === 'ENOENT') {
@@ -545,22 +678,108 @@ export interface UnsafeSetting {
   reason: 'repository_config' | 'relative_program';
 }
 
-/** Program settings Git runs on file contents during status, add, checkout, diff and merge. */
-const PROGRAM_KEYS = '^(filter\\..*\\.(clean|smudge|process)|diff\\.external|diff\\..*\\.(command|textconv)|merge\\..*\\.driver)$';
+/**
+ * Settings that name a program Git runs: filter, diff and merge programs (run on file contents
+ * during status, add, checkout, diff and merge), the SSH command, the askpass program and
+ * credential helpers. A relative program in any of them, at any level, is refused.
+ */
+const PROGRAM_KEYS =
+  '^(filter\\..*\\.(clean|smudge|process)|diff\\.external|diff\\..*\\.(command|textconv)|merge\\..*\\.driver|core\\.(sshcommand|askpass)|credential\\.(.*\\.)?helper)$';
+
+/** Programs that run a script named after them, resolving a relative script from the working folder. */
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'fish', 'busybox', 'cmd', 'pwsh', 'powershell']);
+const INTERPRETERS = new Set([
+  'node', 'nodejs', 'deno', 'bun', 'tsx', 'ts-node', 'python', 'python2', 'python3', 'py', 'pythonw', 'pypy', 'pypy3',
+  'perl', 'ruby', 'php', 'lua', 'luajit', 'tclsh', 'wish', 'rscript', 'java', 'groovy', 'osascript', 'wscript', 'cscript',
+]);
+/** Tools that read their instructions from the working folder (a Makefile, package.json). */
+const FOLDER_RUNNERS = new Set(['make', 'gmake', 'npm', 'npx', 'yarn', 'pnpm', 'bunx', 'uv', 'uvx', 'pipx', 'poetry', 'cargo', 'go', 'mvn', 'gradle']);
+/** Options of a shell whose next word is a command line, checked in turn. */
+const SHELL_COMMAND_OPTIONS = new Set(['-c', '/c', '/k', '-command', '-encodedcommand', '-ec', '-file', '-f']);
+
+function programName(word: string): string {
+  return (word.split(/[\\/]/).pop() ?? word).toLowerCase().replace(/\.(exe|cmd|bat|com)$/, '');
+}
+
+/** A path Git's shell resolves without the working folder: absolute, or under the home folder. */
+function isAnchoredPath(word: string): boolean {
+  return (
+    word.startsWith('/') ||
+    word.startsWith('\\\\') ||
+    /^[A-Za-z]:[\\/]/.test(word) ||
+    /^(~|\$HOME|\$\{HOME\})[\\/]/.test(word)
+  );
+}
+
+/** Git's own placeholders, such as `%f`, `%O`, `%A`, `%B`, `%L` and `%P`. */
+function isGitPlaceholder(word: string): boolean {
+  return /^%[A-Za-z]$/.test(word);
+}
 
 /**
- * True if a program command names a relative path in any word (`./x.sh`, `tools/x`, `sh ..\x`),
- * which Git would resolve from the worktree, where an agent can write. Absolute paths, `~/`
- * paths, bare names found on PATH, options and Git placeholders such as `%f` are fine.
+ * True if a program setting could run something Git would find in its working folder, where an
+ * agent can write: any word that is a path with a separator but not absolute or under the home
+ * folder (`./x.sh`, `tools/x`, `%USERPROFILE%\x`, which Git's `sh` does not expand), or the
+ * script after a shell or interpreter (`sh x.sh`, `node clean.js`, `python -m tool`). Bare
+ * program names found on PATH (`git-lfs`, `ssh`), absolute and `~/`/`$HOME/` paths and Git
+ * placeholders are fine. Credential helpers are checked only when they start with `!`.
  */
-export function namesRelativePath(command: string): boolean {
-  const words = command.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
-  for (const raw of words) {
-    const word = raw.replace(/^["']|["']$/g, '');
-    if (word === '' || word.startsWith('-') || word.startsWith('%')) continue;
-    if (!/[\\/]/.test(word) && word !== '.' && word !== '..') continue;
-    if (word.startsWith('/') || word.startsWith('~/') || word.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(word)) continue;
-    return true;
+export function namesRelativePath(command: string, key = ''): boolean {
+  let text = command.trim();
+  if (/^credential\./i.test(key)) {
+    // Without `!`, Git runs `git credential-<value>` or an absolute path; never from the working folder.
+    if (!text.startsWith('!')) return false;
+    text = text.slice(1);
+  }
+  const words = (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^["']|["']$/g, ''));
+  return wordsNameRelative(words, key.toLowerCase() === 'core.askpass');
+}
+
+function wordsNameRelative(words: string[], wholeIsPath = false): boolean {
+  if (wholeIsPath && words.length) return !isAnchoredPath(words.join(' ')) && /[\\/]/.test(words.join(' '));
+  for (const word of words) {
+    if (word === '' || isGitPlaceholder(word) || /^-/.test(word)) continue;
+    if (word === '.' || word === '..') return true;
+    if (/[\\/]/.test(word) && !isAnchoredPath(word)) return true;
+  }
+  // The program and, after a shell or interpreter, the script or command it runs.
+  let i = 0;
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++; // VAR=value prefixes
+  const first = words[i];
+  if (first === undefined) return false;
+  const name = programName(first);
+  if (name === 'env' || name === 'exec' || name === 'command' || name === 'nice' || name === 'nohup') {
+    let j = i + 1;
+    while (j < words.length && (/^-/.test(words[j]!) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[j]!))) j++;
+    return wordsNameRelative(words.slice(j));
+  }
+  if (FOLDER_RUNNERS.has(name)) return true;
+  if (SHELLS.has(name)) {
+    for (let j = i + 1; j < words.length; j++) {
+      const w = words[j]!;
+      if (SHELL_COMMAND_OPTIONS.has(w.toLowerCase())) {
+        const next = words[j + 1];
+        if (next === undefined) return false;
+        // `-File x.ps1` names a script; `-c "..."` a command line to check in turn.
+        if (/^-?f(ile)?$/i.test(w)) return !isAnchoredPath(next);
+        const inner = (next.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((x) => x.replace(/^["']|["']$/g, ''));
+        return wordsNameRelative(inner);
+      }
+      if (/^[-/]/.test(w) && !isAnchoredPath(w)) continue;
+      return !isAnchoredPath(w); // the script
+    }
+    return false;
+  }
+  if (INTERPRETERS.has(name)) {
+    for (let j = i + 1; j < words.length; j++) {
+      const w = words[j]!;
+      // Inline code, modules and preloads can load files from the working folder.
+      if (/^(-[ecmrpIx]|--(eval|print|require|import|loader|experimental-loader|module|file|prefix|cwd|dir)(=.*)?)$/.test(w)) return true;
+      if (/^-/.test(w)) continue;
+      if (isGitPlaceholder(w)) return false;
+      return !isAnchoredPath(w); // the script
+    }
+    return false;
   }
   return false;
 }
@@ -590,7 +809,7 @@ export async function findUnsafeGitConfig(cwd: string, target?: GitTarget): Prom
     if (!m) continue;
     const [, scope, key, value] = m;
     if (scope === 'command') continue;
-    if (namesRelativePath(value ?? '') && !found.some((f) => f.key === key)) found.push({ scope: scope!, key: key!, reason: 'relative_program' });
+    if (namesRelativePath(value ?? '', key) && !found.some((f) => f.key === key)) found.push({ scope: scope!, key: key!, reason: 'relative_program' });
   }
   return found;
 }
@@ -606,7 +825,7 @@ export function unsafeConfigMessage(found: UnsafeSetting[]): string {
   const rel = found.filter((f) => f.reason === 'relative_program');
   if (rel.length) {
     const list = rel.map((f) => `${f.key} (${f.scope})`).join(', ');
-    parts.push(`Git config names a program by a relative path in ${list}, which could resolve to a file an agent wrote in the worktree. Use the program's full path or a bare name found on PATH.`);
+    parts.push(`Git config names a program by a relative path in ${list}, which could resolve to a file an agent wrote in the worktree. Use the program's full path (or one starting with $HOME/ or ~/) or a bare name found on PATH.`);
   }
   return `${parts.join(' ')} The hub will not run Git for this team until then.`;
 }
@@ -690,6 +909,33 @@ export async function findTeamGitDirs(projectPath: string, worktreeRoot: string)
   return null;
 }
 
+/**
+ * Which of these commits the HEAD of a project folder contains, for a room that works in the
+ * owner's own checkout. A commit the repository does not have is left out, and a folder in no
+ * repository has none. Throws if the answer cannot be found, so the caller can hold.
+ */
+export async function projectContains(projectPath: string, commits: string[]): Promise<string[]> {
+  const info = await getRepoInfo(projectPath);
+  if (!info) {
+    for (let dir = path.resolve(projectPath); ; dir = path.dirname(dir)) {
+      if (existsSync(path.join(dir, '.git'))) throw new TeamWorktreeError('git_failed', `Git could not read the repository at ${dir}.`);
+      if (path.dirname(dir) === dir) return [];
+    }
+  }
+  const found: string[] = [];
+  for (const commit of commits) {
+    if (!SHA_PATTERN.test(commit)) continue;
+    // A commit that is not in the repository gives exit code 1 and no message; the rest is an error.
+    const there = await runGit(info.root, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`]);
+    if (there.code === 1 && there.stderr.trim() === '') continue;
+    if (there.code !== 0) throw new TeamWorktreeError('git_failed', `Git could not look up commit ${commit}: ${there.stderr.trim()}`);
+    const result = await runGit(info.root, ['merge-base', '--is-ancestor', commit, 'HEAD']);
+    if (result.code === 0) found.push(commit);
+    else if (result.code !== 1) throw new TeamWorktreeError('git_failed', `git merge-base failed: ${result.stderr.trim()}`);
+  }
+  return found;
+}
+
 // ---------------------------------------------------------------------------
 // inspectProject
 
@@ -731,11 +977,17 @@ export async function createTeamWorktree(options: CreateTeamWorktreeOptions): Pr
   if (!project.hasCommits || project.commit === null) {
     throw new TeamWorktreeError('no_commits', 'The repository has no commits yet, so there is nothing to base a team branch on.');
   }
-  const baseCommit = project.commit;
+  let baseCommit = project.commit;
+  if (options.baseCommit !== undefined) {
+    if (!SHA_PATTERN.test(options.baseCommit)) throw new TeamWorktreeError('invalid_name', 'baseCommit must be a full commit hash.', { baseCommit: options.baseCommit });
+    const found = await runGit(project.root, ['cat-file', '-e', `${options.baseCommit}^{commit}`]);
+    if (found.code !== 0) throw new TeamWorktreeError('invalid_name', 'baseCommit is not a commit in this repository.', { baseCommit: options.baseCommit });
+    baseCommit = options.baseCommit;
+  }
 
   const check = await runGit(project.root, ['check-ref-format', '--branch', branch]);
   if (check.code !== 0) {
-    throw new TeamWorktreeError('invalid_name', `"${branch}" is not a valid branch name.`, { branch });
+    throw new TeamWorktreeError('invalid_name', `"${vis(branch)}" is not a valid branch name.`, { branch });
   }
 
   await fs.mkdir(path.resolve(options.worktreesDir), { recursive: true });
@@ -759,7 +1011,7 @@ export async function createTeamWorktree(options: CreateTeamWorktreeOptions): Pr
     }
     const existing = await runGit(project.root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
     if (existing.code === 0) {
-      throw new TeamWorktreeError('already_exists', `The branch ${branch} already exists.`, { branch });
+      throw new TeamWorktreeError('already_exists', `The branch ${vis(branch)} already exists.`, { branch });
     }
 
     // `-b` creates the branch; the base is a full commit hash, so nothing here is read as an option.
@@ -786,7 +1038,7 @@ export async function createTeamWorktree(options: CreateTeamWorktreeOptions): Pr
       root,
       branch,
       baseCommit,
-      uncommittedInParent: project.uncommittedChanges,
+      uncommittedInParent: options.baseCommit === undefined && project.uncommittedChanges,
       git: dirs,
     };
   });
@@ -988,4 +1240,64 @@ export async function removeTeamWorktree(options: RemoveTeamWorktreeOptions): Pr
 
     return { root: real, branch: entry.branch, deletedIgnored: status.ignored };
   });
+}
+
+/** The commit a team worktree is on, read through its recorded folders after the safety checks. */
+export async function teamHead(dirs: TeamGitDirs): Promise<string> {
+  await requireSafeTeamGit(dirs);
+  const head = await headCommit(dirs.root, dirs);
+  if (head === null) throw new TeamWorktreeError('no_commits', 'The worktree has no commits.', { path: dirs.root });
+  return head;
+}
+
+export interface SessionWork {
+  /** Newest first, at most MAX_LISTED_COMMITS. */
+  commits: { hash: string; author: string; subject: string }[];
+  commitCount: number;
+  /** Files changed since the base, committed or not, including untracked files. */
+  files: string[];
+  head: string;
+}
+
+/** What an AFK session changed in its worktree since `baseCommit`, through the recorded folders. */
+export async function sessionWork(dirs: TeamGitDirs, baseCommit: string): Promise<SessionWork> {
+  if (!SHA_PATTERN.test(baseCommit)) throw new TeamWorktreeError('invalid_name', 'baseCommit must be a full commit hash.', { baseCommit });
+  await requireSafeTeamGit(dirs);
+  const head = await headCommit(dirs.root, dirs);
+  if (head === null) throw new TeamWorktreeError('no_commits', 'The worktree has no commits.', { path: dirs.root });
+  const range = `${baseCommit}..HEAD`;
+  const count = await runGit(dirs.root, ['rev-list', '--count', range, '--'], dirs);
+  const commitCount = count.code === 0 ? Number.parseInt(firstLine(count.stdout).trim(), 10) || 0 : 0;
+  const commits: SessionWork['commits'] = [];
+  const log = await runGit(dirs.root, ['log', `--max-count=${MAX_LISTED_COMMITS}`, '--format=%H%x00%an%x00%s%x00', range, '--'], dirs);
+  if (log.code === 0) {
+    const f = log.stdout.split('\0');
+    for (let i = 0; i + 2 < f.length; i += 3) {
+      const hash = (f[i] ?? '').trim();
+      if (SHA_PATTERN.test(hash)) commits.push({ hash, author: f[i + 1] ?? '', subject: f[i + 2] ?? '' });
+    }
+  }
+  const files = new Set<string>();
+  const diff = await runGit(dirs.root, ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=all', baseCommit, '--'], dirs);
+  if (diff.code === 0) for (const p of diff.stdout.split('\0')) if (p) files.add(p);
+  const status = await readStatus(dirs.root, false, dirs);
+  for (const p of status.untracked) files.add(p);
+  return { commits, commitCount, files: [...files].sort(), head };
+}
+
+/** A fingerprint of the worktree's files and commit, for noticing turns that change nothing. */
+export async function worktreeFingerprint(dirs: TeamGitDirs): Promise<string> {
+  await requireSafeTeamGit(dirs);
+  const head = await headCommit(dirs.root, dirs);
+  const status = await readStatus(dirs.root, false, dirs);
+  const parts: string[] = [head ?? ''];
+  for (const p of [...status.uncommitted, ...status.untracked].sort()) {
+    try {
+      const st = await fs.stat(path.join(dirs.root, p));
+      parts.push(`${p}\0${st.size}\0${st.mtimeMs}`);
+    } catch {
+      parts.push(`${p}\0gone`);
+    }
+  }
+  return parts.join('\n');
 }

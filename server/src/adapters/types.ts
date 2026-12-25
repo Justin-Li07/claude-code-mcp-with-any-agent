@@ -5,6 +5,8 @@ export interface Detection {
   /** Plain words shown to the user when unavailable. */
   reason: string | null;
   model: string | null;
+  /** Why it is unavailable, for one-button setup. Missing means error. */
+  kind?: 'not_installed' | 'not_signed_in' | 'error';
 }
 
 export interface TurnInput {
@@ -50,6 +52,16 @@ export interface TurnInput {
    * the turn ends. Adapters pass the token through the environment, never on the command line.
    */
   mcp?: { url: string; token: string };
+  /**
+   * AFK mode: exact commands the owner allowed for this session, given through the CLI's own
+   * documented allow rules. Empty or missing means none.
+   */
+  allowedCommands?: string[];
+  /**
+   * AFK mode: Grok Bot code was merged into this worktree and no local agent has reviewed it yet.
+   * The turn gets no allowed commands, and Codex runs with its read-only sandbox.
+   */
+  reviewHold?: boolean;
 }
 
 export interface TurnResult {
@@ -63,6 +75,8 @@ export interface Driver {
   /** Checks whether the provider can run on this machine. */
   detect(): Promise<Detection>;
   run(input: TurnInput): Promise<TurnResult>;
+  /** Called when an agent is deleted, so anything it was given stops working at once. */
+  forgetAgent?(agentId: string): void;
 }
 
 /** Thrown for failures the user should read, such as a CLI error. */

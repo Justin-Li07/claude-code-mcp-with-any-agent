@@ -34,6 +34,10 @@ export function previewAgentId(name: string, provider: Provider): string {
 export type AgentFormProps =
   | {
       mode: 'create';
+      /** Start with this provider chosen. */
+      initialProvider?: Provider;
+      /** Show the webhook fields at once (no Set up by hand link). */
+      webhookOpen?: boolean;
       onSubmit: (body: AgentCreate) => Promise<unknown>;
       onCancel?: () => void;
       onSaved?: () => void;
@@ -56,12 +60,15 @@ export function AgentForm(props: AgentFormProps) {
   const uid = useId();
   const editing = props.mode === 'edit' ? props.agent : null;
   const [name, setName] = useState(editing?.name ?? '');
-  const [provider, setProvider] = useState<Provider>(editing?.provider ?? 'claude');
+  const [provider, setProvider] = useState<Provider>(editing?.provider ?? (props.mode === 'create' ? props.initialProvider : undefined) ?? 'claude');
   const [model, setModel] = useState(editing?.model ?? '');
   const [instructions, setInstructions] = useState(editing?.instructions ?? '');
   const [errors, setErrors] = useState<Errors>({});
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
+  /** The webhook fields sit under "Set up by hand"; they stay mounted (only hidden) so typed values are kept. */
+  const webhookOpen = props.mode === 'create' && props.webhookOpen === true;
+  const [byHand, setByHand] = useState(webhookOpen);
   const urlRef = useRef<HTMLInputElement>(null);
   const keyRef = useRef<HTMLInputElement>(null);
   const isBot = provider === 'grokbot';
@@ -89,6 +96,7 @@ export function AgentForm(props: AgentFormProps) {
     }
     if (Object.keys(next).length) {
       setErrors(next);
+      if (next.webhookUrl || next.webhookKey) setByHand(true);
       return;
     }
     setErrors({});
@@ -124,6 +132,7 @@ export function AgentForm(props: AgentFormProps) {
       props.onSaved?.();
     } catch (err) {
       const fe = toFieldError(err);
+      if (fe.field === 'webhookUrl' || fe.field === 'webhookKey') setByHand(true);
       setErrors({ [fe.field && fe.field in fieldIds ? fe.field : 'form']: fe.message });
     } finally {
       setBusy(false);
@@ -229,9 +238,25 @@ export function AgentForm(props: AgentFormProps) {
         )}
       </Field>
 
+      {isBot && !webhookOpen ? (
+        <div className="tf-field">
+          <p className="tf-hint">
+            Grok Bots also need the Grok Bot connection turned on. Use the Connect Grok Bot button on the Agents screen.
+          </p>
+          <button
+            type="button"
+            className="tf-linkbtn"
+            aria-expanded={byHand}
+            aria-controls={`${uid}-byhand`}
+            onClick={() => setByHand((v) => !v)}
+          >
+            {byHand ? 'Hide set up by hand' : 'Set up by hand'}
+          </button>
+        </div>
+      ) : null}
       {isBot ? (
-        <fieldset className="tf-fieldset">
-          <legend className="tf-legend">Grok Bot connection</legend>
+        <fieldset className="tf-fieldset" id={`${uid}-byhand`} hidden={!byHand}>
+          <legend className="tf-legend">Set up by hand: the bot’s webhook</legend>
           <p className="tf-hint">
             Create a webhook routine for the bot in Grok first, then paste its address and key here. Both are write-only: once
             saved they are never shown again.

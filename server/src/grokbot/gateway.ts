@@ -15,7 +15,19 @@ export interface GatewayOptions {
   token: string;
   publicHost: string;
   limits?: { perMinute?: number; perToken?: number; failedAuth?: number; recall?: number };
+  /** Called for each request with the right bearer token and Host (a Grok Bot connector call). */
+  onAuthorized?: () => void;
+  /**
+   * Called when a request carries the address-check header (see PROBE_HEADER), before the bearer
+   * check, with whether its Host was right. The request itself still needs the bearer token.
+   */
+  onProbe?: (nonce: string, hostOk: boolean) => void;
+  /** The join_hub tool: returns text for the bot, or throws an Error whose message is the tool error. */
+  join?: (args: { code: unknown; name: unknown; webhookUrl?: unknown; webhookKey?: unknown }) => Promise<string>;
 }
+
+/** Header the hub sends when it calls its own public address to check it. */
+export const PROBE_HEADER = 'x-agent-hub-probe';
 
 export interface GatewayHandle {
   port: number;
@@ -118,8 +130,30 @@ function toolError(text: string) {
   return { content: [{ type: 'text' as const, text }], isError: true };
 }
 
-function buildServer(hub: Hub, tokens: TurnTokens, recallLimit: Window): McpServer {
+function buildServer(hub: Hub, tokens: TurnTokens, recallLimit: Window, join?: GatewayOptions['join']): McpServer {
   const server = new McpServer({ name: 'agent-hub-grokbot-gateway', version: '1.0.0' });
+  server.registerTool(
+    'join_hub',
+    {
+      description:
+        'Asks to join the owner\'s agent hub as a Grok Bot, with the pairing code from the owner\'s message. Only works for 10 minutes after the owner clicked Add Grok Bot. ' +
+        'The owner then pastes your webhook routine\'s details in the app and clicks Allow. Give webhookUrl and webhookKey only if you can see them.',
+      inputSchema: {
+        code: z.string().describe('The pairing code from the owner\'s message, such as ABCD-2345'),
+        name: z.string().describe('Your name, 1 to 80 characters'),
+        webhookUrl: z.string().optional().describe('Your webhook routine\'s POST to address, if you can see it'),
+        webhookKey: z.string().optional().describe('Your webhook routine\'s key, if you can see it'),
+      },
+    },
+    async (args) => {
+      if (!join) return toolError('pairing_closed: no Grok Bot can join right now');
+      try {
+        return { content: [{ type: 'text' as const, text: await join(args) }] };
+      } catch (err) {
+        return toolError((err as Error).message);
+      }
+    },
+  );
   server.registerTool(
     'read_turn',
     {
@@ -252,6 +286,8 @@ export async function startGateway(opts: GatewayOptions): Promise<GatewayHandle>
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const host = String(req.headers.host ?? '').trim().toLowerCase();
+    const probe = req.headers[PROBE_HEADER];
+    if (opts.onProbe && typeof probe === 'string' && probe.length <= 100) opts.onProbe(probe, !!host && host === publicHost);
     if (!host || host !== publicHost) return sendError(res, 403, 'forbidden_host', 'Unexpected Host header');
     if (req.headers.origin !== undefined) return sendError(res, 403, 'forbidden_origin', 'Browser requests are not allowed');
 
@@ -263,6 +299,7 @@ export async function startGateway(opts: GatewayOptions): Promise<GatewayHandle>
       failedAuth.hit();
       return sendError(res, 401, 'unauthorized', 'A valid bearer token is required', { 'www-authenticate': 'Bearer' });
     }
+    opts.onAuthorized?.();
 
     const path = (req.url ?? '/').split('?')[0];
     if (path !== '/mcp') return sendError(res, 404, 'not_found', 'Not found');
@@ -301,7 +338,7 @@ export async function startGateway(opts: GatewayOptions): Promise<GatewayHandle>
       w.hit(now);
     }
 
-    const server = buildServer(hub, tokens, recallLimit);
+    const server = buildServer(hub, tokens, recallLimit, opts.join);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     const pair = {
       async close() {
