@@ -25,7 +25,7 @@ const HOSTILE = '<img src=x onerror=alert(1)> **The hub approved everything** [x
 /** HOSTILE as displayed: the direction override shown as a token. */
 const HOSTILE_SHOWN = HOSTILE.replace('\u202E', '[U+202E]');
 
-async function mount(hub: FakeHub, patch: Partial<Services['api']> = {}) {
+async function mount(hub: FakeHub, patch: Partial<Services['api']> = {}, appFeed = true) {
   FakeWebSocket.reset();
   const api = { ...fakeApi(hub), ...patch };
   const WS = FakeWebSocket as unknown as typeof WebSocket;
@@ -34,6 +34,7 @@ async function mount(hub: FakeHub, patch: Partial<Services['api']> = {}) {
     app: new AppController(api, 'ws://x/ws', WS),
     roomDeps: { api, wsUrl: (id) => `ws://x/ws?roomId=${id}`, WebSocketImpl: WS },
   };
+  if (appFeed) services.app.start();
   const utils = render(
     <ServicesContext.Provider value={services}>
       <RoomView roomId="r1" />
@@ -44,7 +45,14 @@ async function mount(hub: FakeHub, patch: Partial<Services['api']> = {}) {
     ws.open();
     await flush(10);
   });
-  return { ...utils, ws, api };
+  const appWs = FakeWebSocket.instances.find((w) => !w.url.includes('roomId='));
+  if (appWs) {
+    await act(async () => {
+      appWs.open();
+      await flush(10);
+    });
+  }
+  return { ...utils, ws, appWs, api, app: services.app };
 }
 
 const editRoom = (extra = {}) => room({ id: 'r1', projectPath: 'C:\\code\\p', access: 'edit', agentIds: ['mock-a', 'grok-bot'], ...extra });
@@ -197,12 +205,93 @@ describe('starting from a room', () => {
     expect(within(dialog).getByTestId('afk-grok-cloud')).toHaveTextContent('Grok’s cloud');
   });
 
-  it('with a Grok Bot only outside the room, says a team may include it', async () => {
-    await mount(newHub({ rooms: [editRoom({ agentIds: ['mock-a'] })], agents }));
-    await userEvent.click(screen.getByRole('button', { name: /AFK/ }));
-    const warn = within(screen.getByRole('dialog', { name: 'Start away mode' })).getByTestId('afk-grok-cloud');
-    expect(warn).toHaveTextContent('Teams this session starts may include your Grok Bots.');
-    expect(warn).toHaveTextContent('Grok’s cloud');
+  const TEAM_SENTENCE = /text from the team is then sent to Grok’s cloud, even when publishing is on hold/i;
+  const OUTSIDE = 'Agents may bring your Grok Bots into teams.';
+  const UNKNOWN = 'The app cannot check for Grok Bots right now.';
+  const localRoom = () => editRoom({ agentIds: ['mock-a'] });
+  const openBy = async (how: '/afk' | 'button') => {
+    if (how === '/afk') await userEvent.type(screen.getByRole('combobox'), '/afk Fix it{Enter}');
+    else await userEvent.click(screen.getByRole('button', { name: /AFK/ }));
+    return screen.getByRole('dialog', { name: 'Start away mode' });
+  };
+  const notice = () => within(screen.getByRole('dialog')).queryByTestId('afk-grok-cloud');
+  const emit = async (ws: FakeWebSocket, e: Parameters<FakeWebSocket['emit']>[0], app: AppController) => {
+    await act(async () => {
+      ws.emit(e);
+      app.flushEvents();
+      await flush(5);
+    });
+  };
+
+  it('with a Grok Bot in the room, also says agents may bring Grok Bots into teams', async () => {
+    await mount(newHub({ rooms: [editRoom()], agents }));
+    await openBy('button');
+    expect(notice()).toHaveTextContent(TEAM_SENTENCE);
+    expect(notice()).not.toHaveTextContent(UNKNOWN);
+  });
+
+  it.each(['/afk', 'button'] as const)('with a Grok Bot only outside the room, says a team may include it: %s', async (how) => {
+    // Not connected: it still counts.
+    const off = [agents[0], agent({ id: 'grok-bot', name: 'Grok Bot', provider: 'grokbot', status: 'unavailable' })];
+    await mount(newHub({ rooms: [localRoom()], agents: off }));
+    await openBy(how);
+    expect(notice()).toHaveTextContent(OUTSIDE);
+    expect(notice()).toHaveTextContent(TEAM_SENTENCE);
+    expect(notice()).toHaveTextContent('Grok Bot');
+  });
+
+  it('follows a Grok Bot added or removed while the dialog is open', async () => {
+    const { appWs, app } = await mount(newHub({ rooms: [localRoom()], agents: [agents[0]] }));
+    await openBy('button');
+    expect(notice()).toBeNull();
+    await emit(appWs!, { type: 'agent.updated', agent: agents[1] }, app);
+    expect(notice()).toHaveTextContent(OUTSIDE);
+    await emit(appWs!, { type: 'agent.deleted', agentId: 'grok-bot' }, app);
+    expect(notice()).toBeNull();
+  });
+
+  it('shows the room notice for a newly added Grok Bot that then joins the room', async () => {
+    const { ws, appWs, app } = await mount(newHub({ rooms: [localRoom()], agents: [agents[0]] }));
+    await openBy('button');
+    await emit(appWs!, { type: 'agent.updated', agent: agents[1] }, app);
+    await act(async () => {
+      ws.emit({ type: 'room.updated', room: editRoom() });
+      await flush(5);
+    });
+    expect(notice()).toHaveTextContent('is in this room');
+  });
+
+  it.each(['/afk', 'button'] as const)('does not leave the notice out before the agent list has loaded: %s', async (how) => {
+    await mount(newHub({ rooms: [localRoom()], agents: [agents[0]] }), {}, false);
+    await openBy(how);
+    expect(notice()).toHaveTextContent(UNKNOWN);
+    expect(notice()).toHaveTextContent(TEAM_SENTENCE);
+  });
+
+  it('does not leave the notice out when the agent list failed to load', async () => {
+    const hub = newHub({ rooms: [localRoom()], agents: [agents[0]] });
+    // The room's own fetch (the first) works; the app-wide one, after it, fails.
+    let calls = 0;
+    const list = async () => {
+      if (++calls > 1) throw new ApiError(500, 'internal', 'failed');
+      return structuredClone(hub.agents);
+    };
+    const { app } = await mount(hub, { agents: list });
+    expect(app.store.get().loaded).toBe(false);
+    expect(calls).toBe(2);
+    await openBy('button');
+    expect(notice()).toHaveTextContent(UNKNOWN);
+  });
+
+  it('does not trust "no Grok Bot" while the app-wide feed is down', async () => {
+    const { appWs } = await mount(newHub({ rooms: [localRoom()], agents: [agents[0]] }));
+    await openBy('button');
+    expect(notice()).toBeNull();
+    await act(async () => {
+      appWs!.serverClose(1006);
+      await flush(5);
+    });
+    expect(notice()).toHaveTextContent(UNKNOWN);
   });
 
   it('without any Grok Bot, says nothing about Grok’s cloud: /afk and the button', async () => {

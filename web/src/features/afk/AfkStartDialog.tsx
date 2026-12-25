@@ -2,14 +2,13 @@ import { useId, useMemo, useState } from 'react';
 import { ApiError, type AfkStart } from '../../api/client';
 import { AFK_GOAL_MAX, type AfkSession, type Agent, type Room } from '../../api/types';
 import { afkErrorText, canLead, checkCommands, draftFrom, startBlocks } from '../../state/afk';
+import { useAppState } from '../../state/hooks';
 import { SafeName, isolateName } from '../../lib/safeText';
 
 interface Props {
   room: Room;
   /** The room's agents, in agentIds order. */
   agents: Agent[];
-  /** The owner's Grok Bots outside the room: a team the session starts may include them (any existing agent can be a member). */
-  otherGrokBots?: Agent[];
   /** The room's sessions, newest first. */
   sessions: AfkSession[];
   /** False until sessions have loaded once; the settings are then filled in from the newest. */
@@ -27,7 +26,7 @@ interface Props {
  * The only place a session starts. Typing /afk or pressing the AFK button opens this; nothing is
  * sent until the owner confirms here.
  */
-export function AfkStartDialog({ room, agents, otherGrokBots = [], sessions, sessionsLoaded, running, busy, initialGoal, onStart, onStarted, onCancel }: Props) {
+export function AfkStartDialog({ room, agents, sessions, sessionsLoaded, running, busy, initialGoal, onStart, onStarted, onCancel }: Props) {
   const draft = useMemo(() => draftFrom(initialGoal, sessions, agents), [initialGoal, sessions, agents]);
   const [goal, setGoal] = useState(draft.goal);
   const [leadId, setLeadId] = useState(draft.leadId);
@@ -48,7 +47,14 @@ export function AfkStartDialog({ room, agents, otherGrokBots = [], sessions, ses
   const goalTrim = goal.trim();
   const goalError = goalTrim.length > AFK_GOAL_MAX ? `The goal can have at most ${AFK_GOAL_MAX.toLocaleString()} characters.` : null;
   const teamBranches = publish === 'team-branches';
-  const grokBots = agents.filter((a) => a.provider === 'grokbot');
+  // Every Grok Bot in the app matters, connected or not: a team the session starts may include any
+  // of them. Only the app-wide feed reports agents being added and removed, so it is read here.
+  const app = useAppState();
+  const inRoom = room.agentIds.flatMap((aid) => app.agents.find((a) => a.id === aid) ?? agents.find((a) => a.id === aid) ?? []);
+  const grokBots = inRoom.filter((a) => a.provider === 'grokbot');
+  const otherGrokBots = app.agents.filter((a) => a.provider === 'grokbot' && !room.agentIds.includes(a.id));
+  // Not loaded, failed, or not live (a change could be missed): "no Grok Bot" cannot be trusted.
+  const agentsUnknown = !app.loaded || app.conn !== 'live';
   const canSubmit = blocks.length === 0 && !!goalTrim && !goalError && checked.ok && !!leadId && understood && !busySend;
 
   const submit = async () => {
@@ -206,27 +212,21 @@ export function AfkStartDialog({ room, agents, otherGrokBots = [], sessions, ses
           {grokBots.length > 0 && (
             <li className="afk-confirm-warn" data-testid="afk-grok-cloud">
               <strong>Grok Bot turns send this room&rsquo;s conversation to Grok&rsquo;s cloud.</strong>{' '}
-              {grokBots.map((a, i) => (
-                <span key={a.id}>
-                  {i > 0 && ', '}
-                  <SafeName text={a.name} />
-                </span>
-              ))}{' '}
-              {grokBots.length === 1 ? 'is' : 'are'} in this room. Even with &ldquo;hold&rdquo;, each Grok Bot turn sends the room&rsquo;s recent
-              conversation to Grok&rsquo;s cloud; only code and other publishing are held.
+              <Names agents={grokBots} /> {grokBots.length === 1 ? 'is' : 'are'} in this room. Even with &ldquo;hold&rdquo;, each Grok Bot turn sends
+              the room&rsquo;s recent conversation to Grok&rsquo;s cloud; only code and other publishing are held. Agents may also bring your Grok Bots
+              into teams, and text from the team is then sent to Grok&rsquo;s cloud, even when publishing is on hold.
             </li>
           )}
           {grokBots.length === 0 && otherGrokBots.length > 0 && (
             <li className="afk-confirm-warn" data-testid="afk-grok-cloud">
-              <strong>Teams this session starts may include your Grok Bots.</strong> If a team includes{' '}
-              {otherGrokBots.map((a, i) => (
-                <span key={a.id}>
-                  {i > 0 && ', '}
-                  <SafeName text={a.name} />
-                </span>
-              ))}
-              , then even with &ldquo;hold&rdquo;, each Grok Bot turn sends that team&rsquo;s recent conversation to Grok&rsquo;s cloud; only code and other
-              publishing are held.
+              <strong>Agents may bring your Grok Bots into teams.</strong> Text from the team is then sent to Grok&rsquo;s cloud, even when publishing
+              is on hold; only code and other publishing are held. Your Grok Bots: <Names agents={otherGrokBots} />.
+            </li>
+          )}
+          {grokBots.length === 0 && otherGrokBots.length === 0 && agentsUnknown && (
+            <li className="afk-confirm-warn" data-testid="afk-grok-cloud">
+              <strong>The app cannot check for Grok Bots right now.</strong> If you have any, agents may bring them into teams, and text from the team
+              is then sent to Grok&rsquo;s cloud, even when publishing is on hold.
             </li>
           )}
           {teamBranches && (
@@ -259,5 +259,18 @@ export function AfkStartDialog({ room, agents, otherGrokBots = [], sessions, ses
         </button>
       </div>
     </form>
+  );
+}
+
+function Names({ agents }: { agents: Agent[] }) {
+  return (
+    <>
+      {agents.map((a, i) => (
+        <span key={a.id}>
+          {i > 0 && ', '}
+          <SafeName text={a.name} />
+        </span>
+      ))}
+    </>
   );
 }

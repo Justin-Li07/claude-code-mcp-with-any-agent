@@ -257,7 +257,6 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
             key={s.afkLoaded ? 'loaded' : 'loading'}
             room={room}
             agents={agents}
-            otherGrokBots={Object.values(s.agents).filter((a) => a.provider === 'grokbot' && !room.agentIds.includes(a.id))}
             sessions={s.afk}
             sessionsLoaded={s.afkLoaded}
             running={running}
