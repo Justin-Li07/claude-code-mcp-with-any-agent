@@ -384,6 +384,28 @@ export class Hub extends EventEmitter {
     this.emitRoom(roomId);
   }
 
+/**
+   * After a turn in a working team with nothing queued: a member's turn gives the lead the next
+   * turn; the lead's own turn (without finish_team) pauses the team, freeing its slot.
+   */
+  private teamIdleCheck(roomId: string, agentId: string, triggerId: string): void {
+    const room = this.store.getRoom(roomId);
+    if (!room?.team || room.team.status !== 'working' || room.paused) return;
+    const rt = this.runtime(roomId);
+    if (rt.queue.length > 0) return;
+    const lead = this.store.getTeamInternal(roomId)?.leadId;
+    if (!lead) return;
+    if (agentId !== lead && room.agentIds.includes(lead)) {
+      rt.queue.push({ agentId: lead, triggerId });
+      return;
+    }
+    this.store.updateRoom(roomId, { paused: true });
+    this.setTeam(roomId, { status: 'paused' });
+    this.postSystem(roomId, 'Paused: the lead ended a turn without handing off to a member or calling finish_team. Post a message here to continue.');
+    this.postSystem(room.team.parentRoomId, `Team ${roomId} paused because its lead handed off to nobody, without finishing. Open it and post a message there to continue.`);
+    this.activateTeams();
+  }
+
   /** The teams a room started, oldest first. */
   listTeams(roomId: string): Room[] {
     this.mustRoom(roomId);
@@ -517,7 +539,9 @@ export class Hub extends EventEmitter {
     this.noteGrokBots(id, agentIds);
     this.emitEvent({ type: 'room.updated', room }, id);
     // Team names and goals are written by agents, so system messages leave them out.
-    this.postSystem(parentId, `${startedBy.name} started a team (${id}) with ${agentIds.map((a) => this.record(a)?.name ?? a).join(', ')}. It is in this room's teams list.`);
+    // A name an MCP client chose for itself is quoted and labelled, so it cannot read as the app's own words.
+    const starterLabel = starter ? startedBy.name : `An MCP client that calls itself ${this.quoteClientName(clientName)}`;
+    this.postSystem(parentId, `${starterLabel} started a team (${id}) with ${agentIds.map((a) => this.record(a)?.name ?? a).join(', ')}. It is in this room's teams list.`);
     if (worktree) {
       // Branch names come from the team name an agent chose, so system messages name the team room id.
       this.postSystem(id, `Team ${id} works in its own worktree and branch, in the hub's data folder.`);
@@ -1433,8 +1457,13 @@ export class Hub extends EventEmitter {
   }
 
   mcpAuthor(clientName: string): Author {
-    const name = clientName.trim() || 'MCP client';
+    const name = cleanClientName(clientName) || 'MCP client';
     return { kind: 'agent', id: null, name: `${name} (MCP)` };
+  }
+
+  /** A client-chosen name for a system message: one line, at most 60 characters, in quotation marks. */
+  private quoteClientName(clientName: string): string {
+    return `“${cleanClientName(clientName).replace(/[“”"]/g, "'") || 'MCP client'}”`;
   }
 
   /**
@@ -1735,6 +1764,9 @@ export class Hub extends EventEmitter {
           rt.queue.push(...targets.map((agentId) => ({ agentId, triggerId: final.id })));
         }
       }
+      // A team never sits idle while "working": an unmentioned reply goes back to the lead, and a
+      // lead that hands off to nobody pauses the team. Turns still count toward turnLimit.
+      if (!turn.waiter && (final.status === 'complete' || final.status === 'failed')) this.teamIdleCheck(room.id, agent.id, final.id);
     } finally {
       release();
     }
@@ -1814,4 +1846,9 @@ export class Hub extends EventEmitter {
   static isLocalProvider(p: Provider): boolean {
     return LOCAL_PROVIDERS.includes(p);
   }
+}
+
+/** An MCP client's self-chosen name on one line: control characters removed, at most 60 characters. */
+function cleanClientName(name: string): string {
+  return name.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60).trim();
 }
