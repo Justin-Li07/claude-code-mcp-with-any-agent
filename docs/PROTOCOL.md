@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.25)
+# Backend/frontend contract (v1.26)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -630,6 +630,7 @@ interface AfkReportEntry {
 - Code from a Grok Bot branch must be reviewed by a local agent before any allowed command runs on it. The hub tracks the commits, not rooms:
   - Each commit merged by `merge_bot_branch` is recorded as unreviewed, in the hub's database, so the record survives a restart and outlives the session.
   - Just before each turn starts in the session's room or one of its teams, the hub checks whether that worktree's HEAD contains an unreviewed Grok Bot commit, however it got there: merged there, a team branched from a commit that contains it, a team branch merged back, or a nested merge. If it does, or if the hub cannot tell (for example the worktree cannot be read), the turn gets no `allowedCommands`, and Codex runs there with its read-only sandbox.
+  - A turn already running gets its commands before any merge. So when `merge_bot_branch` merges in a room whose running turn has allowed commands (or Codex's write sandbox), the hub ends that turn right after the merge, says so in the merge's system message, and gives the same agent a new turn that answers that message under the review hold. A team that loses its turn this way is not paused.
   - `record_review` must come from a local agent, not a Grok Bot, during a turn in a room whose worktree contains the code; a member of a team can review it in the team's room. It clears exactly the unreviewed commits that worktree's HEAD contains at that moment, and returns them as `{ ok: true, commits }`. A later Grok Bot commit needs its own review. With none there it returns `no_review_needed`, and if the worktree cannot be read, `review_unknown`, recording nothing.
   - The report lists each review and each commit still unreviewed. Modes that skip all permission checks are still never used.
 - When something needs the owner, agents record it with `afk_note` (`question`), make a reasonable choice if it is easy to undo, and carry on with other work. A blocked command is recorded with `afk_note` (`blocked`), and the agents try another way.
