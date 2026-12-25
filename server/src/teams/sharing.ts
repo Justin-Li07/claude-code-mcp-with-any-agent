@@ -164,7 +164,7 @@ export interface MergeTarget {
   requireGitHub?: boolean;
 }
 
-export type ReviewCategory = 'script' | 'package' | 'ci' | 'git_config';
+export type ReviewCategory = 'agent_config' | 'script' | 'package' | 'ci' | 'git_config';
 
 export interface MergedFile extends FileChange {
   /** Set for files to review before running anything; these are listed first. */
@@ -1047,13 +1047,17 @@ export async function remoteBranchHasCommit(target: RemoteTarget): Promise<boole
 // ---------------------------------------------------------------------------
 // mergeBotBranch
 
-const CATEGORY_ORDER: ReviewCategory[] = ['script', 'package', 'ci', 'git_config'];
+const CATEGORY_ORDER: ReviewCategory[] = ['agent_config', 'script', 'package', 'ci', 'git_config'];
 
 /** Files to review before running anything after a merge. */
 export function reviewCategory(file: string, mode = ''): ReviewCategory | null {
   const f = file.replace(/\\/g, '/');
   const lower = f.toLowerCase();
   const base = lower.slice(lower.lastIndexOf('/') + 1);
+  // Files an agent's CLI loads by itself: settings, hooks, MCP servers and instructions.
+  if (/(^|\/)\.(claude|codex|gemini)(\/|$)/.test(lower) || /^(\.mcp\.json|(claude|claude\.local|agents|agents\.override|gemini)\.md)$/.test(base)) {
+    return 'agent_config';
+  }
   if (/(^|\/)\.git(attributes|modules|ignore|config)$/.test(lower) || /(^|\/)\.lfsconfig$/.test(lower) || base === 'codeowners') {
     return 'git_config';
   }
