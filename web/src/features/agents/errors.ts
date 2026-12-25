@@ -42,6 +42,8 @@ const KNOWN: Record<string, FieldError> = {
 export function toFieldError(err: unknown): FieldError {
   if (err instanceof ApiError) {
     const known = KNOWN[err.code];
+    // v1.24: a refused name says which character, in the hub's own words; show them beside the field.
+    if (err.code === 'invalid_name' && err.message) return { field: 'name', message: err.message };
     if (known) return known;
     return { field: null, message: err.message || 'Something went wrong. Please try again.' };
   }

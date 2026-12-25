@@ -247,9 +247,9 @@ describe('Delete: what happens', () => {
     const a = mkAgent({ id: 'claude', provider: 'claude', status: 'busy', busyRoomIds: ['r1'] });
     const d = deleteConsequences(a, { rooms, agents: [a], approvals: [approval('claude', 'pending'), approval('claude', 'approved'), approval('gpt', 'pending')] });
     expect(d.items).toEqual([
-      'Its turn that is running now in “Website” is cancelled. The reply so far stays, marked as stopped.',
-      'It leaves the room “Website”.',
-      'It leads the team “Search team”, so that team stops, because no one else can finish it. The team’s work so far is kept.',
+      'Its turn that is running now in “⁨Website⁩” is cancelled. The reply so far stays, marked as stopped.',
+      'It leaves the room “⁨Website⁩”.',
+      'It leads the team “⁨Search team⁩”, so that team stops, because no one else can finish it. The team’s work so far is kept.',
       'Its waiting approval request expires.',
       'Its past messages stay, with its name, and any files it changed stay as they are.',
     ]);
@@ -260,8 +260,8 @@ describe('Delete: what happens', () => {
     const a = mkAgent({ id: 'gpt', provider: 'gpt' });
     const d = deleteConsequences(a, { rooms, agents: [a], approvals: [] });
     expect(d.items).toEqual([
-      'It leaves 2 rooms: “Website” and “Docs”.',
-      'It leaves the team “Old team”.',
+      'It leaves 2 rooms: “⁨Website⁩” and “⁨Docs⁩”.',
+      'It leaves the team “⁨Old team⁩”.',
       'Its past messages stay, with its name, and any files it changed stay as they are.',
     ]);
   });

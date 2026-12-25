@@ -380,3 +380,20 @@ describe('ApprovalCard hostile hub-passed text', () => {
     expect(onDecide).toHaveBeenCalledWith('approve', note);
   });
 });
+
+describe('v1.25 additions', () => {
+  it('a push stopped by Stop shows the hub’s own Not pushed reason, without the could-not-confirm warning', () => {
+    renderCard(approval({ push, status: 'failed', decidedAt: new Date().toISOString(), coveredBy: 'apr_s', note: "Approved in advance by the AFK session's standing approval apr_s\n\nNot pushed: the AFK session ended before the push started, so its standing approval no longer covered it. Nothing was sent." }));
+    expect(screen.getByText('Not pushed, says the hub', { selector: '.approval-status' })).toBeInTheDocument();
+    expect(screen.queryByText('The hub could not confirm the push.')).toBeNull();
+    expect(screen.getByText('Reason from the hub:', { exact: false }).closest('p')).toHaveTextContent('Nothing was sent.');
+  });
+
+  it('the diff shows hidden characters in paths and file contents', () => {
+    render(<DiffView diff={diff({ files: [{ path: 'a\u202Eb.ts', oldPath: null, status: 'added', additions: 1, deletions: 0, binary: false }], patch: '+const ok = "x\u200By";\n+\tindented\n' })} />);
+    const text = document.body.textContent!;
+    expect(text).toContain('a[U+202E]b.ts');
+    expect(text).toContain('+const ok = "x[U+200B]y";');
+    expect(text).toContain('+\tindented');
+  });
+});

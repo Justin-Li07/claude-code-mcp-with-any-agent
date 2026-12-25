@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react';
-import type { AfkStart } from '../../api/client';
+import { ApiError, type AfkStart } from '../../api/client';
 import { AFK_GOAL_MAX, type AfkSession, type Agent, type Room } from '../../api/types';
 import { afkErrorText, canLead, checkCommands, draftFrom, startBlocks } from '../../state/afk';
 import { SafeName, isolateName } from '../../lib/safeText';
@@ -8,6 +8,8 @@ interface Props {
   room: Room;
   /** The room's agents, in agentIds order. */
   agents: Agent[];
+  /** The owner's Grok Bots outside the room: a team the session starts may include them (any existing agent can be a member). */
+  otherGrokBots?: Agent[];
   /** The room's sessions, newest first. */
   sessions: AfkSession[];
   /** False until sessions have loaded once; the settings are then filled in from the newest. */
@@ -25,7 +27,7 @@ interface Props {
  * The only place a session starts. Typing /afk or pressing the AFK button opens this; nothing is
  * sent until the owner confirms here.
  */
-export function AfkStartDialog({ room, agents, sessions, sessionsLoaded, running, busy, initialGoal, onStart, onStarted, onCancel }: Props) {
+export function AfkStartDialog({ room, agents, otherGrokBots = [], sessions, sessionsLoaded, running, busy, initialGoal, onStart, onStarted, onCancel }: Props) {
   const draft = useMemo(() => draftFrom(initialGoal, sessions, agents), [initialGoal, sessions, agents]);
   const [goal, setGoal] = useState(draft.goal);
   const [leadId, setLeadId] = useState(draft.leadId);
@@ -34,12 +36,15 @@ export function AfkStartDialog({ room, agents, sessions, sessionsLoaded, running
   const [understood, setUnderstood] = useState(false);
   const [busySend, setBusySend] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The hub's own words about the allowed commands (invalid_request), shown beside the field until they change.
+  const [cmdsError, setCmdsError] = useState<{ for: string; message: string } | null>(null);
   const id = useId();
 
   const blocks = startBlocks(room, agents, { running, busy });
   const leads = agents.filter(canLead);
   const others = agents.filter((a) => !canLead(a));
   const checked = checkCommands(commands.split('\n'));
+  const hubCmdsError = cmdsError && cmdsError.for === commands ? cmdsError.message : null;
   const goalTrim = goal.trim();
   const goalError = goalTrim.length > AFK_GOAL_MAX ? `The goal can have at most ${AFK_GOAL_MAX.toLocaleString()} characters.` : null;
   const teamBranches = publish === 'team-branches';
@@ -54,7 +59,8 @@ export function AfkStartDialog({ room, agents, sessions, sessionsLoaded, running
       const s = await onStart({ goal: goalTrim, leadId, allowedCommands: checked.commands, publish });
       onStarted(s);
     } catch (err) {
-      setError(afkErrorText(err));
+      if (err instanceof ApiError && err.code === 'invalid_request' && /command/i.test(err.message)) setCmdsError({ for: commands, message: err.message });
+      else setError(afkErrorText(err));
       setBusySend(false);
     }
   };
@@ -135,14 +141,16 @@ export function AfkStartDialog({ room, agents, sessions, sessionsLoaded, running
           onChange={(e) => setCommands(e.target.value)}
           rows={3}
           spellCheck={false}
-          aria-invalid={!checked.ok ? true : undefined}
+          aria-invalid={!checked.ok || hubCmdsError ? true : undefined}
           aria-describedby={`${id}-cmds-hint`}
           placeholder={'npm test\nnpm run lint'}
         />
-        <span id={`${id}-cmds-hint`} className={checked.ok ? 'tf-hint muted' : 'error-text'}>
-          {checked.ok
-            ? 'Exact commands agents may run without asking, such as npm test. Up to 20; no ( or ), and none starting with -.'
-            : checked.error}
+        <span id={`${id}-cmds-hint`} className={checked.ok && !hubCmdsError ? 'tf-hint muted' : 'error-text'} role={hubCmdsError ? 'alert' : undefined}>
+          {!checked.ok
+            ? checked.error
+            : hubCmdsError
+              ? hubCmdsError
+              : 'Exact commands agents may run without asking, such as npm test. Up to 20; no ( or ), no *, and none starting with -.'}
         </span>
       </div>
 
@@ -204,8 +212,21 @@ export function AfkStartDialog({ room, agents, sessions, sessionsLoaded, running
                   <SafeName text={a.name} />
                 </span>
               ))}{' '}
-              {grokBots.length === 1 ? 'is' : 'are'} in this room. Each of {grokBots.length === 1 ? 'its' : 'their'} turns sends the room&rsquo;s
-              conversation to xAI&rsquo;s servers, even when publishing is held for you.
+              {grokBots.length === 1 ? 'is' : 'are'} in this room. Even with &ldquo;hold&rdquo;, each Grok Bot turn sends the room&rsquo;s recent
+              conversation to Grok&rsquo;s cloud; only code and other publishing are held.
+            </li>
+          )}
+          {grokBots.length === 0 && otherGrokBots.length > 0 && (
+            <li className="afk-confirm-warn" data-testid="afk-grok-cloud">
+              <strong>Teams this session starts may include your Grok Bots.</strong> If a team includes{' '}
+              {otherGrokBots.map((a, i) => (
+                <span key={a.id}>
+                  {i > 0 && ', '}
+                  <SafeName text={a.name} />
+                </span>
+              ))}
+              , then even with &ldquo;hold&rdquo;, each Grok Bot turn sends that team&rsquo;s recent conversation to Grok&rsquo;s cloud; only code and other
+              publishing are held.
             </li>
           )}
           {teamBranches && (

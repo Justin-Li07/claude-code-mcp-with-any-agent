@@ -1,5 +1,5 @@
 import type { Agent, Approval, Room } from '../../api/types';
-import { plainText } from '../grokbot/help';
+import { isolateName } from '../../lib/safeText';
 
 export interface DeleteContext {
   rooms: Room[];
@@ -18,7 +18,7 @@ export interface DeleteText {
 }
 
 function list(names: string[]): string {
-  const n = names.map((x) => `“${plainText(x, 60)}”`);
+  const n = names.map((x) => `“${isolateName(x)}”`);
   if (n.length <= 1) return n.join('');
   return `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`;
 }

@@ -74,7 +74,7 @@ describe('AgentsScreen', () => {
     await user.click(screen.getByRole('button', { name: `Delete ${iso('Claude')}` }));
     const dialog = screen.getByRole('alertdialog', { name: /delete \u2068claude\u2069/i });
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
-    expect(dialog).toHaveTextContent(/turn that is running now in “Website” is cancelled/i);
+    expect(dialog).toHaveTextContent(/turn that is running now in “\u2068Website\u2069” is cancelled/i);
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(p.onDelete).not.toHaveBeenCalled();

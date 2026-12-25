@@ -188,7 +188,7 @@ describe('starting from a room', () => {
     const warn = within(dialog).getByTestId('afk-grok-cloud');
     expect(warn).toHaveTextContent('Grok Bot turns send this room’s conversation to Grok’s cloud.');
     expect(warn).toHaveTextContent('Grok Bot is in this room');
-    expect(warn).toHaveTextContent('even when publishing is held for you');
+    expect(warn).toHaveTextContent('Even with “hold”, each Grok Bot turn sends the room’s recent conversation to Grok’s cloud; only code and other publishing are held.');
     cleanup();
     // From the button.
     await mount(newHub({ rooms: [editRoom()], agents }));
@@ -197,8 +197,16 @@ describe('starting from a room', () => {
     expect(within(dialog).getByTestId('afk-grok-cloud')).toHaveTextContent('Grok’s cloud');
   });
 
-  it('without a Grok Bot in the room, says nothing about Grok’s cloud: /afk and the button', async () => {
-    const localOnly = () => newHub({ rooms: [editRoom({ agentIds: ['mock-a'] })], agents });
+  it('with a Grok Bot only outside the room, says a team may include it', async () => {
+    await mount(newHub({ rooms: [editRoom({ agentIds: ['mock-a'] })], agents }));
+    await userEvent.click(screen.getByRole('button', { name: /AFK/ }));
+    const warn = within(screen.getByRole('dialog', { name: 'Start away mode' })).getByTestId('afk-grok-cloud');
+    expect(warn).toHaveTextContent('Teams this session starts may include your Grok Bots.');
+    expect(warn).toHaveTextContent('Grok’s cloud');
+  });
+
+  it('without any Grok Bot, says nothing about Grok’s cloud: /afk and the button', async () => {
+    const localOnly = () => newHub({ rooms: [editRoom({ agentIds: ['mock-a'] })], agents: [agents[0]] });
     await mount(localOnly());
     await userEvent.type(screen.getByRole('combobox'), '/afk Fix it{Enter}');
     expect(within(screen.getByRole('dialog', { name: 'Start away mode' })).queryByTestId('afk-grok-cloud')).toBeNull();
@@ -219,6 +227,9 @@ describe('starting from a room', () => {
     expect(dialog).toHaveTextContent('cannot contain ( or )');
     fireEvent.change(cmds, { target: { value: '--force' } });
     expect(dialog).toHaveTextContent('cannot start with -');
+    fireEvent.change(cmds, { target: { value: 'npm run *' } });
+    expect(dialog).toHaveTextContent('A command cannot contain *');
+    expect(cmds).toHaveValue('npm run *');
   });
 });
 

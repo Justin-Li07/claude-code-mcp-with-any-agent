@@ -91,7 +91,7 @@ export function AfkReport({ session: s, agents, waiting, standing, covered, appr
               {covered.map((a) => (
                 <li key={a.id} className={`afk-covered-${a.status}`}>
                   <a href={routeHash({ name: 'approvals', focus: a.id })}>
-                    {COVERED_VERB[a.status] ?? 'Push of'} commit{' '}
+                    {a.status === 'failed' && /(^|\n\n)Not pushed: /.test(a.note ?? '') ? 'Not pushed, says the hub:' : (COVERED_VERB[a.status] ?? 'Push of')} commit{' '}
                     <code>
                       <Safe text={a.push!.commit.slice(0, 12)} />
                     </code>
@@ -101,7 +101,8 @@ export function AfkReport({ session: s, agents, waiting, standing, covered, appr
                     <Safe text={a.push!.branch} />
                   </code>
                   , {a.push!.files.length} {a.push!.files.length === 1 ? 'file' : 'files'}
-                  {a.status === 'failed' && <span>: the hub could not confirm it reached the remote. The request has the reason.</span>}
+                  {a.status === 'failed' && !/(^|\n\n)Not pushed: /.test(a.note ?? '') && <span>: the hub could not confirm it reached the remote. The request has the reason.</span>}
+                  {a.status === 'failed' && /(^|\n\n)Not pushed: /.test(a.note ?? '') && <span>. The request has the hub&rsquo;s reason.</span>}
                 </li>
               ))}
             </ul>

@@ -85,7 +85,7 @@ export function AfkRunningBanner({ session: s, agents, covered, onStop, onOpen }
       <p id={`${id}-stop-what`} className={`afk-stop-what ${confirming ? 'afk-stop-what-on' : 'sr-only'}`}>
         Stop cancels the running turn here and every turn in the teams this session started, and those teams stop. Files already changed stay in
         the worktree, and waiting approvals stay waiting and are listed in the report. A Grok Bot already working in the cloud cannot be
-        cancelled, but its late reply is refused.
+        cancelled, but its late reply is refused. A push that is already sending finishes, and the report names it; no new push starts after Stop.
       </p>
       {error && (
         <p className="error-text" role="alert">

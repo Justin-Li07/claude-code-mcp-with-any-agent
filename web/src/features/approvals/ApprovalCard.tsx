@@ -46,13 +46,15 @@ export const COMMIT_NOTE: Record<Approval['status'], string> = {
 };
 
 /** Where the hub's reason starts in a failed push's note (after the owner's or the hub's earlier note). */
-const FAILURE_LABEL = /(^|\n\n)(Push not confirmed|Push failed): /;
+const FAILURE_LABEL = /(^|\n\n)(Push not confirmed|Push failed|Not pushed): /;
 
 /** A failed push's note split into the earlier note and the hub's reason. */
-export function splitFailure(note: string): { before: string; reason: string } | null {
+export function splitFailure(note: string): { before: string; reason: string; notPushed: boolean } | null {
   const m = FAILURE_LABEL.exec(note);
   if (!m) return null;
-  return { before: note.slice(0, m.index), reason: note.slice(m.index + m[1].length + m[2].length + 2) };
+  // v1.25: "Not pushed" is the hub's own statement (a push stopped by Stop before it began). The app
+  // shows it as the hub's words; it never decides by itself that something was not pushed.
+  return { before: note.slice(0, m.index), reason: note.slice(m.index + m[1].length + m[2].length + 2), notPushed: m[2] === 'Not pushed' };
 }
 
 /** The confirm button ignores presses this soon after it appears, so a double click or a held key cannot approve. */
@@ -93,6 +95,8 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
   const agentName = agent?.name ?? a.agentId;
   const failure = a.status === 'failed' && a.note ? splitFailure(a.note) : null;
   const earlierNote = failure ? failure.before : a.note;
+  const hubSaysNotPushed = !!failure?.notPushed;
+  const statusLabel = hubSaysNotPushed ? 'Not pushed, says the hub' : STATUS_LABEL[a.status];
   const confirmId = useId();
   // A push asks again before it is approved. The confirmation belongs to the request exactly as it
   // was when opened: if anything about it changes, or it is settled elsewhere, the confirmation is gone.
@@ -191,7 +195,7 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
             Not enforced
           </span>
         )}
-        <span className={`approval-status status-${a.status}`}>{STATUS_LABEL[a.status]}</span>
+        <span className={`approval-status status-${a.status}`}>{statusLabel}</span>
       </header>
 
       <dl className="approval-facts">
@@ -258,7 +262,7 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
                 <code title={a.push.commit}>
                   <Safe text={shortHash(a.push.commit)} />
                 </code>
-                <span className="muted"> · {COMMIT_NOTE[a.status]}</span>
+                <span className="muted"> · {hubSaysNotPushed ? 'the hub says it was not pushed; its reason is below' : COMMIT_NOTE[a.status]}</span>
               </dd>
             </div>
           </>
@@ -442,7 +446,7 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
               Approved once the hub has confirmed the commit is there.
             </p>
           )}
-          {a.status === 'failed' && (
+          {a.status === 'failed' && !hubSaysNotPushed && (
             <p className="approval-warning" role="note">
               <strong>The hub could not confirm the push.</strong> Part of it, or all of it, may have reached the remote: check the branch there
               before asking for the push again.
@@ -457,7 +461,7 @@ export function ApprovalCard({ approval: a, agent, room, onDecide, loadDiff, onD
                 at <time dateTime={a.decidedAt}>{formatWhen(a.decidedAt)}</time>
               </>
             )}
-            {a.status === 'pushing' ? '; pushing now.' : a.status === 'failed' ? '; push not confirmed.' : '.'}
+            {a.status === 'pushing' ? '; pushing now.' : a.status === 'failed' ? (hubSaysNotPushed ? '; not pushed, says the hub.' : '; push not confirmed.') : '.'}
           </p>
           {standing && (
             <p className="approval-warning" role="note">

@@ -2,7 +2,7 @@ import { ApiError, isSignedOutError } from '../../api/client';
 import type { Agent, GrokBotInvite, PendingGrokBot } from '../../api/types';
 import { Store } from '../../state/store';
 import { actionErrorText, copyText, type ClipboardLike, type GrokConnectionController } from './connectionController';
-import { plainText } from './help';
+import { isolateName } from '../../lib/safeText';
 
 /** A live change for the pairing part. `null` means "the live feed reconnected: fetch again". */
 export type PairingEvent =
@@ -408,10 +408,9 @@ export class GrokPairingController {
     this.acting.add(id);
     this.setRow(id, 'allow', null);
     try {
-      // The bot wrote its name: send it back cleaned (no control or direction-changing characters),
-      // so the agent's name cannot disguise text anywhere else in the app.
-      const clean = name ?? (p ? plainText(p.name, 80) || 'Grok Bot' : undefined);
-      const agent = await this.deps.allow(id, clean);
+      // Without a name from the owner, the hub uses the bot's own name, which it already cleaned
+      // when the bot asked to join (contract v1.24). Nothing is changed here without the owner seeing it.
+      const agent = await this.deps.allow(id, name);
       this.store.update((s) => ({ ...this.removeRow(id, s), added: [...s.added, { id: agent.id, name: agent.name }] }));
       return agent;
     } catch (err) {
@@ -454,5 +453,6 @@ export class GrokPairingController {
 
 /** A bot's name, short, for sentences. Still shown only as plain text. */
 function shortName(name: string): string {
-  return plainText(name, 40) || 'A Grok Bot';
+  const short = Array.from(name.trim());
+  return short.length ? isolateName(short.length > 40 ? short.slice(0, 39).join('') + '…' : short.join('')) : 'A Grok Bot';
 }
