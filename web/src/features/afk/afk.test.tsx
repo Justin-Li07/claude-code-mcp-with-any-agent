@@ -382,6 +382,19 @@ describe('the report', () => {
     const all = [impostor, standing, covered, forged];
     expect(standingApproval(s, all)?.id).toBe('apr_s');
     expect(standingApproval(s, [impostor])).toBeNull();
+    // Two sessions started 48 seconds apart in one room: each finds its own standing approval
+    // (the hub gives it the session's start time), never the earlier session's.
+    const s3 = afkSession({ id: 'afk-3', publish: 'team-branches', startedAt: '2026-12-24T11:00:58.479Z' });
+    const s4 = afkSession({ id: 'afk-4', publish: 'team-branches', startedAt: '2026-12-24T11:01:46.568Z' });
+    const st3: Approval = { ...standing, id: 'apr_s3', createdAt: s3.startedAt, decidedAt: s3.startedAt };
+    const st4: Approval = { ...standing, id: 'apr_s4', createdAt: s4.startedAt, decidedAt: s4.startedAt };
+    expect(standingApproval(s3, [st3, st4])?.id).toBe('apr_s3');
+    expect(standingApproval(s4, [st3, st4])?.id).toBe('apr_s4');
+    expect(standingApproval(s4, [st4, st3])?.id).toBe('apr_s4');
+    // Without an exact match, the nearest within a minute; nothing further away.
+    const near4: Approval = { ...st4, id: 'apr_n4', createdAt: '2026-12-24T11:01:46.900Z' };
+    expect(standingApproval(s4, [st3, near4])?.id).toBe('apr_n4');
+    expect(standingApproval(s4, [{ ...st3, createdAt: '2026-12-24T10:59:00.000Z' }])).toBeNull();
     expect(coveredPushes(standing, all).map((a) => a.id)).toEqual(['apr_c']);
     const waiting: Approval = { ...base, id: 'apr_w', title: HOSTILE };
     const { container } = render(<AfkReport session={s} agents={{}} waiting={[waiting]} standing={standing} covered={[covered]} approvalsLoaded />);

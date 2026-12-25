@@ -178,15 +178,29 @@ export function isCoveredPush(a: Approval): boolean {
   return typeof a.coveredBy === 'string' && a.coveredBy !== '';
 }
 
-/** The standing approval the hub recorded when this team-branches session started: the session room's, made closest after the start. */
+/**
+ * The standing approval the hub recorded when this team-branches session started. The hub gives it
+ * the session's own start time as createdAt, so that is matched first; otherwise the session room's
+ * standing approval nearest to the start (within a minute). Never the earliest after the start: two
+ * sessions started within a minute would then share the first one's approval and its pushes.
+ */
 export function standingApproval(s: AfkSession, approvals: Approval[]): Approval | null {
   if (s.publish !== 'team-branches') return null;
+  const mine = approvals.filter((a) => a.roomId === s.roomId && isStandingApproval(a));
+  const exact = mine.find((a) => a.createdAt === s.startedAt);
+  if (exact) return exact;
   const start = Date.parse(s.startedAt);
-  const found = approvals
-    .filter((a) => a.roomId === s.roomId && isStandingApproval(a))
-    .filter((a) => Number.isNaN(start) || Date.parse(a.createdAt) >= start - 60_000)
-    .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
-  return found[0] ?? null;
+  if (Number.isNaN(start)) return null;
+  let best: Approval | null = null;
+  let bestGap = 60_000;
+  for (const a of mine) {
+    const gap = Math.abs(Date.parse(a.createdAt) - start);
+    if (gap <= bestGap) {
+      best = a;
+      bestGap = gap;
+    }
+  }
+  return best;
 }
 
 /** Pushes the standing approval covered, oldest first. */
