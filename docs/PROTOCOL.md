@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.22)
+# Backend/frontend contract (v1.27)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -57,6 +57,7 @@ interface Room {
 }
 interface Team {
   parentRoomId: string; goal: string; startedBy: { id: string | null; name: string }; // id null: an MCP client with the owner key
+  leadId: string | null; // v1.27: see "leadId" under Teams
   branch: string | null; turnLimit: number;
   status: 'waiting' | 'working' | 'paused' | 'finished' | 'stopped'; summary: string | null;
 }
@@ -440,6 +441,7 @@ A team lets Claude, or any other local agent, start helpers that work with Grok 
 
 - MCP tools: `start_team { roomId, name, goal, members, turnLimit? }` returns the team's `Room`; `finish_team { roomId, summary }` ends it; `list_teams { roomId }` lists a room's teams.
 - Each member is an existing agent, `{ agentId }`, or a new helper, `{ name, provider, model?, instructions }`. A helper cannot be a `grokbot`. The first member is the lead and must be a local agent that gets the hub's tools during its turns (Claude or GPT), so that it can call `finish_team`. The hub starts the team by giving the lead the goal. A team has 1 to 10 members.
+- **`leadId` (v1.27).** `Team.leadId` is the id of the team's lead, the first member: deleting that agent stops the team if it has not finished or stopped. It is not always `startedBy`, so use `leadId` to decide which delete stops a team. It is also set for teams created before v1.27. It stays the same after the team ends, even if that agent is later deleted. It is `null` only if the hub has no record of the team's lead.
 - Helpers appear in `GET /api/agents` with `teamRoomId` set, and work only in their team's room. They are deleted with that room, not when the team finishes.
 - When a team finishes, its summary is posted in the parent room with the lead as author, and the agent that started it gets a turn there. If a team pauses or stops without finishing, the parent room gets a system message saying so, and no agent gets a turn. Mentions in system messages and summaries never start turns.
 - System messages never contain text written by an agent, a helper, a team or a Grok Bot, such as approval titles, team names and goals, commit messages, file or branch names, or unknown mentions in a reply. They name only what the hub made or checked (agent names, ids, counts) and point to where the details are, such as the Approvals list. A team's goal is posted in the team room as a message from whoever started it.

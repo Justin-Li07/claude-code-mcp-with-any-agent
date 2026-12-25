@@ -571,7 +571,7 @@ export class Hub extends EventEmitter {
       recall: parent.recall,
       shareToGitHub: parent.shareToGitHub,
       webAccess: parent.webAccess,
-      team: { parentRoomId: parentId, goal, startedBy, branch: worktree?.branch ?? null, turnLimit, status: 'waiting', summary: null },
+      team: { parentRoomId: parentId, goal, startedBy, leadId: agentIds[0]!, branch: worktree?.branch ?? null, turnLimit, status: 'waiting', summary: null },
     };
     let finishKey: string | undefined;
     if (caller.kind === 'owner') finishKey = randomBytes(32).toString('base64url');
