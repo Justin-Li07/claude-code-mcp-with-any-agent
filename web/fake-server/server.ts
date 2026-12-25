@@ -155,7 +155,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     q: URLSearchParams,
     res: ServerResponse,
     req: IncomingMessage,
-  ) => [number, unknown?];
+  ) => [number, unknown?] | Promise<[number, unknown?]>;
   const routes: [string, RegExp, Handler][] = [
     ['GET', /^\/api\/health$/, () => [200, { ok: true, version: 'fake-1.6.0' }]],
     ['GET', /^\/api\/agents$/, () => [200, hub.listAgents()]],
@@ -198,12 +198,20 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     ['PATCH', /^\/api\/notes\/([^/]+)$/, (m, b) => [200, hub.updateNote(dec(m[1]), b)]],
     ['DELETE', /^\/api\/notes\/([^/]+)$/, (m) => (hub.deleteNote(dec(m[1])), [204])],
     ['GET', /^\/api\/notices$/, () => [200, hub.listNotices()]],
+    // Contract v1.19: Grok Bot connection. Browser session only; nothing here logs the password.
+    ['GET', /^\/api\/grokbot\/connection$/, () => [200, hub.grokbot.view()]],
+    ['PATCH', /^\/api\/grokbot\/connection$/, (_m, b) => [200, hub.grokbot.patch(b)]],
+    ['POST', /^\/api\/grokbot\/connection\/on$/, async (_m, b) => [200, await hub.grokbot.on(b)]],
+    ['POST', /^\/api\/grokbot\/connection\/off$/, () => [200, hub.grokbot.off()]],
+    ['POST', /^\/api\/grokbot\/connection\/new-password$/, () => [200, hub.grokbot.newPassword()]],
+    ['GET', /^\/api\/grokbot\/connection\/authorization$/, () => [200, hub.grokbot.authorization()]],
   ];
   const controlRoutes: [string, RegExp, Handler][] = [
     ['POST', /^\/__fake\/drop-sockets$/, (_m, b) => [200, { dropped: dropSockets(b.roomId as string | null | undefined) }]],
     ['POST', /^\/__fake\/fail-next$/, (_m, b) => (failNext(b as unknown as FailRule), [204])],
     ['POST', /^\/__fake\/lose-deltas$/, (_m, b) => (hub.loseNextDeltas(Number(b.count ?? 1)), [204])],
     ['POST', /^\/__fake\/grokbot-delay$/, (_m, b) => (hub.setGrokbotDelay(Number(b.ms ?? 0)), [204])],
+    ['POST', /^\/__fake\/grokbot-connection$/, (_m, b) => [200, hub.grokbot.control(b)]],
     ['POST', /^\/__fake\/credential-store$/, (_m, b) => (hub.setCredentialStoreDown(b.down === true), [204])],
     // Phase 2: what agents, MCP clients and server/ commands would do.
     ['POST', /^\/__fake\/sign-in-link$/, () => [200, { url: signInLink() }]],
@@ -318,7 +326,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
         if (injected) throw injected;
       }
       const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req);
-      const [st, out] = matched[0](matched[1], body, url.searchParams, res, req);
+      const [st, out] = await matched[0](matched[1], body, url.searchParams, res, req);
       status = st;
       send(res, st, out);
     } catch (err) {

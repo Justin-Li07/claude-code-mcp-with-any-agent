@@ -15,7 +15,17 @@ export interface GatewayOptions {
   token: string;
   publicHost: string;
   limits?: { perMinute?: number; perToken?: number; failedAuth?: number; recall?: number };
+  /** Called for each request with the right bearer token and Host (a Grok Bot connector call). */
+  onAuthorized?: () => void;
+  /**
+   * Called when a request carries the address-check header (see PROBE_HEADER), before the bearer
+   * check, with whether its Host was right. The request itself still needs the bearer token.
+   */
+  onProbe?: (nonce: string, hostOk: boolean) => void;
 }
+
+/** Header the hub sends when it calls its own public address to check it. */
+export const PROBE_HEADER = 'x-agent-hub-probe';
 
 export interface GatewayHandle {
   port: number;
@@ -252,6 +262,8 @@ export async function startGateway(opts: GatewayOptions): Promise<GatewayHandle>
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const host = String(req.headers.host ?? '').trim().toLowerCase();
+    const probe = req.headers[PROBE_HEADER];
+    if (opts.onProbe && typeof probe === 'string' && probe.length <= 100) opts.onProbe(probe, !!host && host === publicHost);
     if (!host || host !== publicHost) return sendError(res, 403, 'forbidden_host', 'Unexpected Host header');
     if (req.headers.origin !== undefined) return sendError(res, 403, 'forbidden_origin', 'Browser requests are not allowed');
 
@@ -263,6 +275,7 @@ export async function startGateway(opts: GatewayOptions): Promise<GatewayHandle>
       failedAuth.hit();
       return sendError(res, 401, 'unauthorized', 'A valid bearer token is required', { 'www-authenticate': 'Bearer' });
     }
+    opts.onAuthorized?.();
 
     const path = (req.url ?? '/').split('?')[0];
     if (path !== '/mcp') return sendError(res, 404, 'not_found', 'Not found');

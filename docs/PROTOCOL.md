@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.18)
+# Backend/frontend contract (v1.19)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -27,7 +27,7 @@ The second test is an example of what the app is for: one agent researches a top
 
 - The main server listens on `127.0.0.1:4317` only (`PORT` overrides) and must never be exposed through a tunnel. Only the Grok Bot gateway below may be. Rejects unexpected `Host` and `Origin` headers.
 - Allowed browser origins: its own, and `http://localhost:5173` and `http://127.0.0.1:5173` for development.
-- Gateway settings are read from the environment. Webhook keys, and in phase 2 free API keys, are entered in the app and kept in the operating system's credential store (Windows Credential Manager), never in SQLite or a file. No secret is ever returned by the API or logged.
+- Gateway settings come from the environment, or from the owner's Grok Bot connection button (see "Grok Bot connection"). Webhook keys, the connection password, and in phase 2 free API keys, are entered in the app and kept in the operating system's credential store (Windows Credential Manager), never in SQLite or a file. No secret is ever returned by the API or logged.
 
 ## Types
 
@@ -239,9 +239,9 @@ Official references: `docs.grok.com/grok-bot/routine-triggers`, `/mcp`, `/comput
 
 ### Gateway
 
-- A separate listener on `127.0.0.1:4318` (`GATEWAY_PORT` overrides). It is off unless `GATEWAY_TOKEN` (at least 32 characters) and `GATEWAY_PUBLIC_HOST` are both set; a shorter token keeps it off with a clear startup message. `GATEWAY_PUBLIC_HOST` is the `Host` value that actually arrives through the tunnel. The owner points an HTTPS tunnel at this port only.
+- A separate listener on `127.0.0.1:4318` (`GATEWAY_PORT` overrides). It is on when `GATEWAY_TOKEN` (at least 32 characters) and `GATEWAY_PUBLIC_HOST` are both set (a shorter token keeps it off with a clear startup message), or while the owner has turned on the Grok Bot connection below, which sets both by itself. `GATEWAY_PUBLIC_HOST` is the `Host` value that actually arrives through the tunnel. The owner points an HTTPS tunnel at this port only.
 - It serves only `POST /mcp`, over stateless Streamable HTTP with no MCP session ids. `GET` and `DELETE` on `/mcp` return 405, and other paths return 404. No REST, WebSocket, web pages or main MCP tools.
-- Every request needs `Authorization: Bearer <GATEWAY_TOKEN>`, compared in constant time. `Host` must equal `GATEWAY_PUBLIC_HOST`, and any request with an `Origin` header is rejected.
+- Every request needs `Authorization: Bearer <GATEWAY_TOKEN>` (or the connection password), compared in constant time. `Host` must equal `GATEWAY_PUBLIC_HOST`, and any request with an `Origin` header is rejected.
 - A missing or wrong bearer token returns 401. A wrong `Host` or any `Origin` returns 403. An unknown, expired or used `turnToken` always gives the same tool error, `invalid_turn`.
 - Limits: 256 KB per request (413), 100,000 characters per reply (tool error), 120 requests a minute in total and 30 a minute per `turnToken` (429). They are not per address, because every tunnel request comes from the same one. Failed bearer checks have their own limit of 30 a minute, so they cannot use up the allowance of valid requests.
 - Tools: `read_turn { turnToken, limit? }` returns the latest messages in that room, 1 to 50 and 50 by default; other values return an error. It includes system messages but not the bot's own empty message, and no tasks, usage or agent details. `submit_reply { turnToken, text }` accepts one reply. Neither exposes files, other rooms, settings or `projectPath`.
@@ -249,10 +249,83 @@ Official references: `docs.grok.com/grok-bot/routine-triggers`, `/mcp`, `/comput
 - `recall` has its own limit of 30 calls a minute in total. In phase 2, its use outside a turn shows a notice in the app, at most one per room every 10 minutes, naming the room. Listing rooms reads no messages and shows none; a search names only the rooms it found something in. A team room is named by its id, because team names are written by agents.
 - All Grok Bots on the owner's account share one connector, so any of them can look up a room with `recall` on. The setting says so. It is on by default, because the owner wants every agent to remember what the others said. It works only while a room has a `grokbot` in it. When the last one is removed from the room or deleted, `recall` stops at once and the room is no longer listed or readable. The setting is kept, and applies again if a `grokbot` is added later. Only the owner can change it.
 
+### Grok Bot connection
+
+The owner turns the gateway on with one button in the app (or by double-clicking **Connect Grok Bot.cmd**), with no restart and nothing typed by hand. The hub makes the password, opens an ngrok tunnel to the gateway port, finds the public address and checks it.
+
+```ts
+interface GrokBotConnection {
+  state: 'off' | 'starting' | 'waiting' | 'connected' | 'failed';
+  error: { code: GrokBotConnectionError; message: string } | null; // set only when failed; message is plain words
+  serverUrl: string | null; // "https://<public host>/mcp" while waiting or connected, else null
+  headerName: 'Authorization'; // the header to add in Grok; its value has its own route below
+  hasPassword: boolean; // a password exists (kept while off; replaced only by new-password)
+  autoStart: boolean; // the connection comes back by itself when the app starts
+  setBy: 'app' | 'environment'; // environment: GATEWAY_TOKEN and GATEWAY_PUBLIC_HOST are set
+  tunnel: 'hub' | 'owner' | null; // who started the ngrok tunnel in use: the hub, or the owner
+  serverUrlChanged: boolean; // serverUrl differs from the last one a Grok Bot used: update the connector
+  previousServerUrl: string | null; // that last one, when serverUrlChanged
+  lastConnectedAt: string | null; // last authorised request from a Grok Bot connector, kept across restarts
+  notice: string | null; // plain words for the owner, e.g. after turning off a tunnel the owner started
+}
+type GrokBotConnectionError =
+  | 'ngrok_missing' // ngrok is not installed (or not found on PATH or as the Microsoft Store app)
+  | 'ngrok_signed_out' // ngrok has no valid sign-in (authtoken)
+  | 'ngrok_busy' // another ngrok is running for something else; free plans allow one at a time
+  | 'ngrok_inspecting' // the owner's ngrok tunnel to this port records requests (would keep the password)
+  | 'no_internet' // ngrok cannot reach its service, or it refused the tunnel
+  | 'port_busy' // another program uses the gateway port
+  | 'address_check_failed' // the public address did not reach this gateway
+  | 'tunnel_lost' // the tunnel was working and then stopped
+  | 'credential_store' // the password could not be read or saved
+  | 'environment_invalid' // GATEWAY_TOKEN / GATEWAY_PUBLIC_HOST are set but not valid
+  | 'ngrok_failed'; // anything else; the message gives ngrok's error code (ERR_NGROK_...), never ngrok's own text, which can repeat its authtoken
+```
+
+States: `off`, nothing listens and no tunnel is open. `starting`, the hub is working through the steps below. `waiting`, the gateway and tunnel work and the address check passed, but no authorised Grok Bot request has arrived since this start or since the address or password changed. `connected`, an authorised request (correct password and `Host`) really arrived; it stays `connected` until the connection is turned off, fails, or its address or password changes. `failed`, with `error` set; the gateway and any tunnel the hub started are closed.
+
+REST, all for the owner's browser session only (the owner key, turn tokens and agents get 401 `not_signed_in`; MCP has no tool for any of this):
+
+| Method and path | Body | Returns |
+| --- | --- | --- |
+| `GET /api/grokbot/connection` | | `GrokBotConnection` |
+| `POST /api/grokbot/connection/on` | `{ autoStart?: boolean }` (default true) | 200 `GrokBotConnection`, once it is `waiting` or `failed` (at most about 60 seconds) |
+| `POST /api/grokbot/connection/off` | | 200 `GrokBotConnection` |
+| `POST /api/grokbot/connection/new-password` | | 200 `GrokBotConnection` |
+| `PATCH /api/grokbot/connection` | `{ autoStart: boolean }` | 200 `GrokBotConnection` |
+| `GET /api/grokbot/connection/authorization` | | 200 `{ headerName: 'Authorization', value: 'Bearer <password>' }`, or 404 `no_password` |
+
+- A failure to turn on is not an HTTP error: `on` returns 200 with `state: 'failed'` and `error`. Calling `on` while `starting` waits for the same attempt; while `waiting` or `connected` it checks again and returns the state.
+- The event `{ type: 'grokbot.connection'; connection: GrokBotConnection }` goes to the app-wide socket on every change.
+- With `setBy: 'environment'`, `GATEWAY_TOKEN` and `GATEWAY_PUBLIC_HOST` win and the gateway works as before (no tunnel is managed, `tunnel` is null, `autoStart` is false). `on`, `off`, `new-password` and `PATCH` return 409 `set_by_environment`. The authorization route returns the environment's token. Invalid environment settings give `failed` with `environment_invalid`.
+
+Turning on, step by step:
+
+1. Makes the password once: 32 random bytes (base64url), kept in the credential store (service `agent-hub`, account `__grokbot_gateway__`). It stays the same through off, on and restarts, so the connector in Grok is set up once. `new-password` replaces it (the old one stops working at once, and the gateway stays on); the owner then updates the header in Grok.
+2. Finds ngrok: `NGROK_PATH` if set, then `ngrok` on `PATH`, then the Microsoft Store app alias (`%LOCALAPPDATA%\Microsoft\WindowsApps\ngrok.exe`). Otherwise `ngrok_missing`.
+3. Starts the gateway on `127.0.0.1:<GATEWAY_PORT>` (default 4318). If the port is taken, `port_busy`.
+4. Looks at ngrok's local API (`http://127.0.0.1:4040` to `4049`) for a running tunnel that forwards to the gateway port. If one exists and its `inspect` is off, it is reused (`tunnel: 'owner'`). If its `inspect` is on, `ngrok_inspecting`: ngrok's inspector would record each request with its `Authorization` header, readable by any program on this computer, so the owner is asked to close that ngrok window and press the button again. Otherwise the hub starts `ngrok http <port> --inspect=false --log=stdout --log-format=json` (`tunnel: 'hub'`); the password is never passed to ngrok.
+5. Reads the public host from ngrok's local API (an `https` tunnel), never from a value typed by hand.
+6. Calls its own public address, `POST https://<host>/mcp` without the password and with a one-time random probe header, and confirms that this gateway received that probe with the right `Host`. Otherwise `address_check_failed`, and a tunnel the hub started is closed.
+7. Saves the choice (`autoStart`, unless the body says false) and the server URL in the hub's settings, and becomes `waiting`.
+
+- At the next app start, if `autoStart` is on, the hub turns the connection on again by itself, with the same password. If the public address is not the one the last Grok Bot request used, `serverUrlChanged` is true and the app shows a notice: the Server URL in Grok's custom connector must be updated to the new `serverUrl`. It clears when an authorised request arrives on the new address.
+- `off` closes the gateway at once, so nothing more reaches the hub, and stops the ngrok process if the hub started it. If the owner started the tunnel, the hub never stops it, and `notice` says that the owner's ngrok window is still open and can be closed. `off` also sets `autoStart` to false; the password is kept.
+- The hub watches the tunnel: if the ngrok process it started exits, or the owner's tunnel disappears from ngrok's local API, the state becomes `failed` with `tunnel_lost` and the gateway closes.
+- The hub stops only the ngrok process it started, and only that one. It never reads or prints ngrok's authtoken or configuration file, and never passes options that change them.
+- The password never appears in logs, the console, command-line arguments, error messages, the database, events or `GrokBotConnection`. Only the authorization route returns it.
+- The tunnel only ever opens because the owner pressed the button, ran **Connect Grok Bot.cmd**, or turned on `autoStart` by doing so. Agents and MCP clients cannot turn it on or read the password. Like everything stored for the owner, this is not a complete barrier against a program running as the owner (see "Owner key").
+
+What the tunnel opens to the internet: only the gateway port, never the main port 4317. Through it anyone can reach only `POST /mcp` on the gateway described above; every request without the password gets 401, and the address check's probe gets the same 401. A Grok Bot with the password can, through `read_turn` and `submit_reply`, read the latest messages of the room it was woken for and reply once, only with a live turn token; and through `recall`, read the room list, latest messages and notes of rooms that have `recall` on and a Grok Bot in them right now, and search them. It cannot read files, project paths, settings, agent instructions other than in its own webhook body, keys, approvals, tasks, usage or anything else, and cannot reach the main REST, WebSocket or MCP.
+
+**Connect Grok Bot.cmd** (repo root, also `npm run grok-connect` in `server/` once the app runs) is for the owner's double-click: it starts the app if it is not running, asks the owner to type a confirmation word in its window (it refuses without an interactive window, so agents cannot use it), signs in for a moment with a single-use code, calls `on`, copies the `Authorization` value to the clipboard (never printing it), signs out, adds a `grokbot_connection` notice, and shows the steps to paste in Grok: *Connect apps*, *Add a custom connector*, Name `Agent hub`, Type `Remote HTTPS`, Server URL, header name `Authorization` with the copied value.
+
+Planned in the same area (not built yet): adding a Grok Bot by one message, under `/api/grokbot/...`.
+
 ### Setup
 
 The owner creates a webhook routine for the bot in Grok, then adds the bot here with its `webhookUrl` and `webhookKey`. `webhookUrl` must be HTTPS and must not resolve to a private or local address. This is checked on every call against the address actually connected to, and redirects are not followed. For tests only, when both `MOCK_AGENTS=1` and `TEST_ALLOW_LOCAL_WEBHOOKS=1` are set, `http://127.0.0.1:<port>` is also accepted, and the server prints a warning at startup.
-A bot is `unavailable`, with a plain reason, if its key is missing or the gateway is off.
+A bot is `unavailable`, with a plain reason, if its key is missing or the gateway is off; the reason says to turn on the Grok Bot connection.
 
 Grok Bot agents cannot see the owner's local folder. They share code with the other agents through the project's GitHub repository:
 
@@ -414,7 +487,7 @@ interface ApprovalDiff {
   patch: string; truncated: boolean; // files is always complete; only patch may be cut
 }
 interface Notice {
-  id: string; kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used';
+  id: string; kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used' | 'grokbot_connection';
   text: string; createdAt: string;
 }
 ```

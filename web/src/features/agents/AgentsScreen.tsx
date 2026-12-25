@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import type { AgentCreate, AgentPatch } from '../../api/client';
 import type { Agent } from '../../api/types';
 import { AgentForm, providerLabel } from './AgentForm';
 import { toFieldError } from './errors';
 import { ConfirmDelete, focusSoon } from './formParts';
+import { GrokBotCardConnect, GrokBotConnect, plainAgentReason, type GrokConnectionController } from '../grokbot';
 import './agents.css';
 
 export interface AgentsScreenProps {
@@ -13,6 +14,17 @@ export interface AgentsScreenProps {
   onCreate: (body: AgentCreate) => Promise<unknown>;
   onUpdate: (id: string, patch: AgentPatch) => Promise<unknown>;
   onDelete: (id: string) => Promise<unknown>;
+  /** The Grok Bot connection. Without it, the screen shows no Connect Grok Bot button. */
+  grokConnect?: GrokConnectionController;
+}
+
+const noSubscribe = () => () => {};
+const noState = () => null;
+
+/** Whether the owner can and should turn the Grok Bot connection on (it is off or failed, and set from the app). */
+function useConnectionOff(c: GrokConnectionController | undefined): boolean {
+  const conn = useSyncExternalStore(c ? c.store.subscribe : noSubscribe, c ? () => c.store.get().conn : noState, c ? () => c.store.get().conn : noState);
+  return !!conn && conn.setBy === 'app' && (conn.state === 'off' || conn.state === 'failed');
 }
 
 const STATUS_TEXT: Record<Agent['status'], string> = { ready: 'Ready', busy: 'Busy', unavailable: 'Unavailable' };
@@ -25,6 +37,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
+  const connectionOff = useConnectionOff(props.grokConnect);
 
   async function confirmDelete(agent: Agent) {
     setDeleteBusy(true);
@@ -62,6 +75,8 @@ export function AgentsScreen(props: AgentsScreenProps) {
       <div role="status" className="tf-sr-only">
         {notice}
       </div>
+
+      {props.grokConnect ? <GrokBotConnect controller={props.grokConnect} /> : null}
 
       {adding ? (
         <div className="ag-panel">
@@ -103,7 +118,12 @@ export function AgentsScreen(props: AgentsScreenProps) {
               </div>
 
               {a.status === 'unavailable' ? (
-                <p className="tf-warn ag-reason">{a.statusReason ?? 'No reason was given.'}</p>
+                <p className="tf-warn ag-reason">
+                  {plainAgentReason(a.statusReason, { grokbot: a.provider === 'grokbot', connectionOff: connectionOff && a.hasWebhookKey })}
+                </p>
+              ) : null}
+              {a.provider === 'grokbot' && props.grokConnect && connectionOff ? (
+                <GrokBotCardConnect controller={props.grokConnect} botName={a.name} />
               ) : null}
               {a.status === 'busy' && busyRooms.length ? (
                 <p className="ag-meta">Working in: {busyRooms.join(', ')}</p>

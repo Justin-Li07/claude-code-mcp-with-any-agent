@@ -94,6 +94,7 @@ export type HubEvent =
   | { type: 'usage.updated'; usage: Usage }
   | { type: 'task.updated'; task: Task }
   | { type: 'notice'; notice: Notice }
+  | { type: 'grokbot.connection'; connection: GrokBotConnection }
   | { type: 'approval.updated'; approval: Approval }
   | { type: 'note.updated'; note: Note }
   | { type: 'note.deleted'; roomId: string; noteId: string };
@@ -156,7 +157,7 @@ export interface Approval {
 
 export interface Notice {
   id: string;
-  kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used';
+  kind: 'sign_in' | 'owner_key_shown' | 'sign_in_link_created' | 'recall_used' | 'grokbot_connection';
   text: string;
   createdAt: string;
 }
@@ -170,4 +171,33 @@ export class HubError extends Error {
   ) {
     super(message);
   }
+}
+
+export type GrokBotConnectionError =
+  | 'ngrok_missing'
+  | 'ngrok_signed_out'
+  | 'ngrok_busy'
+  | 'ngrok_inspecting'
+  | 'no_internet'
+  | 'port_busy'
+  | 'address_check_failed'
+  | 'tunnel_lost'
+  | 'credential_store'
+  | 'environment_invalid'
+  | 'ngrok_failed';
+
+/** See "Grok Bot connection" in docs/PROTOCOL.md. Never holds the password. */
+export interface GrokBotConnection {
+  state: 'off' | 'starting' | 'waiting' | 'connected' | 'failed';
+  error: { code: GrokBotConnectionError; message: string } | null;
+  serverUrl: string | null;
+  headerName: 'Authorization';
+  hasPassword: boolean;
+  autoStart: boolean;
+  setBy: 'app' | 'environment';
+  tunnel: 'hub' | 'owner' | null;
+  serverUrlChanged: boolean;
+  previousServerUrl: string | null;
+  lastConnectedAt: string | null;
+  notice: string | null;
 }

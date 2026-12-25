@@ -322,3 +322,38 @@
   overflow-wrap: anywhere;
   white-space: normal;
 }
+
+.approval-confirm {
+  border: 1px solid var(--t-border-strong);
+  border-left: 3px solid var(--t-accent);
+  border-radius: var(--t-radius);
+  padding: var(--t-space-2) var(--t-space-3);
+  font-size: var(--t-text-sm);
+  display: grid;
+  gap: var(--t-space-2);
+}
+.approval-confirm-text {
+  margin: 0;
+  font-weight: 600;
+}
+.approval-confirm dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px var(--t-space-3);
+  margin: 0;
+}
+.approval-confirm dl > div {
+  display: contents;
+}
+.approval-confirm dt {
+  color: var(--t-text-muted);
+}
+.approval-confirm dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.approval-confirm [aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: wait;
+}
