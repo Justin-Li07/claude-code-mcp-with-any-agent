@@ -23,6 +23,8 @@ export interface Team {
   goal: string;
   /** id is null when an MCP client with the owner key started it. */
   startedBy: { id: string | null; name: string };
+  /** The agent that leads the team: deleting it stops an unfinished team. Not always startedBy. */
+  leadId: string | null;
   branch: string | null;
   turnLimit: number;
   status: 'waiting' | 'working' | 'paused' | 'finished' | 'stopped';
@@ -95,9 +97,14 @@ export type HubEvent =
   | { type: 'task.updated'; task: Task }
   | { type: 'notice'; notice: Notice }
   | { type: 'grokbot.connection'; connection: GrokBotConnection }
+  | { type: 'agent-options.updated'; options: AgentOption[] }
+  | { type: 'grokbot.invite'; invite: GrokBotInvite }
+  | { type: 'grokbot.pending'; pending: PendingGrokBot }
+  | { type: 'grokbot.pending.deleted'; id: string }
   | { type: 'approval.updated'; approval: Approval }
   | { type: 'note.updated'; note: Note }
-  | { type: 'note.deleted'; roomId: string; noteId: string };
+  | { type: 'note.deleted'; roomId: string; noteId: string }
+  | { type: 'afk.updated'; session: AfkSession };
 
 export interface Note {
   id: string;
@@ -106,6 +113,44 @@ export interface Note {
   text: string;
   createdAt: string;
   updatedAt: string | null;
+  /** Phase 3: a lesson recorded by an AFK session's lead. */
+  lesson: boolean;
+}
+
+/** Phase 3: an AFK session (see "AFK mode" in docs/PROTOCOL.md). */
+export interface AfkSession {
+  id: string;
+  roomId: string;
+  goal: string;
+  leadId: string;
+  branch: string;
+  turnsUsed: number;
+  turnsByAgent: { agentId: string; turns: number }[];
+  allowedCommands: string[];
+  publish: 'hold' | 'team-branches';
+  /** At their usage limit; until is null if the reset time is unknown. */
+  restingAgents: { agentId: string; until: string | null }[];
+  status: 'running' | 'finished' | 'stopped' | 'limit' | 'stuck';
+  endReason: string | null;
+  /** Exactly what the lead wrote with finish_afk; untrusted Markdown. */
+  leadReport: string | null;
+  /** Null until the session ends. */
+  hubReport: AfkHubReport | null;
+  startedAt: string;
+  endedAt: string | null;
+}
+
+export type AfkReportKind = 'ending' | 'work' | 'teams' | 'approvals' | 'questions' | 'decisions' | 'blocked' | 'reviews' | 'lessons' | 'turns';
+
+export interface AfkReportEntry {
+  /** Plain text written only by the hub: never agent text, agent names or ids, or agent-chosen branch names. */
+  text: string;
+  /** Every piece of agent-supplied text; text may be '' when the entry only names the agent. */
+  quote: { agentId: string | null; agentName: string; text: string } | null;
+}
+
+export interface AfkHubReport {
+  sections: { kind: AfkReportKind; entries: AfkReportEntry[] }[];
 }
 
 /** One search_memory or recall result. */
@@ -132,7 +177,7 @@ export interface ApprovalDiff {
   truncated: boolean;
 }
 
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'failed';
+export type ApprovalStatus = 'pending' | 'pushing' | 'approved' | 'rejected' | 'expired' | 'failed';
 
 export interface ApprovalPush {
   remote: string;
@@ -153,6 +198,10 @@ export interface Approval {
   note: string | null;
   createdAt: string;
   decidedAt: string | null;
+  /** Phase 3: true only for an AFK session's standing approval. Set only by the hub. */
+  standing: boolean;
+  /** Phase 3: the standing approval that approved this push. Set only by the hub. */
+  coveredBy: string | null;
 }
 
 export interface Notice {
@@ -193,6 +242,7 @@ export interface GrokBotConnection {
   serverUrl: string | null;
   headerName: 'Authorization';
   hasPassword: boolean;
+  hasNgrokToken: boolean;
   autoStart: boolean;
   setBy: 'app' | 'environment';
   tunnel: 'hub' | 'owner' | null;
@@ -200,4 +250,36 @@ export interface GrokBotConnection {
   previousServerUrl: string | null;
   lastConnectedAt: string | null;
   notice: string | null;
+}
+
+/** See "One-button agents" in docs/PROTOCOL.md. */
+export interface SetupStep {
+  text: string;
+  command: string | null;
+  url: string | null;
+}
+export interface AgentOption {
+  provider: 'claude' | 'gpt' | 'gemini';
+  state: 'ready' | 'not_installed' | 'not_signed_in' | 'checking' | 'error';
+  reason: string | null;
+  version: string | null;
+  defaults: { id: string; name: string; model: string | null };
+  agentIds: string[];
+  setup: { install: SetupStep; signIn: SetupStep };
+}
+
+/** See "Adding a Grok Bot by one message" in docs/PROTOCOL.md. */
+export interface GrokBotInvite {
+  open: boolean;
+  expiresAt: string | null;
+  message: string | null;
+}
+export interface PendingGrokBot {
+  id: string;
+  name: string;
+  webhookHost: string | null;
+  has: { url: boolean; key: boolean };
+  missing: ('url' | 'key')[];
+  createdAt: string;
+  expiresAt: string;
 }

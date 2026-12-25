@@ -71,19 +71,24 @@ abstract class VendorDriver implements Driver {
   /** Locates the CLI and checks its sign-in. */
   protected async detectCli(binary: string, name: string, model: string | null): Promise<Detection> {
     const cli = locate(binary, this.env);
-    if (!cli) return this.no(`${name} is not installed`);
+    if (!cli) return this.no(`${name} is not installed`, 'not_installed');
     if (!cli.launch) return this.no(SHIM_REASON(name));
     const problem = await this.checkSignIn(cli.launch, process.cwd());
-    if (problem) return this.no(problem);
+    if (problem) return this.no(problem, signInKind(problem));
     this.launch = cli.launch;
     this.model = model;
     return { available: true, reason: null, model };
   }
 
-  protected no(reason: string): Detection {
+  protected no(reason: string, kind: Detection['kind'] = 'error'): Detection {
     this.launch = null;
-    return { available: false, reason, model: null };
+    return { available: false, reason, model: null, kind };
   }
+}
+
+/** A sign-in problem is "not signed in" only when no sign-in exists; any other problem is an error. */
+export function signInKind(problem: string): 'not_signed_in' | 'error' {
+  return /\bis not signed in\b/.test(problem) || problem === GEMINI_CANNOT_TELL ? 'not_signed_in' : 'error';
 }
 
 // Claude ---------------------------------------------------------------------------------------
@@ -142,6 +147,10 @@ export class ClaudeAdapter extends VendorDriver {
       const config = { mcpServers: { [TURN_MCP_SERVER]: { type: 'http', url: input.mcp.url, headers: { Authorization: `Bearer \${${TURN_TOKEN_VAR}}` } } } };
       args.push('--mcp-config', JSON.stringify(config), '--allowedTools', `mcp__${TURN_MCP_SERVER}`);
     }
+    // AFK mode: one exact Bash rule per allowed command. Claude Code matches `Bash(cmd)` against
+    // that exact command only; `cmd:*` prefix rules are never used.
+    if (input.access === 'edit' && !input.reviewHold)
+      for (const c of input.allowedCommands ?? []) args.push('--allowedTools', `Bash(${c})`);
     if (model) args.push('--model', model);
     const out = new TextJoiner(input.onDelta);
     let partial = false;
@@ -471,10 +480,12 @@ export class GptAdapter extends VendorDriver {
   protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
     // `codex exec` keeps its default read-only sandbox. `-` reads the prompt from stdin.
     // Read access keeps the default read-only sandbox; edit access uses workspace-write.
-    const args = ['exec', '--json', '--cd', input.cwd, '--sandbox', input.access === 'edit' ? 'workspace-write' : 'read-only'];
+    // AFK mode: until a local agent reviews merged Grok Bot code, Codex runs read-only there.
+    const write = input.access === 'edit' && !input.reviewHold;
+    const args = ['exec', '--json', '--cd', input.cwd, '--sandbox', write ? 'workspace-write' : 'read-only'];
     // workspace-write also lets Codex write to the temp folders ($TMPDIR, which is %TEMP% on
     // Windows, and /tmp) by default. Edit access means the project folder only, so exclude them.
-    if (input.access === 'edit') {
+    if (write) {
       args.push('-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true');
     }
     // Codex refuses to run outside a Git repository (or a folder it trusts). Rooms may use any

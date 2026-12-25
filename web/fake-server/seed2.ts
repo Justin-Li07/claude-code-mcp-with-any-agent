@@ -98,6 +98,7 @@ export function buildPhase2Seed(h: Phase2SeedHelpers): Phase2Seed {
       parentRoomId: parentId,
       goal,
       startedBy: { id: 'claude', name: 'Claude' },
+      leadId: 'claude',
       branch: `team/${id.replace(/^team-/, '')}-${hex(id).slice(0, 6)}`,
       turnLimit: 8,
       status,
@@ -197,6 +198,8 @@ export function buildPhase2Seed(h: Phase2SeedHelpers): Phase2Seed {
     note: null,
     createdAt: iso(20 * 60_000),
     decidedAt: null,
+    standing: false,
+    coveredBy: null,
   };
   approvals.push(pushA);
   diffs[pushA.id] = {
@@ -236,6 +239,8 @@ export function buildPhase2Seed(h: Phase2SeedHelpers): Phase2Seed {
     note: null,
     createdAt: iso(2 * HOUR),
     decidedAt: null,
+    standing: false,
+    coveredBy: null,
   };
   approvals.push(pushB);
   diffs[pushB.id] = {
@@ -261,6 +266,8 @@ export function buildPhase2Seed(h: Phase2SeedHelpers): Phase2Seed {
     note: null,
     createdAt: iso(45 * 60_000),
     decidedAt: null,
+    standing: false,
+    coveredBy: null,
   });
   approvals.push({
     id: 'appr-grokbot-branch',
@@ -273,6 +280,8 @@ export function buildPhase2Seed(h: Phase2SeedHelpers): Phase2Seed {
     note: null,
     createdAt: iso(5 * 60_000),
     decidedAt: null,
+    standing: false,
+    coveredBy: null,
   });
 
   // History: one in each decided status.
@@ -290,6 +299,8 @@ export function buildPhase2Seed(h: Phase2SeedHelpers): Phase2Seed {
     note: 'Looks good.',
     createdAt: iso(3 * DAY),
     decidedAt: iso(3 * DAY - 10 * 60_000),
+    standing: false,
+    coveredBy: null,
   });
   diffs['appr-docs-push'] = {
     approvalId: 'appr-docs-push',
@@ -312,6 +323,8 @@ export function buildPhase2Seed(h: Phase2SeedHelpers): Phase2Seed {
     note: 'No. The hub only runs on this computer.',
     createdAt: iso(2 * DAY),
     decidedAt: iso(2 * DAY - 5 * 60_000),
+    standing: false,
+    coveredBy: null,
   });
   approvals.push({
     id: 'appr-perf-push',
@@ -324,6 +337,8 @@ export function buildPhase2Seed(h: Phase2SeedHelpers): Phase2Seed {
     note: null,
     createdAt: iso(4 * DAY),
     decidedAt: iso(4 * DAY - HOUR),
+    standing: false,
+    coveredBy: null,
   });
   diffs['appr-perf-push'] = {
     approvalId: 'appr-perf-push',
@@ -343,9 +358,11 @@ export function buildPhase2Seed(h: Phase2SeedHelpers): Phase2Seed {
     details: 'Early version.',
     push: { remote, branch: tWorking.team!.branch!, commit: hex('moved'), files: ['src/search/index.ts'] },
     status: 'failed',
-    note: 'The remote branch has moved and would need a force-push, so nothing was pushed.',
+    note: 'Push failed: the remote branch has moved, and the hub never force-pushes.',
     createdAt: iso(DAY),
     decidedAt: iso(DAY - 60_000),
+    standing: false,
+    coveredBy: null,
   });
   diffs['appr-moved-push'] = {
     approvalId: 'appr-moved-push',

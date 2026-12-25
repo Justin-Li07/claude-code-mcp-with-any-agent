@@ -1,6 +1,6 @@
 # Tessera (web)
 
-Tessera is the chat interface for the agent hub: one room where your Claude works with Gemini, Grok, Grok Bot and GPT agents on a project. It follows `docs/PROTOCOL.md` phase 1 (contract v1.17). Teams (phase 2) and AFK mode (phase 3) are not built yet.
+Tessera is the chat interface for the agent hub: one room where your Claude works with Gemini, Grok, Grok Bot and GPT agents on a project. It follows `docs/PROTOCOL.md` v1.20: phase 1, Teams and approvals (phase 2) and AFK mode (phase 3).
 
 ## Run
 
@@ -45,6 +45,14 @@ npm run build        # output in web/dist
 - `src/features`: agents, rooms, tasks and usage screens.
 - `src/styles/theme.css`: colour and spacing tokens; use these, not raw colours.
 - `fake-server`: a small hub that follows the contract, for development and tests.
+
+## AFK mode (phase 3)
+
+- `/afk <goal>` in the message box, or the AFK button, only opens the start dialog; nothing starts until the owner confirms there, and a message starting with `/afk` is never posted. The dialog explains rooms that cannot start a session, fills settings from the room's newest session, defaults publishing to hold, and shows the warnings the contract requires.
+- A running session shows a banner with Stop, elapsed time and turns used (never time or turns left), and is listed at the top of the sidebar from any project. Ended sessions show their status and reason; reports open from the banner and from the room's details panel.
+- Reports keep three kinds of text apart: facts from the hub and the owner's settings, the hub report's entries (plain text under our own headings), and agent text (quotes labelled with the agent, and the lead's report as untrusted Markdown in its own part).
+- Lessons are listed apart from notes. After every (re)connect the sidebar asks `GET /api/afk?status=running` once; the open room refetches its own history. `afk.updated` is followed on both sockets.
+- The standing approval and covered pushes are recognised only by the hub's `standing` and `coveredBy` fields, never by title or note.
 
 ## Safety notes
 

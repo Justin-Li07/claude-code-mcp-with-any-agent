@@ -1,7 +1,7 @@
 import type { Detection, Driver, TurnInput, TurnResult } from './types.js';
 import { AdapterError, abortError } from './types.js';
 
-const DIRECTIVE = /\[mock:(?:say ([^\]]*)|(loop)|(slow)|(fail))\]/;
+const DIRECTIVE = /\[mock:(?:say ([^\]]*)|(loop)|(slow)|(fail)|limit((?: [a-z]+=[^\s\]]+)*))\]/;
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -39,8 +39,22 @@ export class MockDriver implements Driver {
     return { available: true, reason: null, model: null };
   }
 
+  /** The newest turn inputs, for tests (at most 200). */
+  readonly inputs: TurnInput[] = [];
+
   async run(input: TurnInput): Promise<TurnResult> {
-    const m = DIRECTIVE.exec(input.trigger.text);
+    this.inputs.push(input);
+    if (this.inputs.length > 200) this.inputs.shift();
+    let m = DIRECTIVE.exec(input.trigger.text);
+    if (m?.[5] !== undefined) {
+      // [mock:limit for=<agent id> until=<ISO time>]: a usage-limit failure, for that agent only.
+      const opts = Object.fromEntries(m[5].trim().split(/\s+/).filter(Boolean).map((kv) => kv.split('=') as [string, string]));
+      if (!opts.for || opts.for === input.agentId) {
+        await sleep(this.chunkMs, input.signal);
+        throw new AdapterError(`mock usage limit reached${opts.until ? `, resets at ${opts.until}` : ''}`);
+      }
+      m = null;
+    }
     if (m?.[4]) {
       await sleep(this.chunkMs, input.signal);
       throw new AdapterError('mock failure');

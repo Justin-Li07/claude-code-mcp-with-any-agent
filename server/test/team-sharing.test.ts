@@ -16,7 +16,7 @@ import {
   scanFile,
   scanForSecrets,
 } from '../src/teams/sharing.js';
-import { createTeamWorktree, type TeamGitDirs } from '../src/teams/worktrees.js';
+import { createTeamWorktree, namesRelativePath, type TeamGitDirs } from '../src/teams/worktrees.js';
 
 // Git on Windows is slow to start; each test runs many Git commands.
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
@@ -511,6 +511,30 @@ describe('settings planted in the repository config', () => {
     // A remote helper URL is never used.
     git(fx.repo, 'remote', 'set-url', 'origin', 'ext::sh -c evil');
     await expectCode(currentRemoteUrl(fx.git, 'origin', false), 'invalid_argument');
+  });
+
+  it('refuses a filter, diff or merge program given as a relative path at any level', async () => {
+    expect(namesRelativePath('git-lfs clean -- %f')).toBe(false);
+    expect(namesRelativePath('/usr/bin/x --flag=a/b %f')).toBe(false);
+    expect(namesRelativePath('"C:/Program Files/x/x.exe" %f')).toBe(false);
+    expect(namesRelativePath('~/bin/x')).toBe(false);
+    expect(namesRelativePath('./tools/clean.sh')).toBe(true);
+    expect(namesRelativePath('tools/clean.sh %f')).toBe(true);
+    expect(namesRelativePath('sh ..\\x.sh')).toBe(true);
+    expect(namesRelativePath('"scripts/a b.sh"')).toBe(true);
+
+    const fx = await setup();
+    const globalFile = process.env.GIT_CONFIG_GLOBAL!;
+    for (const key of ['filter.x.clean', 'filter.x.smudge', 'filter.x.process', 'diff.external', 'diff.x.command', 'diff.x.textconv', 'merge.x.driver']) {
+      git(fx.repo, 'config', '--file', globalFile, key, './tools/run.sh %f');
+      const error = await expectCode(currentRemoteUrl(fx.git, 'origin', false), 'unsafe_git_config');
+      expect(error.message).toContain(`${key.toLowerCase()} (global)`);
+      expect(error.message).toMatch(/relative path/);
+      // A bare program name on PATH or a full path is the owner's choice and stays allowed.
+      git(fx.repo, 'config', '--file', globalFile, key, 'git-lfs clean -- %f');
+      expect(await currentRemoteUrl(fx.git, 'origin', false)).toBe(fx.bare);
+      git(fx.repo, 'config', '--file', globalFile, '--unset', key);
+    }
   });
 
   it('refuses a URL rewrite from global config as well as the project config', async () => {

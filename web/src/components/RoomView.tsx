@@ -1,7 +1,7 @@
-import { memo, useState, type ReactNode } from 'react';
-import type { Agent, Room, Task, Usage } from '../api/types';
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { AfkSession, Agent, Room, Task, Usage } from '../api/types';
 import type { RoomController } from '../state/roomController';
-import { go, useRoomController, useStore } from '../state/hooks';
+import { go, useAppState, useRoomController, useServices, useStore } from '../state/hooks';
 import { isRunning, roomAgents, waitingGrokBots } from '../state/roomState';
 import { AgentStrip, UnavailableNotice } from './AgentStrip';
 import { Composer } from './Composer';
@@ -10,10 +10,14 @@ import { LogoMark } from './Logo';
 import { MessageList } from './MessageList';
 import { RoomTasks } from '../features/tasks';
 import { RoomUsage } from '../features/usage';
-import { RoomNotes } from '../features/notes';
+import { RoomLessons, RoomNotes } from '../features/notes';
+import { AfkEndedCard, AfkHistory, AfkReportModal, AfkRunningBanner, AfkStartDialog } from '../features/afk';
+import { coveredPushes, runningSession, sessionRoomIds, standingApproval } from '../state/afk';
+import { Modal } from './Modal';
 import { RoomTeams, TeamPanel } from '../features/teams';
 import { isTeamEnded } from '../state/teams';
 import { NO_REPLY_WITHOUT_WEB } from '../features/rooms/RoomForm';
+import { SafeName } from '../lib/safeText';
 
 export interface SidePanelProps {
   room: Room;
@@ -35,6 +39,26 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
   const ctl = useRoomController(roomId);
   const s = useStore(ctl.store);
   const [panelOpen, setPanelOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1100);
+  // Phase 3: the start dialog (from /afk or the AFK button) and an open report.
+  const [afkDialog, setAfkDialog] = useState<{ goal: string } | null>(null);
+  const afkResolve = useRef<((started: boolean) => void) | null>(null);
+  const [reportId, setReportId] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState<string[]>(readDismissed);
+  const running = s.loaded ? runningSession(s.afk) : null;
+
+  const openAfk = useCallback((goal: string) => {
+    afkResolve.current?.(false);
+    setAfkDialog({ goal });
+    return new Promise<boolean>((resolve) => {
+      afkResolve.current = resolve;
+    });
+  }, []);
+  const closeAfk = (started: boolean) => {
+    afkResolve.current?.(started);
+    afkResolve.current = null;
+    setAfkDialog(null);
+  };
+  useEffect(() => () => afkResolve.current?.(false), []);
 
   if (s.deleted) {
     return (
@@ -75,7 +99,14 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
 
   const room = s.room;
   const agents = roomAgents(s);
-  const running = isRunning(s);
+  const busy = isRunning(s);
+  const newest = s.afk[0] ?? null;
+  const ended = newest && newest.status !== 'running' && !dismissed.includes(newest.id) ? newest : null;
+  const dismiss = (id: string) => {
+    const next = [id, ...dismissed.filter((x) => x !== id)].slice(0, 50);
+    setDismissed(next);
+    writeDismissed(next);
+  };
   const grokBots = waitingGrokBots(s);
   const offline = s.conn !== 'live';
   const noAgents = room.agentIds.length === 0;
@@ -95,7 +126,7 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
                 Team
               </span>
             )}
-            {room.name}
+            <SafeName text={room.name} />
           </h1>
           <AccessBadge room={room} />
           {webOff && (
@@ -104,6 +135,15 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
             </span>
           )}
           <div className="room-header-actions">
+            {running ? (
+              <button type="button" className="btn btn-sm afk-header-btn afk-header-on" onClick={() => setReportId(running.id)} title="Away mode is running. Open it.">
+                <span className="afk-live" aria-hidden="true" /> AFK on
+              </button>
+            ) : (
+              <button type="button" className="btn btn-ghost btn-sm afk-header-btn" onClick={() => void openAfk('')} title="Let the agents work on a goal while you are away">
+                AFK<span className="sr-only">: start away mode</span>
+              </button>
+            )}
             <button type="button" className="btn btn-ghost btn-sm" aria-expanded={panelOpen} aria-controls="room-panel" onClick={() => setPanelOpen((o) => !o)}>
               Details
             </button>
@@ -122,11 +162,17 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
       </header>
 
       <div className="room-banners">
+        {(running || ended) && <AfkBanners ctl={ctl} running={running} ended={ended} onOpen={setReportId} onDismiss={dismiss} />}
         <ConnectionBanner conn={s.conn} loaded={s.loaded} error={s.syncError} />
         <UnavailableNotice agents={agents} />
         {silenced.length > 0 && (
           <div className="banner banner-warn" role="note">
-            Web research is off in this room, so {silenced.map((a) => a.name).join(', ')} cannot reply here. Turn it on in Settings, or remove{' '}
+            Web research is off in this room, so {silenced.map((a, i) => (
+              <span key={a.id}>
+                {i > 0 && ', '}
+                <SafeName text={a.name} />
+              </span>
+            ))} cannot reply here. Turn it on in Settings, or remove{' '}
             {silenced.length === 1 ? 'that agent' : 'those agents'}.
           </div>
         )}
@@ -164,7 +210,7 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
         }
       />
 
-      {room.paused && !room.team && (
+      {room.paused && !room.team && !running && (
         <div className="banner banner-info paused-banner" role="status">
           <strong>Paused.</strong> Agents took 8 turns in a row. Your next message resumes the room.
         </div>
@@ -172,12 +218,13 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
 
       <Composer
         agents={agents}
-        running={running}
+        running={busy}
         waitingGrokBots={grokBots}
         disabled={(offline && !s.loaded) || teamEnded}
         disabledReason={teamEnded ? `This team has ${room.team!.status} and cannot be restarted.` : 'Waiting for the connection…'}
         onSend={(t) => void ctl.send(t)}
         onStop={() => ctl.stop()}
+        onAfkCommand={openAfk}
       />
 
       {panelOpen && (
@@ -192,17 +239,91 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
             renderSidePanel(side)
           ) : (
             <div className="room-panel-body">
+              {!room.team && <AfkHistory sessions={s.afk} loaded={s.afkLoaded} onOpen={setReportId} />}
               <RoomTeams roomId={room.id} />
               <RoomNotes controller={ctl} />
+              <RoomLessons controller={ctl} />
               <RoomTasks controller={ctl} />
               <RoomUsage controller={ctl} />
             </div>
           )}
         </aside>
       )}
+
+      {afkDialog && (
+        <Modal title="Start away mode" onClose={() => closeAfk(false)} wide>
+          <AfkStartDialog
+            // Remount once sessions load, so the settings are filled in from the newest.
+            key={s.afkLoaded ? 'loaded' : 'loading'}
+            room={room}
+            agents={agents}
+            sessions={s.afk}
+            sessionsLoaded={s.afkLoaded}
+            running={running}
+            busy={busy}
+            initialGoal={afkDialog.goal}
+            onStart={(body) => ctl.startAfk(body)}
+            onStarted={() => closeAfk(true)}
+            onCancel={() => closeAfk(false)}
+          />
+        </Modal>
+      )}
+      {reportId && <AfkReportModal controller={ctl} sessionId={reportId} onClose={() => setReportId(null)} />}
     </main>
   );
 });
+
+/** The running banner or the ended card. Its own component, as it follows app-wide approvals. */
+function AfkBanners({
+  ctl,
+  running,
+  ended,
+  onOpen,
+  onDismiss,
+}: {
+  ctl: RoomController;
+  running: AfkSession | null;
+  ended: AfkSession | null;
+  onOpen: (id: string) => void;
+  onDismiss: (id: string) => void;
+}) {
+  const app = useAppState();
+  const { app: appCtl } = useServices();
+  const agents = useStore(ctl.store).agents;
+  const wantsHistory = running?.publish === 'team-branches';
+  useEffect(() => {
+    // Pushes covered by the standing approval are approved at once, so only the history has them.
+    if (wantsHistory && !app.approvalHistoryLoaded) void appCtl.loadApprovalHistory().catch(() => undefined);
+  }, [wantsHistory, app.approvalHistoryLoaded, appCtl]);
+  if (running) {
+    const standing = standingApproval(running, app.approvals);
+    return <AfkRunningBanner session={running} agents={agents} covered={coveredPushes(standing, app.approvals)} onStop={(id) => ctl.stopAfk(id)} onOpen={onOpen} />;
+  }
+  if (!ended) return null;
+  const rooms = sessionRoomIds(ended, app.rooms);
+  const waiting = app.approvals.filter((a) => a.status === 'pending' && rooms.includes(a.roomId));
+  return <AfkEndedCard session={ended} waiting={waiting} onOpen={onOpen} onDismiss={onDismiss} />;
+}
+
+const DISMISSED_KEY = 'tessera.afk.dismissed';
+
+/** Ended sessions the owner has dismissed from the room; only ids, never content. */
+function readDismissed(): string[] {
+  try {
+    const v = JSON.parse(window.localStorage.getItem(DISMISSED_KEY) ?? '[]');
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 50) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDismissed(ids: string[]) {
+  try {
+    window.localStorage.setItem(DISMISSED_KEY, JSON.stringify(ids));
+  } catch {
+    // Storage off: the card comes back next time, which is harmless.
+  }
+}
 
 /**
  * What agents can really do with files here. Without a project folder they always edit the

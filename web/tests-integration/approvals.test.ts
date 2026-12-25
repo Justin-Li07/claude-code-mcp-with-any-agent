@@ -63,6 +63,9 @@ describe('approvals (REST)', () => {
     await Promise.all([roomWs.opened, appWs.opened, otherWs.opened]);
     const a = await h.api.decideApproval('appr-search-push', { decision: 'approve', note: 'Go ahead.' });
     expect(a).toMatchObject({ status: 'approved', note: 'Go ahead.' });
+    // v1.21: pushing arrives as an event before the answer, which comes only after the push.
+    const statuses = appWs.events.filter((e) => e.type === 'approval.updated' && e.approval.id === 'appr-search-push').map((e) => (e as { approval: { status: string } }).approval.status);
+    expect(statuses).toEqual(['pushing', 'approved']);
     expect(a.decidedAt).toBeTruthy();
     await waitFor(() => roomWs.events.some((e) => e.type === 'approval.updated'), 2000, 'room event');
     await waitFor(() => appWs.events.some((e) => e.type === 'approval.updated'), 2000, 'app event');
@@ -73,8 +76,7 @@ describe('approvals (REST)', () => {
       'agent turn after the decision',
     );
     const texts = (await h.api.messages('team-message-search')).map((m) => m.text);
-    expect(texts.some((t) => /^The owner approved request \S+ from [^\n]+\.\nThe hub pushed commit [0-9a-f]{40} to the branch of team \S+\./.test(t))).toBe(true);
-    expect(texts.some((t) => t.includes("Owner's note: Go ahead."))).toBe(true);
+    expect(texts.some((t) => /^The owner approved request \S+ from [^\n]+\. The hub pushed commit [0-9a-f]{40} to the branch of team \S+\. The owner's note: Go ahead\.$/.test(t))).toBe(true);
     expect(await code(h.api.decideApproval('appr-search-push', { decision: 'reject' }))).toBe('409 already_decided');
     expect(await code(h.api.decideApproval('appr-release-post', { decision: 'maybe' as 'approve' }))).toBe('400 invalid_decision');
     roomWs.close();
@@ -87,8 +89,18 @@ describe('approvals (REST)', () => {
     expect(r).toMatchObject({ status: 'rejected', note: 'Not yet.' });
     const f = await h.api.decideApproval('appr-theme-push', { decision: 'approve' });
     expect(f.status).toBe('failed');
+    expect(f.note).toMatch(/^Push failed: /);
     const texts = (await h.api.messages('team-dark-theme')).map((m) => m.text);
-    expect(texts.some((t) => /^The owner approved request \S+ from .+, but the push failed/.test(t))).toBe(true);
+    expect(texts.some((t) => /^The owner approved request \S+ from .+, but the push failed\. Reason: /.test(t))).toBe(true);
+  });
+
+  it('a push the hub could not confirm keeps the owner note, then the hub reason', async () => {
+    await fetch(`${h.server.url}/__fake/fail-push`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ approvalId: 'appr-search-push', how: 'unconfirmed' }) });
+    const a = await h.api.decideApproval('appr-search-push', { decision: 'approve', note: 'ok' });
+    expect(a.status).toBe('failed');
+    expect(a.note).toMatch(/^ok\n\nPush not confirmed: .*could not confirm whether commit [0-9a-f]{40} reached the remote/);
+    const texts = (await h.api.messages('team-message-search')).map((m) => m.text);
+    expect(texts.some((t) => t.includes('but the hub could not confirm whether the push reached the remote. Reason: '))).toBe(true);
   });
 
   it('stopping a room expires its pending approvals', async () => {

@@ -1,5 +1,5 @@
-// Mirrors docs/PROTOCOL.md v1.18: phase 1 (frozen at v1.6 plus fixes) and phase 2 (Teams, approvals,
-// sign-in, notes). Keep in sync with the contract.
+// Mirrors docs/PROTOCOL.md v1.20: phase 1 (frozen at v1.6 plus fixes), phase 2 (Teams, approvals,
+// sign-in, notes) and phase 3 (AFK mode). Keep in sync with the contract.
 
 export type Provider = 'claude' | 'gemini' | 'grok' | 'grokbot' | 'gpt' | 'mock';
 
@@ -50,6 +50,8 @@ export interface Team {
   goal: string;
   /** id is null when an MCP client with the owner key started it. */
   startedBy: { id: string | null; name: string };
+  /** v1.27: the team's lead (first member). Deleting it stops an unfinished team. null: not recorded. */
+  leadId: string | null;
   branch: string | null;
   turnLimit: number;
   status: 'waiting' | 'working' | 'paused' | 'finished' | 'stopped';
@@ -100,8 +102,16 @@ export type HubEvent =
   | { type: 'note.updated'; note: Note } // room socket; created or changed
   | { type: 'note.deleted'; roomId: string; noteId: string } // room socket
   | { type: 'notice'; notice: Notice } // app-wide socket only
+  // Phase 3
+  | { type: 'afk.updated'; session: AfkSession } // room socket and app-wide socket
   // Contract v1.19
-  | { type: 'grokbot.connection'; connection: GrokBotConnection }; // app-wide socket, on every change
+  | { type: 'grokbot.connection'; connection: GrokBotConnection } // app-wide socket, on every change
+  // Contract v1.20
+  | { type: 'agent-options.updated'; options: AgentOption[] } // app-wide socket, after a check that changed anything
+  // Contract v1.22: adding a Grok Bot by one message (app-wide socket)
+  | { type: 'grokbot.invite'; invite: GrokBotInvite } // message is always null in events
+  | { type: 'grokbot.pending'; pending: PendingGrokBot }
+  | { type: 'grokbot.pending.deleted'; id: string };
 
 /** WebSocket close code: room is missing or deleted. Never reconnect after it. */
 export const CLOSE_ROOM_GONE = 4404;
@@ -127,7 +137,20 @@ export type ApiErrorCode =
   | 'invalid_code'
   | 'invalid_text'
   | 'api_key_not_supported'
-  | 'no_diff';
+  | 'no_diff'
+  // Phase 3
+  | 'invalid_request'
+  | 'invalid_lead'
+  | 'needs_edit_access'
+  | 'not_a_repository'
+  | 'sharing_off'
+  | 'room_busy'
+  | 'afk_running'
+  | 'team_room'
+  | 'unsafe_git_config'
+  | 'worktree_redirected'
+  | 'afk_ended'
+  | 'not_found';
 
 /** Agents that belong to a team (phase 2) are not offered in ordinary rooms. */
 export function isTeamHelper(a: Agent): boolean {
@@ -156,11 +179,20 @@ export interface Approval {
   details: string;
   /** Filled in by the hub for share_branch. null means a request_approval the hub cannot enforce. */
   push: ApprovalPush | null;
-  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'failed';
-  /** The owner's note. */
+  /**
+   * v1.21: approving a push makes it `pushing` (set only by the hub, sent as approval.updated), then
+   * `approved` once the hub confirmed the commit reached the remote, or `failed` with the reason in
+   * `note`. Approvals that are not pushes go straight from `pending` to `approved`.
+   */
+  status: 'pending' | 'pushing' | 'approved' | 'rejected' | 'expired' | 'failed';
+  /** The owner's note; for a failed push, followed by the hub's reason. */
   note: string | null;
   createdAt: string;
   decidedAt: string | null;
+  /** Phase 3: true only for an AFK session's standing approval. Set only by the hub; never inferred from the title. */
+  standing: boolean;
+  /** Phase 3: id of the standing approval that approved this push at once, or null. Set only by the hub. */
+  coveredBy: string | null;
 }
 
 export type ApprovalStatus = Approval['status'];
@@ -198,6 +230,11 @@ export interface Note {
   text: string;
   createdAt: string;
   updatedAt: string | null;
+  /**
+   * Phase 3: a lesson the lead recorded with record_lesson. Lessons have their own limits and do not
+   * count toward the 100 notes. Optional so phase 2 fixtures stay valid; test with `=== true`.
+   */
+  lesson?: boolean;
 }
 
 export const NOTE_MAX_LENGTH = 500;
@@ -220,6 +257,66 @@ export function isTeamRoom(r: Room): r is Room & { team: Team } {
 /** Push approvals are enforced by the hub; others are labelled "Not enforced". */
 export function isEnforced(a: Approval): a is Approval & { push: ApprovalPush } {
   return a.push !== null;
+}
+
+// ------------------------------------------------------------------ phase 3: AFK mode
+
+export type AfkStatus = 'running' | 'finished' | 'stopped' | 'limit' | 'stuck';
+export type AfkPublish = 'hold' | 'team-branches';
+
+export interface AfkSession {
+  id: string;
+  roomId: string;
+  /** The owner's own words. */
+  goal: string;
+  /** The agent that drives the session and may call finish_afk. */
+  leadId: string;
+  /** team/afk-<short id>, made by the hub. */
+  branch: string;
+  /** Agent turns in the room and its teams during the session. */
+  turnsUsed: number;
+  turnsByAgent: { agentId: string; turns: number }[];
+  /** The owner's own settings. */
+  allowedCommands: string[];
+  publish: AfkPublish;
+  /** At their usage limit; until is null when the reset time is unknown. */
+  restingAgents: { agentId: string; until: string | null }[];
+  status: AfkStatus;
+  /** Plain words written by the hub; set when status is not running. */
+  endReason: string | null;
+  /** Exactly what the lead wrote with finish_afk: untrusted Markdown. */
+  leadReport: string | null;
+  /** null until the session ends. */
+  hubReport: AfkHubReport | null;
+  startedAt: string;
+  endedAt: string | null;
+}
+
+export type AfkReportKind = 'ending' | 'work' | 'teams' | 'approvals' | 'questions' | 'decisions' | 'blocked' | 'reviews' | 'lessons' | 'turns';
+
+export interface AfkHubReport {
+  /** In the contract's order, each present. A kind this app does not know may appear from a newer hub. */
+  sections: { kind: AfkReportKind | (string & {}); entries: AfkReportEntry[] }[];
+}
+
+export interface AfkReportEntry {
+  /** Plain text written only by the hub: never agent text, names, ids, agent-chosen branches, commit messages or file paths. */
+  text: string;
+  /** Every piece of agent-supplied text. text may be '' when the entry only names the agent. */
+  quote: { agentId: string | null; agentName: string; text: string } | null;
+}
+
+/** Providers whose agents can use the hub's tools, and so can lead a session. */
+export const AFK_LEAD_PROVIDERS: Provider[] = ['claude', 'gpt', 'mock'];
+
+export const AFK_GOAL_MAX = 5000;
+export const AFK_COMMANDS_MAX = 20;
+export const AFK_COMMAND_MAX = 200;
+export const LESSON_MAX_LENGTH = 2000;
+export const LESSONS_TOTAL_MAX = 10000;
+
+export function isLesson(n: Note): boolean {
+  return n.lesson === true;
 }
 
 // ------------------------------------------------------------------ contract v1.19: Grok Bot connection
@@ -261,6 +358,8 @@ export interface GrokBotConnection {
   serverUrl: string | null;
   headerName: 'Authorization';
   hasPassword: boolean;
+  /** Contract v1.21: the owner pasted an ngrok authtoken into the app. The token is never returned. */
+  hasNgrokToken: boolean;
   autoStart: boolean;
   setBy: 'app' | 'environment';
   tunnel: 'hub' | 'owner' | null;
@@ -268,4 +367,57 @@ export interface GrokBotConnection {
   previousServerUrl: string | null;
   lastConnectedAt: string | null;
   notice: string | null;
+}
+
+// ------------------------------------------------------------------ contract v1.20: one-button agents
+
+export type OptionProvider = 'claude' | 'gpt' | 'gemini';
+
+export interface SetupStep {
+  /** Plain words from the hub. Show as text. */
+  text: string;
+  /** A command to copy, or null. */
+  command: string | null;
+  /** A link, or null. */
+  url: string | null;
+}
+
+/** One provider the owner can add with one button. Always claude, gpt, gemini, in that order. */
+export interface AgentOption {
+  provider: OptionProvider;
+  state: 'ready' | 'not_installed' | 'not_signed_in' | 'checking' | 'error';
+  /** Plain words from the hub; null when ready. */
+  reason: string | null;
+  version: string | null;
+  /** id is free right now; model null = provider default. */
+  defaults: { id: string; name: string; model: string | null };
+  /** The owner's existing agents of this provider (not team helpers). */
+  agentIds: string[];
+  setup: { install: SetupStep; signIn: SetupStep };
+}
+
+// ------------------------------------------------------------------ contract v1.22: adding a Grok Bot by one message
+
+export interface GrokBotInvite {
+  /** A join window is open. */
+  open: boolean;
+  /** 10 minutes after Add Grok Bot was clicked. */
+  expiresAt: string | null;
+  /** The message to paste to the bot: only in the POST response, null everywhere else. Holds no secret. */
+  message: string | null;
+}
+
+export interface PendingGrokBot {
+  /** "pending-..."; not an agent id. */
+  id: string;
+  /** Written by the bot: untrusted text, shown as plain text only. */
+  name: string;
+  /** Host of the routine's POST to address, once known. */
+  webhookHost: string | null;
+  has: { url: boolean; key: boolean };
+  /** What the owner still needs to paste; empty means Allow is possible. */
+  missing: ('url' | 'key')[];
+  createdAt: string;
+  /** Pending bots are dropped after 24 hours. */
+  expiresAt: string;
 }

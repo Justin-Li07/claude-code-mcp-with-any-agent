@@ -171,7 +171,7 @@ describe('RoomForm edit', () => {
     const onDeleted = vi.fn();
     render(<RoomForm mode="edit" room={room()} agents={agents} onSubmit={vi.fn()} onDelete={onDelete} onDeleted={onDeleted} />);
     await user.click(screen.getByRole('button', { name: 'Delete room' }));
-    const dialog = screen.getByRole('alertdialog', { name: /delete website/i });
+    const dialog = screen.getByRole('alertdialog', { name: /delete \u2068website\u2069/i });
     expect(dialog).toHaveTextContent(/files in the project folder are not deleted/i);
     expect(onDelete).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole('button', { name: 'Delete room' }));
@@ -191,7 +191,7 @@ describe('RoomForm edit', () => {
   it('says a team room takes its copy of the project, ignored files included, and keeps the branch', async () => {
     const user = userEvent.setup();
     const team = room({
-      team: { parentRoomId: 'p1', goal: 'g', startedBy: { id: 'mock-a', name: 'Mock A' }, branch: 'team/x', turnLimit: 8, status: 'finished', summary: null },
+      team: { parentRoomId: 'p1', goal: 'g', startedBy: { id: 'mock-a', name: 'Mock A' }, leadId: 'mock-a', branch: 'team/x', turnLimit: 8, status: 'finished', summary: null },
     });
     render(<RoomForm mode="edit" room={team} agents={agents} onSubmit={vi.fn()} onDelete={vi.fn()} />);
     await user.click(screen.getByRole('button', { name: 'Delete room' }));

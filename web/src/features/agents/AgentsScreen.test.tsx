@@ -1,3 +1,4 @@
+import { iso } from '../../test/fakes';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ApiError } from '../../api/client';
@@ -52,7 +53,7 @@ describe('AgentsScreen', () => {
     setup();
     expect(within(card('Claude')).getByText('@claude')).toBeInTheDocument();
     expect(within(card('Claude')).getByText('Busy')).toBeInTheDocument();
-    expect(within(card('Claude')).getByText(/working in: website/i)).toBeInTheDocument();
+    expect(within(card('Claude')).getByText(/working in: \u2068website\u2069/i)).toBeInTheDocument();
     expect(within(card('Gemini')).getByText('Unavailable')).toBeInTheDocument();
     expect(within(card('Gemini')).getByText('Gemini CLI is not installed')).toBeInTheDocument();
     const bot = card('Grok helper');
@@ -70,35 +71,35 @@ describe('AgentsScreen', () => {
   it('confirms before deleting, and Escape cancels', async () => {
     const user = userEvent.setup();
     const p = setup();
-    await user.click(screen.getByRole('button', { name: 'Delete Claude' }));
-    const dialog = screen.getByRole('alertdialog', { name: /delete claude/i });
+    await user.click(screen.getByRole('button', { name: `Delete ${iso('Claude')}` }));
+    const dialog = screen.getByRole('alertdialog', { name: /delete \u2068claude\u2069/i });
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
-    expect(dialog).toHaveTextContent(/running turn stops/i);
+    expect(dialog).toHaveTextContent(/turn that is running now in “\u2068Website\u2069” is cancelled/i);
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(p.onDelete).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete Claude' })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole('button', { name: `Delete ${iso('Claude')}` })).toHaveFocus());
 
-    await user.click(screen.getByRole('button', { name: 'Delete Claude' }));
+    await user.click(screen.getByRole('button', { name: `Delete ${iso('Claude')}` }));
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(p.onDelete).toHaveBeenCalledWith('claude'));
   });
 
-  it('says a Grok Bot is only disconnected here and still exists in Grok', async () => {
+  it('says a Grok Bot still exists in Grok', async () => {
     const user = userEvent.setup();
     const p = setup();
-    await user.click(screen.getByRole('button', { name: 'Disconnect Grok helper' }));
-    const dialog = screen.getByRole('alertdialog', { name: /disconnect grok helper/i });
-    expect(dialog).toHaveTextContent(/only disconnects/i);
+    await user.click(screen.getByRole('button', { name: `Delete ${iso('Grok helper')}` }));
+    const dialog = screen.getByRole('alertdialog', { name: /delete \u2068grok helper\u2069/i });
     expect(dialog).toHaveTextContent(/still exists in grok/i);
-    await user.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
+    expect(dialog).toHaveTextContent(/last Grok Bot here/i);
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(p.onDelete).toHaveBeenCalledWith('grok-helper'));
   });
 
   it('shows a delete error inside the confirmation', async () => {
     const user = userEvent.setup();
     setup({ onDelete: vi.fn().mockRejectedValue(new ApiError(409, 'builtin_agent', 'x')) });
-    await user.click(screen.getByRole('button', { name: 'Delete Claude' }));
+    await user.click(screen.getByRole('button', { name: `Delete ${iso('Claude')}` }));
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
     expect(await within(screen.getByRole('alertdialog')).findByText(/cannot be edited or deleted/i)).toBeInTheDocument();
   });
@@ -106,7 +107,7 @@ describe('AgentsScreen', () => {
   it('edits an agent and passes only changed fields', async () => {
     const user = userEvent.setup();
     const p = setup();
-    await user.click(screen.getByRole('button', { name: 'Edit Gemini' }));
+    await user.click(screen.getByRole('button', { name: `Customize ${iso('Gemini')}` }));
     const model = screen.getByLabelText(/^model/i);
     await user.type(model, 'gemini-2.5-pro');
     await user.click(screen.getByRole('button', { name: /save changes/i }));
@@ -116,7 +117,7 @@ describe('AgentsScreen', () => {
   it('sends model: null when the model is cleared, to use the provider default', async () => {
     const user = userEvent.setup();
     const p = setup({ agents: agentsWithModel });
-    await user.click(screen.getByRole('button', { name: 'Edit Gemini' }));
+    await user.click(screen.getByRole('button', { name: `Customize ${iso('Gemini')}` }));
     await user.clear(screen.getByLabelText(/^model/i));
     await user.click(screen.getByRole('button', { name: /save changes/i }));
     await waitFor(() => expect(p.onUpdate).toHaveBeenCalledWith('gemini', { model: null }));
@@ -125,7 +126,7 @@ describe('AgentsScreen', () => {
   it('leaves model out of the patch when it did not change', async () => {
     const user = userEvent.setup();
     const p = setup({ agents: agentsWithModel });
-    await user.click(screen.getByRole('button', { name: 'Edit Gemini' }));
+    await user.click(screen.getByRole('button', { name: `Customize ${iso('Gemini')}` }));
     await user.clear(screen.getByLabelText(/^name/i));
     await user.type(screen.getByLabelText(/^name/i), 'Gemini Pro');
     await user.click(screen.getByRole('button', { name: /save changes/i }));

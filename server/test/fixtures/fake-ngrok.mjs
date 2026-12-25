@@ -11,11 +11,23 @@ for (const a of process.argv.slice(2)) {
   if (m && !rest.length) own[m[1]] = m[2];
   else rest.push(a);
 }
-if (own['argv-file']) writeFileSync(own['argv-file'], JSON.stringify({ args: rest, pid: process.pid }));
+if (own['argv-file']) writeFileSync(own['argv-file'], JSON.stringify({ args: rest, pid: process.pid, envToken: process.env.NGROK_AUTHTOKEN ?? null }));
 const log = (o) => process.stdout.write(JSON.stringify({ t: new Date().toISOString(), ...o }) + '\n');
 const target = rest[1];
 const inspect = !rest.includes('--inspect=false');
 
+// require_token: like a real ngrok with no sign-in of its own; a token starting with "bad" is refused.
+if (own.mode === 'require_token') {
+  const tok = process.env.NGROK_AUTHTOKEN;
+  if (!tok) {
+    log({ lvl: 'eror', msg: 'failed to auth', err: 'not authenticated ERR_NGROK_4018' });
+    process.exit(1);
+  }
+  if (tok.startsWith('bad')) {
+    log({ lvl: 'eror', msg: 'failed to auth', err: `The authtoken you specified is properly formed, but it is invalid. Your authtoken: ${tok} ERR_NGROK_107` });
+    process.exit(1);
+  }
+}
 switch (own.mode) {
   case 'signed_out':
     // Real ngrok can repeat the authtoken in errors; the hub must never show this text.
@@ -29,6 +41,12 @@ switch (own.mode) {
   case 'other':
     log({ lvl: 'eror', msg: 'session closing', err: 'something odd FAKE-AUTHTOKEN-SHOULD-NOT-LEAK ERR_NGROK_9999' });
     process.exit(1);
+    break;
+  case 'silent_exit':
+    process.exit(1);
+    break;
+  case 'hang':
+    setInterval(() => {}, 1000);
     break;
   case 'offline': {
     const tick = () =>

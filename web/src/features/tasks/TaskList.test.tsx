@@ -1,3 +1,4 @@
+import { iso } from '../../test/fakes';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ApiError } from '../../api/client';
@@ -34,7 +35,7 @@ describe('TaskList', () => {
     const { rerender } = render(<TaskList tasks={[task({})]} {...props} />);
     rerender(<TaskList tasks={[task({ status: 'doing', assigneeId: 'claude' })]} {...props} />);
     expect(within(screen.getByRole('list', { name: 'Doing' })).getByText('Write tests')).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: /assignee of/i })).toHaveDisplayValue('Claude');
+    expect(screen.getByRole('combobox', { name: /assignee of/i })).toHaveDisplayValue(iso('Claude'));
   });
 
   it('changes status and unassigns with null', async () => {

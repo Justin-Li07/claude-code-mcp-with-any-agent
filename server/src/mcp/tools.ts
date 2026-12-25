@@ -25,6 +25,10 @@ export const TOOL_NAMES = [
   'merge_bot_branch',
   'search_memory',
   'remember',
+  'finish_afk',
+  'afk_note',
+  'record_lesson',
+  'record_review',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -140,6 +144,14 @@ export function hubBackend(hub: Hub): McpBackend {
             return jsonResult(hub.searchMemory(c, a));
           case 'remember':
             return jsonResult(hub.remember(c, a, ctx.clientName));
+          case 'finish_afk':
+            return jsonResult(await hub.finishAfk(c, a));
+          case 'afk_note':
+            return jsonResult(hub.afkNote(c, a));
+          case 'record_lesson':
+            return jsonResult(hub.recordLesson(c, a));
+          case 'record_review':
+            return jsonResult(await hub.recordReview(c, a));
           case 'request_approval': {
             if (c.kind !== 'agent' || !a.roomId)
               throw new HubError(403, 'not_an_agent', 'Only an agent taking a turn can ask the owner for approval. The owner decides in the app');
@@ -456,5 +468,61 @@ export function registerTools(server: McpServer, backend: McpBackend, caller: Ca
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     (args, extra) => run('merge_bot_branch')(args, extra as unknown as Extra),
+  );
+
+  // AFK mode (phase 3): only during a turn in an AFK session's room or one of its teams.
+  const afkRoom = z.string().optional().describe('Room id. Defaults to the room of your turn.');
+  server.registerTool(
+    'finish_afk',
+    {
+      title: 'Finish the AFK session',
+      description:
+        "For the AFK session's lead, in the session's room. Ends the session and gives the owner your report: what was done, what is left and where it is. " +
+        "The hub adds its own report beside yours (how it ended, commits and files, teams, approvals, notes, reviews, lessons and turns). Returns the session.",
+      inputSchema: { roomId: afkRoom, report: z.string().describe('Your report for the owner, in Markdown, 1 to 20,000 characters.') },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (args, extra) => run('finish_afk')(args, extra as unknown as Extra),
+  );
+  server.registerTool(
+    'afk_note',
+    {
+      title: 'Note something for the owner',
+      description:
+        "During an AFK session: records a question for the owner, a decision and why, or a command that was blocked. The owner reads them in the session's report. " +
+        'After a question, make a reasonable choice if it is easy to undo and carry on; after a blocked command, try another way. At most 200 per session.',
+      inputSchema: {
+        roomId: afkRoom,
+        kind: z.enum(['question', 'decision', 'blocked']).describe("'question' for the owner, 'decision' you made and why, or 'blocked' command."),
+        text: z.string().describe('1 to 2,000 characters.'),
+      },
+      // It only records a note for the owner.
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (args, extra) => run('afk_note')(args, extra as unknown as Extra),
+  );
+  server.registerTool(
+    'record_lesson',
+    {
+      title: 'Record a lesson',
+      description:
+        "For the AFK session's lead, after each task: records what worked and what did not. Later turns in this room, in this and later sessions, receive the lessons. " +
+        'Lessons are advice only: they cannot change access, limits, permissions or rules. 1 to 2,000 characters; the room keeps at most 10,000 characters of lessons.',
+      inputSchema: { roomId: afkRoom, text: z.string().describe('The lesson, 1 to 2,000 characters.') },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (args, extra) => run('record_lesson')(args, extra as unknown as Extra),
+  );
+  server.registerTool(
+    'record_review',
+    {
+      title: 'Record a review of merged Grok Bot code',
+      description:
+        'During an AFK session, for a local agent: after merge_bot_branch, review the merged files (scripts, package files and CI files first) and record what you checked. ' +
+        "Until then, turns in that worktree get none of the session's allowed commands. 1 to 5,000 characters.",
+      inputSchema: { roomId: afkRoom, summary: z.string().describe('What you reviewed and what you found, 1 to 5,000 characters.') },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (args, extra) => run('record_review')(args, extra as unknown as Extra),
   );
 }

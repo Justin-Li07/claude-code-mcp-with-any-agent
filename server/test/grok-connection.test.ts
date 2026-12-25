@@ -257,7 +257,7 @@ describe('Grok Bot connection', () => {
     ['signed_out', 'ngrok_signed_out', /not signed in/],
     ['busy', 'ngrok_busy', /only one at a time/],
     ['offline', 'no_internet', /internet/],
-    ['other', 'ngrok_failed', /ERR_NGROK_9999/],
+    ['other', 'ngrok_failed', /stopped with its error ERR_NGROK_9999[\s\S]*ngrok\.com\/docs\/errors\/err_ngrok_9999/],
   ])('ngrok %s gives %s in plain words, never ngrok text', async (mode, code, words) => {
     const s = await setup({ mode });
     const r = await on(s.t);
@@ -268,6 +268,30 @@ describe('Grok Bot connection', () => {
     expect(s.logs.join('\n')).not.toContain('FAKE-AUTHTOKEN');
     expect(s.t.app.gateway).toBeNull();
     expect(r.body.autoStart).toBe(false);
+  });
+
+  it('ngrok that stops at once, or never shows an address, gets what is known and a next step', async () => {
+    let s = await setup({ mode: 'silent_exit' });
+    let r = await on(s.t);
+    expect(r.body.error?.code).toBe('ngrok_failed');
+    expect(r.body.error?.message).toMatch(/stopped as soon as it started, without saying why[\s\S]*try again[\s\S]*paste your ngrok authtoken/);
+    expect(r.body.error?.message).not.toMatch(/ERR_NGROK|internet/);
+    s = await setup({ mode: 'hang' });
+    r = await on(s.t);
+    expect(r.body.error?.code).toBe('ngrok_failed');
+    expect(r.body.error?.message).toMatch(/no public address appeared within 3 seconds, and ngrok reported no error[\s\S]*paste your ngrok authtoken/);
+    // No command line: ngrok run by hand would not have the token pasted in the app.
+    expect(r.body.error?.message).not.toMatch(/ngrok http|Command Prompt/);
+    expect(r.body.error?.message).not.toMatch(/internet/);
+  });
+
+  it('a wrong NGROK_PATH says the path is wrong', async () => {
+    const t = await startTestApp({ env: { NGROK_PATH: 'C:\\nowhere\\ngrok.exe' }, grokConnection: { apiPorts: [], port: await freePort() } });
+    cleanups.push(() => t.close());
+    const r = await on(t);
+    expect(r.body.error?.code).toBe('ngrok_missing');
+    expect(r.body.error?.message).toMatch(/NGROK_PATH is set to C:\\nowhere\\ngrok\.exe, but there is no ngrok program there/);
+    expect(r.body.error?.message).not.toMatch(/not installed/);
   });
 
   it('ngrok missing', async () => {
@@ -412,6 +436,70 @@ describe('Grok Bot connection', () => {
   });
 });
 
+describe('ngrok sign-in in the app', () => {
+  const TOKEN = 'tok_' + 'A1b2C3d4'.repeat(4);
+  it('stores a pasted token (alone or as the dashboard command), gives it to ngrok only through its environment, and never returns it', async () => {
+    const s = await setup({ mode: 'require_token' });
+    // Without a token, ngrok is not signed in yet.
+    let r = await on(s.t);
+    expect(r.body.error).toMatchObject({ code: 'ngrok_signed_out' });
+    expect(r.body.error!.message).toMatch(/not signed in yet[\s\S]*paste it in the app/);
+    expect(r.body.hasNgrokToken).toBe(false);
+
+    for (const bad of ['', 'hello world', 'ngrok config add-authtoken', 'rm -rf x', 'short', 'ngrok config add-authtoken a b', 42]) {
+      const x = await s.t.api<{ error: { code: string; message: string } }>('PUT', '/api/grokbot/connection/ngrok-token', { text: bad });
+      expect(x.status, String(bad)).toBe(400);
+      expect(x.body.error.code).toBe('invalid_ngrok_token');
+      if (typeof bad === 'string' && bad && !bad.includes('add-authtoken')) expect(x.body.error.message).not.toContain(bad);
+    }
+    const put = await s.t.api<GrokBotConnection>('PUT', '/api/grokbot/connection/ngrok-token', { text: `  "C:\\Program Files\\ngrok.exe" config add-authtoken "${TOKEN}"\n` });
+    expect(put.status).toBe(200);
+    expect(put.body.hasNgrokToken).toBe(true);
+    expect(JSON.stringify(put.body)).not.toContain(TOKEN);
+    expect(await s.t.secrets.get('__ngrok_authtoken__')).toBe(TOKEN);
+
+    r = await on(s.t);
+    expect(r.body.state).toBe('waiting');
+    const rec = JSON.parse(readFileSync(s.argvFile, 'utf8')) as { args: string[]; envToken: string | null };
+    expect(rec.envToken).toBe(TOKEN);
+    expect(rec.args.join(' ')).not.toContain(TOKEN);
+    expect(s.logs.join('\n')).not.toContain(TOKEN);
+    expect(JSON.stringify(await conn(s.t))).not.toContain(TOKEN);
+    expect(JSON.stringify((await s.t.api('GET', '/api/notices')).body)).not.toContain(TOKEN);
+    for (const f of ['hub.sqlite', 'hub.sqlite-wal']) {
+      const p = path.join(s.t.dataDir, f);
+      if (existsSync(p)) expect(readFileSync(p).includes(Buffer.from(TOKEN))).toBe(false);
+    }
+
+    // The token alone works too, and DELETE removes it.
+    expect((await s.t.api<GrokBotConnection>('PUT', '/api/grokbot/connection/ngrok-token', { text: TOKEN })).status).toBe(200);
+    const del = await s.t.api<GrokBotConnection>('DELETE', '/api/grokbot/connection/ngrok-token');
+    expect(del.body.hasNgrokToken).toBe(false);
+    expect(await s.t.secrets.get('__ngrok_authtoken__')).toBeNull();
+  });
+
+  it('a stored token that ngrok refuses says the token was not accepted, without repeating it', async () => {
+    const s = await setup({ mode: 'require_token' });
+    const bad = 'bad' + 'x'.repeat(30);
+    await s.t.api('PUT', '/api/grokbot/connection/ngrok-token', { text: bad });
+    const r = await on(s.t);
+    expect(r.body.error).toMatchObject({ code: 'ngrok_signed_out' });
+    expect(r.body.error!.message).toMatch(/did not accept the token you pasted/);
+    expect(JSON.stringify(r.body)).not.toContain(bad);
+    expect(s.logs.join('\n')).not.toContain(bad);
+  });
+
+  it('agents and the owner key cannot set it, and agent CLIs never get NGROK_AUTHTOKEN', async () => {
+    const s = await setup();
+    for (const m of ['PUT', 'DELETE']) {
+      const res = await fetch(`${s.t.base}/api/grokbot/connection/ngrok-token`, { method: m, headers: { authorization: `Bearer ${s.t.ownerKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ text: TOKEN }) });
+      expect(res.status).toBe(401);
+    }
+    const { subscriptionEnv } = await import('../src/adapters/billing.js');
+    expect(subscriptionEnv({ NGROK_AUTHTOKEN: 'x', ngrok_authtoken: 'y', PATH: 'p' })).toEqual({ PATH: 'p' });
+  });
+});
+
 describe('Connect Grok Bot command', () => {
   const run = async (t: TestApp) => {
     const lines: string[] = [];
@@ -433,7 +521,8 @@ describe('Connect Grok Bot command', () => {
     const token = (await s.t.secrets.get(CONNECTION_ACCOUNT))!;
     expect(r.copied).toEqual([`Bearer ${token}`]);
     expect(r.out).not.toContain(token);
-    for (const w of ['Connect apps', 'Add a custom connector', 'Agent hub', 'Remote HTTPS', `https://${s.host}/mcp`, 'Authorization', 'Ctrl+V']) expect(r.out).toContain(w);
+    for (const w of ['Connect apps', 'Add a custom connector', 'Agent hub', 'Remote HTTPS', `https://${s.host}/mcp`, 'Authorization', 'Ctrl+V', 'Add plugin']) expect(r.out).toContain(w);
+    expect(r.out).not.toMatch(/\bSave\b/);
     expect(await conn(s.t)).toMatchObject({ state: 'waiting', autoStart: true });
     const notices = (await s.t.api<{ kind: string }[]>('GET', '/api/notices')).body;
     expect(notices.some((n) => n.kind === 'grokbot_connection')).toBe(true);
@@ -441,7 +530,7 @@ describe('Connect Grok Bot command', () => {
 
   it.each([
     [{ ngrok: null }, /ngrok is not installed[\s\S]*Microsoft Store/],
-    [{ mode: 'signed_out' }, /not signed in[\s\S]*ngrok config add-authtoken/],
+    [{ mode: 'signed_out' }, /not signed in[\s\S]*paste it in the app/],
     [{ mode: 'offline' }, /internet/],
   ] as const)('explains failures in plain words (%o)', async (opts, words) => {
     const s = await setup(opts as never);

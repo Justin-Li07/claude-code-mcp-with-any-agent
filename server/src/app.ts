@@ -8,6 +8,7 @@ import type { Detection, Driver } from './adapters/types.js';
 import { ClaudeAdapter, GeminiAdapter, GptAdapter, GrokAdapter } from './adapters/vendors.js';
 import { Store } from './db.js';
 import { GrokBotConnectionManager } from './grokbot/connection.js';
+import { GrokBotPairing } from './grokbot/pairing.js';
 import type { GatewayHandle } from './grokbot/gateway.js';
 import type { NgrokCommand } from './grokbot/ngrok.js';
 import { GrokBotDriver } from './grokbot/driver.js';
@@ -19,6 +20,7 @@ import { createMcpHttpHandler } from './mcp/http.js';
 import { KeyringStore, type SecretStore } from './secrets.js';
 import type { Provider } from './types.js';
 import { attachWebSocket } from './ws.js';
+import { noKeepAwake, systemKeepAwake, type KeepAwake } from './awake.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const SERVER_ROOT = path.resolve(here, '..');
@@ -51,6 +53,8 @@ export interface AppOptions {
   mockSlowMs?: number;
   /** False replaces the vendor CLIs and APIs with an unavailable stub (tests). */
   realAgents?: boolean;
+  /** Tests only: drivers that replace the built-in ones. */
+  drivers?: Partial<Record<Provider, Driver>>;
   secrets?: SecretStore;
   /** Gateway settings, or a string saying why it is off. */
   gateway?: GatewayConfig | string;
@@ -80,6 +84,8 @@ export interface AppOptions {
   };
   /** Built web app to serve. Default: ../web/dist next to server/, if it exists. null turns it off. */
   webDist?: string | null;
+  /** Keeps the computer awake during AFK sessions. Default: the system's own way with real agents, nothing otherwise. */
+  keepAwake?: KeepAwake;
 }
 
 export interface App {
@@ -91,7 +97,10 @@ export interface App {
   /** The gateway while it listens. */
   readonly gateway: GatewayHandle | null;
   connection: GrokBotConnectionManager;
+  pairing: GrokBotPairing;
   tokens: TurnTokens;
+  /** The mock driver when mock agents are on (tests read the turn inputs it saw). */
+  mock: MockDriver | null;
   close(): Promise<void>;
 }
 
@@ -139,6 +148,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
       allowUnsafeWebhooks,
     }),
   };
+  Object.assign(drivers, opts.drivers ?? {});
   if (opts.mockAgents) drivers.mock = new MockDriver(opts.mockChunkMs ?? 40, opts.mockSlowMs ?? 30_000);
 
   // GATEWAY_TOKEN / GATEWAY_PUBLIC_HOST (or a config from the caller) win over the app's button.
@@ -155,6 +165,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     allowUnsafeWebhooks,
     maxActiveTeams: opts.maxActiveTeams ?? (Number(env.MAX_ACTIVE_TEAMS) > 0 ? Math.floor(Number(env.MAX_ACTIVE_TEAMS)) : undefined),
     allowNonGitHubRemotes: opts.allowNonGitHubRemotes,
+    keepAwake: opts.keepAwake ?? (real ? systemKeepAwake : noKeepAwake),
   });
   await hub.init();
   hub.watchNotices(opts.noticePollMs);
@@ -167,7 +178,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
   let port = opts.port;
   const mcp = createMcpHttpHandler(hub);
   const webDist = opts.webDist === undefined ? (env.WEB_DIST ? path.resolve(env.WEB_DIST) : path.resolve(SERVER_ROOT, '..', 'web', 'dist')) : opts.webDist;
-  const handler = createMainHandler({ hub, auth, connection: () => connection, version: packageVersion(), port: () => port, mcp: mcp.handle, webDist });
+  const handler = createMainHandler({ hub, auth, connection: () => connection, pairing: () => pairing, version: packageVersion(), port: () => port, mcp: mcp.handle, webDist });
   const server = createServer((req, res) => void handler(req, res));
   server.requestTimeout = 0; // ask_agent can wait up to 10 minutes
   const ws = attachWebSocket(server, hub, () => port, auth);
@@ -183,11 +194,22 @@ export async function createApp(opts: AppOptions): Promise<App> {
     typeof gatewayCfg !== 'string' ? gatewayCfg : envSet && opts.gateway === undefined ? { invalid: gatewayCfg } : null;
   const gc = opts.grokConnection ?? {};
   const envPort = env.GATEWAY_PORT ? Number(env.GATEWAY_PORT) : 4318;
-  const connection = new GrokBotConnectionManager({
+  const pairing: GrokBotPairing = new GrokBotPairing({
+    connection: (): { on: boolean; serverUrl: string | null } => {
+      const v = connection.view();
+      return { on: v.state === 'waiting' || v.state === 'connected', serverUrl: v.serverUrl };
+    },
+    checkUrl: (u) => hub.checkGrokBotWebhook(u),
+    createAgent: (body) => hub.createAgent(body),
+    onInvite: (invite) => hub.emit('event', { type: 'grokbot.invite', invite }, { roomId: null }),
+    onPending: (pending) => hub.emit('event', { type: 'grokbot.pending', pending }, { roomId: null }),
+    onPendingDeleted: (id) => hub.emit('event', { type: 'grokbot.pending.deleted', id }, { roomId: null }),
+  });
+  const connection: GrokBotConnectionManager = new GrokBotConnectionManager({
     store,
     secrets,
     env,
-    gateway: { hub, tokens, limits: opts.gatewayLimits },
+    gateway: { hub, tokens, limits: opts.gatewayLimits, join: (args): Promise<string> => pairing.join(args) },
     port: gc.port ?? (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : 4318),
     fixed,
     onGateway: (on, reason) => {
@@ -214,8 +236,11 @@ export async function createApp(opts: AppOptions): Promise<App> {
       return connection.handle;
     },
     connection,
+    pairing,
     tokens,
+    mock: (drivers.mock as MockDriver | undefined) ?? null,
     async close() {
+      pairing.close();
       clearInterval(expiry);
       hub.stopAll();
       tokens.clear();

@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Approval, ApprovalDiff } from '../../api/types';
 import { ApiError } from '../../api/client';
-import { agent, room } from '../../test/fakes';
+import { agent, iso, room } from '../../test/fakes';
 import { ApprovalCard, CONFIRM_ARM_MS } from './ApprovalCard';
 import { ApprovalsBar } from './ApprovalsBar';
 import { DiffView, MAX_DIFF_LINES } from './DiffView';
@@ -20,6 +20,8 @@ function approval(over: Partial<Approval> = {}): Approval {
     note: null,
     createdAt: new Date().toISOString(),
     decidedAt: null,
+    standing: false,
+    coveredBy: null,
     ...over,
   };
 }
@@ -49,11 +51,28 @@ function renderCard(a: Approval, onDecide = vi.fn().mockResolvedValue(undefined)
 }
 
 describe('ApprovalCard', () => {
+  it('never shows an ordinary request as standing, even with the standing title (phase 3)', () => {
+    const title = "AFK session: push this session's team/... branches";
+    const now = new Date().toISOString();
+    renderCard(approval({ title, status: 'approved', createdAt: now, decidedAt: now, note: 'Approved at once under the standing approval apr0.' }));
+    expect(screen.queryByText('Standing approval')).toBeNull();
+    expect(screen.queryByText('Approved in advance')).toBeNull();
+    expect(screen.getByRole('heading', { name: /Publish something/ })).toBeInTheDocument();
+    expect(screen.getByText('Not enforced', { selector: '.badge' })).toBeInTheDocument();
+    expect(screen.getByText(/Your note:/)).toBeInTheDocument();
+  });
+
+  it('labels the hub’s standing approval and a push it covered', () => {
+    renderCard(approval({ title: 'anything', status: 'approved', standing: true, decidedAt: new Date().toISOString() }));
+    expect(screen.getByText('Standing approval')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /team branch pushes approved in advance/ })).toBeInTheDocument();
+  });
+
   it('labels request_approval as Not enforced and explains why', () => {
     renderCard(approval());
     expect(screen.getByText('Not enforced', { selector: '.badge' })).toBeInTheDocument();
     expect(screen.getByRole('note')).toHaveTextContent('The app cannot check what the agent publishes after you approve');
-    expect(screen.getByText('Mock A')).toBeInTheDocument();
+    expect(screen.getAllByText('Mock A').length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', '#/room/r1');
   });
 
@@ -65,7 +84,7 @@ describe('ApprovalCard', () => {
     const { container } = render(
       <ApprovalCard approval={hostile} agent={agent({ id: 'mock-a', name: 'Mock A' })} room={undefined} onDecide={vi.fn()} loadDiff={vi.fn()} />,
     );
-    const box = screen.getByRole('region', { name: 'Written by Mock A' });
+    const box = screen.getByRole('region', { name: `Written by ${iso('Mock A')}` });
     expect(box).toHaveTextContent('Written by Mock A. Not checked by the app.');
     expect(box).toHaveTextContent('<img src=x onerror=alert(1)>');
     expect(container.querySelector('img, script, h1')).toBeNull();
@@ -79,7 +98,7 @@ describe('ApprovalCard', () => {
     const { loadDiff } = renderCard(approval({ push }));
     expect(screen.getByText('Enforced by the hub', { selector: '.badge' })).toBeInTheDocument();
     expect(screen.getAllByText('team/docs-1a2b').length).toBeGreaterThan(0);
-    expect(screen.getByText('aaaaaaaaaaaa')).toHaveAttribute('title', push.commit);
+    expect(screen.getByText('aaaaaaaaaaaa').closest('code')).toHaveAttribute('title', push.commit);
     const files = screen.getByRole('region', { name: 'Files in this push' });
     expect(within(files).getByText('README.md')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Show changes' }));
@@ -141,7 +160,8 @@ describe('ApprovalCard commit line in the history', () => {
     ['approved', 'only this commit was pushed'],
     ['rejected', 'not pushed: you rejected it'],
     ['expired', 'not pushed: the request expired before a decision'],
-    ['failed', 'you approved, but the push failed: the hub could not confirm this commit reached the remote'],
+    ['pushing', 'the hub is pushing only this commit now'],
+    ['failed', 'approved, but the hub could not confirm the push reached the remote; check the branch there'],
   ] as const)('%s says what happened to the commit', (status, text) => {
     renderCard(approval({ push, status, decidedAt: status === 'pending' ? null : decided }));
     const commit = screen.getByText('aaaaaaaaaaaa').closest('dd')!;
@@ -264,7 +284,7 @@ describe('ApprovalsBar', () => {
   it('names who is waiting and where, using the app’s own names', () => {
     render(<ApprovalsBar pending={[approval({ title: 'HOSTILE TITLE' })]} agents={[agent({ id: 'mock-a', name: 'Mock A' })]} rooms={[room({ id: 'r1', name: 'Docs' })]} />);
     const bar = screen.getByRole('status');
-    expect(bar).toHaveTextContent('Mock A is waiting for your approval in Docs.');
+    expect(bar).toHaveTextContent(`${iso('Mock A')} is waiting for your approval in ${iso('Docs')}.`);
     expect(bar).not.toHaveTextContent('HOSTILE');
     expect(screen.getByRole('link', { name: 'Review request' })).toHaveAttribute('href', '#/approvals');
   });
@@ -280,5 +300,100 @@ describe('DiffView line cap', () => {
     const { container } = render(<DiffView diff={diff({ patch })} />);
     expect(container.querySelectorAll('.diff-patch > span.diff-add')).toHaveLength(MAX_DIFF_LINES);
     expect(screen.getByRole('alert')).toHaveTextContent(/Some changes are not shown/);
+  });
+});
+
+describe('ApprovalCard pushing and unconfirmed pushes (v1.21)', () => {
+  const decidedAt = new Date().toISOString();
+
+  it('pushing: says Pushing now, has no Approve or Reject, and does not say pushed', () => {
+    renderCard(approval({ push, status: 'pushing', decidedAt }));
+    expect(screen.getByText('Pushing now', { selector: '.approval-status' })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Pushing now.');
+    expect(screen.queryByRole('button', { name: /Approve|Reject/ })).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/was pushed/);
+  });
+
+  it('a covered push that is pushing says it was approved in advance', () => {
+    renderCard(approval({ push, status: 'pushing', decidedAt, coveredBy: 'apr_s', note: "Approved in advance by the AFK session's standing approval apr_s" }));
+    expect(screen.getByRole('status')).toHaveTextContent('You approved in advance');
+    expect(screen.getByText('Approved in advance', { selector: '.badge' })).toBeInTheDocument();
+  });
+
+  it('failed: says the hub could not confirm the push, shows the reason apart from the note, never says not pushed', () => {
+    renderCard(approval({ push, status: 'failed', decidedAt, note: 'go ahead\n\nPush not confirmed: the remote did not answer' }));
+    expect(screen.getByText('Push not confirmed', { selector: '.approval-status' })).toBeInTheDocument();
+    expect(screen.getByText('The hub could not confirm the push.')).toBeInTheDocument();
+    const reason = screen.getByText('Reason from the hub:', { exact: false }).closest('p')!;
+    expect(reason).toHaveTextContent('Reason from the hub: the remote did not answer');
+    expect(screen.getByText('Your note:', { exact: false }).closest('p')).toHaveTextContent('Your note: go ahead');
+    expect(document.body.textContent).not.toMatch(/not pushed|was not pushed|nothing was/i);
+  });
+
+  it('failed with only the hub reason, as for a standing push the hub could not confirm', () => {
+    renderCard(approval({ push, status: 'failed', decidedAt, coveredBy: 'apr_s', note: "Approved in advance by the AFK session's standing approval apr_s\n\nPush failed: rejected by the remote" }));
+    expect(screen.getByText(/^From the hub:/).closest('p')).toHaveTextContent('standing approval apr_s');
+    expect(screen.getByText('Reason from the hub:', { exact: false }).closest('p')).toHaveTextContent('rejected by the remote');
+  });
+});
+
+describe('ApprovalCard hostile hub-passed text', () => {
+  const RLO = '\u202E';
+  it('shows control, direction and zero-width characters as tokens in titles, branches, paths, names and notes', () => {
+    const hostilePush = { remote: 'https://github.com/o/r.git', branch: `team/x${RLO}gpj.exe`, commit: 'c'.repeat(40), files: [`src/${RLO}txt.sh`, 'a\u200Bb.ts', 'line\nbreak.ts'] };
+    render(
+      <ApprovalCard
+        approval={approval({ push: hostilePush, title: `Push${RLO} now\u2066`, details: 'line one\nline two\u2067', status: 'failed', decidedAt: new Date().toISOString(), note: `ok\n\nPush failed: ${RLO}reason` })}
+        agent={agent({ id: 'mock-a', name: `Eve${RLO}` })}
+        room={room({ id: 'r1', name: `Room\u200F` })}
+        onDecide={vi.fn()}
+        loadDiff={vi.fn()}
+      />,
+    );
+    // The app's own isolation (FSI … PDI, in plain strings) is the only direction control left.
+    const text = document.body.textContent!.replace(/\u2068([^\u2066-\u2069]*)\u2069/g, '$1');
+    expect(text).not.toMatch(/[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/);
+    expect(text).toContain('team/x[U+202E]gpj.exe');
+    expect(text).toContain('src/[U+202E]txt.sh');
+    expect(text).toContain('a[U+200B]b.ts');
+    expect(text).toContain('line[U+000A]break.ts');
+    expect(text).toContain('Push[U+202E] now[U+2066]');
+    expect(text).toContain('line one\nline two[U+2067]');
+    expect(text).toContain('Eve[U+202E]');
+    expect(text).toContain('Room[U+200F]');
+    expect(text).toContain('[U+202E]reason');
+    // Each piece is isolated.
+    for (const s of ['team/x[U+202E]gpj.exe', 'Eve[U+202E]', 'Push[U+202E] now[U+2066]']) {
+      expect(screen.getAllByText((_, el) => el?.tagName === 'BDI' && el.textContent === s).length).toBeGreaterThan(0);
+    }
+    // Attributes are isolated and revealed too.
+    expect(screen.getByRole('region', { name: `Written by ${'\u2068'}Eve[U+202E]${'\u2069'}` })).toBeInTheDocument();
+  });
+
+  it('sends the decision note exactly as typed', async () => {
+    const onDecide = vi.fn().mockResolvedValue(undefined);
+    renderCard(approval(), onDecide);
+    const note = `fine${'\u202E'} by me`;
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: note } });
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(onDecide).toHaveBeenCalledWith('approve', note);
+  });
+});
+
+describe('v1.25 additions', () => {
+  it('a push stopped by Stop shows the hub’s own Not pushed reason, without the could-not-confirm warning', () => {
+    renderCard(approval({ push, status: 'failed', decidedAt: new Date().toISOString(), coveredBy: 'apr_s', note: "Approved in advance by the AFK session's standing approval apr_s\n\nNot pushed: the AFK session ended before the push started, so its standing approval no longer covered it. Nothing was sent." }));
+    expect(screen.getByText('Not pushed, says the hub', { selector: '.approval-status' })).toBeInTheDocument();
+    expect(screen.queryByText('The hub could not confirm the push.')).toBeNull();
+    expect(screen.getByText('Reason from the hub:', { exact: false }).closest('p')).toHaveTextContent('Nothing was sent.');
+  });
+
+  it('the diff shows hidden characters in paths and file contents', () => {
+    render(<DiffView diff={diff({ files: [{ path: 'a\u202Eb.ts', oldPath: null, status: 'added', additions: 1, deletions: 0, binary: false }], patch: '+const ok = "x\u200By";\n+\tindented\n' })} />);
+    const text = document.body.textContent!;
+    expect(text).toContain('a[U+202E]b.ts');
+    expect(text).toContain('+const ok = "x[U+200B]y";');
+    expect(text).toContain('+\tindented');
   });
 });

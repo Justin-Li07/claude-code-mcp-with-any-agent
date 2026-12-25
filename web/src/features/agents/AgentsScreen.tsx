@@ -1,11 +1,14 @@
-import { useState, useSyncExternalStore } from 'react';
-import type { AgentCreate, AgentPatch } from '../../api/client';
-import type { Agent } from '../../api/types';
+import { useCallback, useState, useSyncExternalStore } from 'react';
+import type { AgentCreate, AgentPatch, AgentQuickCreate } from '../../api/client';
+import type { AfkSession, Agent, Approval, Room } from '../../api/types';
+import { AddAgentPanel, deleteConsequences, type AgentOptionsController } from '../addAgent';
+import { GROKBOT_CONNECT_ID } from '../grokbot/GrokBotConnect';
 import { AgentForm, providerLabel } from './AgentForm';
 import { toFieldError } from './errors';
 import { ConfirmDelete, focusSoon } from './formParts';
-import { GrokBotCardConnect, GrokBotConnect, plainAgentReason, type GrokConnectionController } from '../grokbot';
+import { GrokBotCardConnect, GrokBotConnect, GrokBotJoin, plainAgentReason, type GrokConnectionController, type GrokPairingController } from '../grokbot';
 import './agents.css';
+import { SafeName, isolateName } from '../../lib/safeText';
 
 export interface AgentsScreenProps {
   agents: Agent[];
@@ -16,6 +19,25 @@ export interface AgentsScreenProps {
   onDelete: (id: string) => Promise<unknown>;
   /** The Grok Bot connection. Without it, the screen shows no Connect Grok Bot button. */
   grokConnect?: GrokConnectionController;
+  /** Contract v1.20: the one-button Add agent screen. Without it, Add agent opens the full form. */
+  options?: AgentOptionsController;
+  onQuickAdd?: (body: AgentQuickCreate) => Promise<unknown>;
+  /** For the delete confirmation: rooms and teams it is in, and its waiting approvals. */
+  rooms?: Room[];
+  approvals?: Approval[];
+  /** Running away mode sessions, for the delete confirmation. */
+  afk?: AfkSession[];
+  /** Contract v1.22: adding a Grok Bot by one message. */
+  pairing?: GrokPairingController;
+  /** Adds an agent to a room (offered after a Grok Bot is allowed). */
+  onAddToRoom?: (roomId: string, agentId: string) => Promise<unknown>;
+}
+
+/** Bring the New password button into view (or the connection part, if the button is not shown). */
+function goToNewPassword() {
+  const el = document.getElementById('grokbot-new-password') ?? document.getElementById(GROKBOT_CONNECT_ID);
+  el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  el?.focus({ preventScroll: true });
 }
 
 const noSubscribe = () => () => {};
@@ -38,6 +60,9 @@ export function AgentsScreen(props: AgentsScreenProps) {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const connectionOff = useConnectionOff(props.grokConnect);
+  const [grokInAdd, setGrokInAdd] = useState(false);
+  const onGrokOpen = useCallback((open: boolean) => setGrokInAdd(open), []);
+  const oneButton = !!(props.options && props.onQuickAdd);
 
   async function confirmDelete(agent: Agent) {
     setDeleteBusy(true);
@@ -45,7 +70,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
     try {
       await props.onDelete(agent.id);
       setDeletingId(null);
-      setNotice(agent.provider === 'grokbot' ? `${agent.name} was disconnected.` : `${agent.name} was deleted.`);
+      setNotice(`${isolateName(agent.name)} was deleted.`);
     } catch (err) {
       setDeleteError(toFieldError(err).message);
     } finally {
@@ -76,9 +101,24 @@ export function AgentsScreen(props: AgentsScreenProps) {
         {notice}
       </div>
 
-      {props.grokConnect ? <GrokBotConnect controller={props.grokConnect} /> : null}
+      {props.grokConnect && !(adding && grokInAdd) ? <GrokBotConnect controller={props.grokConnect} /> : null}
+      {props.pairing && !(adding && grokInAdd) ? (
+        <GrokBotJoin pairing={props.pairing} rooms={props.rooms} onAddToRoom={props.onAddToRoom} pendingOnly />
+      ) : null}
 
-      {adding ? (
+      {adding && oneButton ? (
+        <AddAgentPanel
+          options={props.options!}
+          agents={props.agents}
+          onQuickAdd={props.onQuickAdd!}
+          onCreate={props.onCreate}
+          grokConnect={props.grokConnect ? <GrokBotConnect controller={props.grokConnect} /> : undefined}
+          grokJoin={props.pairing ? <GrokBotJoin pairing={props.pairing} rooms={props.rooms} onAddToRoom={props.onAddToRoom} /> : undefined}
+          onAddGrokBot={props.pairing ? () => void props.pairing!.addGrokBot() : undefined}
+          onGrokOpen={onGrokOpen}
+          onClose={() => setAdding(false)}
+        />
+      ) : adding ? (
         <div className="ag-panel">
           <h3 className="ag-subtitle">Add an agent</h3>
           <AgentForm
@@ -105,7 +145,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
                 <span className={`ag-tile ag-tile-${a.provider}`} aria-hidden="true" />
                 <div className="ag-card-titles">
                   <h3 className="ag-name" id={`ag-name-${a.id}`}>
-                    {a.name}
+                    <SafeName text={a.name} />
                   </h3>
                   <code className="ag-id" title="Type this after @ to mention the agent. It never changes.">
                     @{a.id}
@@ -126,7 +166,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
                 <GrokBotCardConnect controller={props.grokConnect} botName={a.name} />
               ) : null}
               {a.status === 'busy' && busyRooms.length ? (
-                <p className="ag-meta">Working in: {busyRooms.join(', ')}</p>
+                <p className="ag-meta">Working in: {busyRooms.map((n) => isolateName(n)).join(', ')}</p>
               ) : null}
 
               <dl className="ag-details">
@@ -168,14 +208,14 @@ export function AgentsScreen(props: AgentsScreenProps) {
                     }}
                     onSaved={() => {
                       setEditingId(null);
-                      setNotice(`${a.name} saved.`);
+                      setNotice(`${isolateName(a.name)} saved.`);
                     }}
                   />
                 </div>
               ) : deletingId === a.id ? (
                 <ConfirmDelete
-                  title={a.provider === 'grokbot' ? `Disconnect ${a.name}?` : `Delete ${a.name}?`}
-                  confirmLabel={a.provider === 'grokbot' ? 'Disconnect' : 'Delete'}
+                  title={`Delete ${isolateName(a.name)}?`}
+                  confirmLabel="Delete"
                   busy={deleteBusy}
                   error={deleteError}
                   onCancel={() => {
@@ -185,17 +225,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
                   }}
                   onConfirm={() => void confirmDelete(a)}
                 >
-                  {a.provider === 'grokbot' ? (
-                    <p>
-                      This only disconnects the bot from Tessera and deletes its stored key here. The bot still exists in Grok;
-                      delete it there if you no longer need it.
-                    </p>
-                  ) : null}
-                  <p>
-                    {a.status === 'busy' ? 'Its running turn stops. ' : ''}
-                    It is removed from its rooms and its tasks become unassigned. Its past messages stay. The id @{a.id} is
-                    never reused.
-                  </p>
+                  <DeleteDetails agent={a} agents={props.agents} rooms={props.rooms ?? []} approvals={props.approvals ?? []} roomNames={props.roomNames} afk={props.afk} />
                 </ConfirmDelete>
               ) : (
                 <div className="tf-actions ag-actions">
@@ -203,26 +233,26 @@ export function AgentsScreen(props: AgentsScreenProps) {
                     type="button"
                     id={`ag-edit-${a.id}`}
                     className="tf-btn tf-btn-small"
-                    aria-label={`Edit ${a.name}`}
+                    aria-label={`Customize ${isolateName(a.name)}`}
                     onClick={() => {
                       setEditingId(a.id);
                       setDeletingId(null);
                     }}
                   >
-                    Edit
+                    Customize
                   </button>
                   <button
                     type="button"
                     id={`ag-del-${a.id}`}
                     className="tf-btn tf-btn-small tf-btn-danger"
-                    aria-label={a.provider === 'grokbot' ? `Disconnect ${a.name}` : `Delete ${a.name}`}
+                    aria-label={`Delete ${isolateName(a.name)}`}
                     onClick={() => {
                       setDeletingId(a.id);
                       setEditingId(null);
                       setDeleteError(null);
                     }}
                   >
-                    {a.provider === 'grokbot' ? 'Disconnect' : 'Delete'}
+                    Delete
                   </button>
                 </div>
               )}
@@ -231,5 +261,52 @@ export function AgentsScreen(props: AgentsScreenProps) {
         })}
       </ul>
     </section>
+  );
+}
+
+function DeleteDetails({
+  agent,
+  agents,
+  rooms,
+  approvals,
+  roomNames,
+  afk,
+}: {
+  agent: Agent;
+  agents: Agent[];
+  rooms: Room[];
+  approvals: Approval[];
+  roomNames?: Record<string, string>;
+  afk?: AfkSession[];
+}) {
+  const d = deleteConsequences(agent, { agents, rooms, approvals, roomNames, afk });
+  return (
+    <>
+      <p>This happens at once:</p>
+      <ul className="ag-del-list">
+        {d.items.map((t) => (
+          <li key={t}>{t}</li>
+        ))}
+      </ul>
+      {d.grokbot ? (
+        <>
+          <p>
+            The bot itself still exists in Grok. Delete it there too if you no longer need it.
+          </p>
+          {d.grokbot.otherBots ? (
+            <p>
+              All your Grok Bots share one connection in Grok. So while another Grok Bot is still connected, this bot could still
+              look up shared chats that contain a Grok Bot (rooms with Recall on). To cut it off completely, press{' '}
+              <button type="button" className="tf-linkbtn" onClick={goToNewPassword}>
+                New password
+              </button>{' '}
+              afterwards. Your other Grok Bots then need the new header value in Grok.
+            </p>
+          ) : (
+            <p>It is your last Grok Bot here, so looking up shared chats stops at once.</p>
+          )}
+        </>
+      ) : null}
+    </>
   );
 }

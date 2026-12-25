@@ -97,7 +97,7 @@ const team = (over: Partial<Room> = {}) =>
   room({
     id: 'room_team1',
     name: HN,
-    team: { parentRoomId: 'room_parent', goal: H, startedBy: { id: 'mock-a', name: HN }, branch: 'team/x', turnLimit: 8, status: 'finished', summary: H },
+    team: { parentRoomId: 'room_parent', goal: H, startedBy: { id: 'mock-a', name: HN }, leadId: 'mock-a', branch: 'team/x', turnLimit: 8, status: 'finished', summary: H },
     ...over,
   });
 
@@ -208,6 +208,8 @@ describe('hostile text stays text', () => {
       note: H,
       createdAt: new Date().toISOString(),
       decidedAt: null,
+      standing: false,
+      coveredBy: null,
     };
     const d: ApprovalDiff = {
       approvalId: 'apr_1',
