@@ -263,7 +263,7 @@ const UNREVIEWED_KEY = 'unreviewed_grokbot_commits';
 
 interface UnreviewedCommit {
   commit: string;
-  /** The project's common Git folder, so only worktrees of that repository are checked. */
+  /** The common Git folder of the project it was merged in. Any other clone is checked too. */
   commonDir: string;
   branch: string;
   mergedBy: string;
@@ -1697,7 +1697,8 @@ export class Hub extends EventEmitter {
   /** The unreviewed commits a worktree's HEAD contains, or that a merge there began to bring in. Throws if that cannot be read. */
   private async unreviewedIn(git: TeamGitDirs): Promise<UnreviewedCommit[]> {
     const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-    const list = this.unreviewed().filter((u) => same(u.commonDir, git.commonDir));
+    // Every recorded commit, whatever repository it was merged in: a second clone may hold it too.
+    const list = this.unreviewed();
     if (!list.length) return [];
     const found = new Set(await headContains(git, list.map((u) => u.commit)));
     return list.filter((u) => found.has(u.commit) || u.merging?.some((r) => same(r, git.root)));
@@ -1710,7 +1711,7 @@ export class Hub extends EventEmitter {
     // The owner's own checkout, which may contain a team's or a session's branch by now.
     if (!room.projectPath) return [];
     const list = this.unreviewed();
-    const found = new Set(await projectContains(room.projectPath, list));
+    const found = new Set(await projectContains(room.projectPath, list.map((u) => u.commit)));
     return list.filter((u) => found.has(u.commit));
   }
 

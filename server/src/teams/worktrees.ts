@@ -911,10 +911,10 @@ export async function findTeamGitDirs(projectPath: string, worktreeRoot: string)
 
 /**
  * Which of these commits the HEAD of a project folder contains, for a room that works in the
- * owner's own checkout. Commits of other repositories are left out, and a folder in no repository
- * has none. Throws if the answer cannot be found, so the caller can hold.
+ * owner's own checkout. A commit the repository does not have is left out, and a folder in no
+ * repository has none. Throws if the answer cannot be found, so the caller can hold.
  */
-export async function projectContains(projectPath: string, commits: { commit: string; commonDir: string }[]): Promise<string[]> {
+export async function projectContains(projectPath: string, commits: string[]): Promise<string[]> {
   const info = await getRepoInfo(projectPath);
   if (!info) {
     for (let dir = path.resolve(projectPath); ; dir = path.dirname(dir)) {
@@ -922,10 +922,9 @@ export async function projectContains(projectPath: string, commits: { commit: st
       if (path.dirname(dir) === dir) return [];
     }
   }
-  const common = (await realpathOrNull(info.commonDir)) ?? info.commonDir;
   const found: string[] = [];
-  for (const { commit, commonDir } of commits) {
-    if (!SHA_PATTERN.test(commit) || !samePath((await realpathOrNull(commonDir)) ?? commonDir, common)) continue;
+  for (const commit of commits) {
+    if (!SHA_PATTERN.test(commit)) continue;
     // A commit that is not in the repository gives exit code 1 and no message; the rest is an error.
     const there = await runGit(info.root, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`]);
     if (there.code === 1 && there.stderr.trim() === '') continue;

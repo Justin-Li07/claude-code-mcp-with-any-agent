@@ -469,3 +469,23 @@ describe('F4: a Git error is not "no"', () => {
     expect([await held(room.id), await held(plain.id)]).toEqual([true, true]);
   });
 });
+
+describe('F2: another clone with the same commit is held too', () => {
+  it("a session on a second clone that contains the commit gets no commands, and a clone without it does", async () => {
+    const { project, room } = await session(['npm test']);
+    const lead = await connect(hubOf().issueTurnToken('mock-a', room.id));
+    const sha = botCommit(project);
+    expect((await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: sha })).json).toMatchObject({ merged: true });
+    const remote = git(project, 'remote', 'get-url', 'origin').trim();
+    for (const branch of ['grokbot/bot/feature', 'main']) {
+      const clone = path.join(base, `clone-${branch.replaceAll('/', '-')}`);
+      git(base, 'clone', '-q', '-b', branch, remote, clone);
+      const r = await createRoom(t!, { name: 'Clone', projectPath: clone, access: 'edit', agentIds: ['mock-b'] });
+      const has = branch !== 'main';
+      expect(await hubOf().reviewHoldFor(t!.app.store.getRoom(r.id))).toBe(has); // the clone itself
+      await t!.api('POST', `/api/rooms/${r.id}/afk`, { goal: '[mock:slow]', allowedCommands: ['npm test'] });
+      const input = await until(() => t!.app.mock!.inputs.find((i) => i.roomId === r.id), 20_000);
+      expect(input).toMatchObject({ reviewHold: has, allowedCommands: has ? [] : ['npm test'] });
+    }
+  });
+});
