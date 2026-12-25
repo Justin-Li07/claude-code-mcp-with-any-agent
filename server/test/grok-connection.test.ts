@@ -274,12 +274,14 @@ describe('Grok Bot connection', () => {
     let s = await setup({ mode: 'silent_exit' });
     let r = await on(s.t);
     expect(r.body.error?.code).toBe('ngrok_failed');
-    expect(r.body.error?.message).toMatch(/stopped as soon as it started, without saying why[\s\S]*try again[\s\S]*ngrok http \d+/);
+    expect(r.body.error?.message).toMatch(/stopped as soon as it started, without saying why[\s\S]*try again[\s\S]*paste your ngrok authtoken/);
     expect(r.body.error?.message).not.toMatch(/ERR_NGROK|internet/);
     s = await setup({ mode: 'hang' });
     r = await on(s.t);
     expect(r.body.error?.code).toBe('ngrok_failed');
-    expect(r.body.error?.message).toMatch(/no public address appeared within 3 seconds, and ngrok reported no error[\s\S]*ngrok http \d+/);
+    expect(r.body.error?.message).toMatch(/no public address appeared within 3 seconds, and ngrok reported no error[\s\S]*paste your ngrok authtoken/);
+    // No command line: ngrok run by hand would not have the token pasted in the app.
+    expect(r.body.error?.message).not.toMatch(/ngrok http|Command Prompt/);
     expect(r.body.error?.message).not.toMatch(/internet/);
   });
 
