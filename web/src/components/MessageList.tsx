@@ -16,9 +16,16 @@ interface Props {
   empty: React.ReactNode;
 }
 
+function isNearEnd(el: HTMLElement) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+}
+
 export function MessageList({ messages, pending, agents, hasMore, loadingOlder, onLoadOlder, onRetry, onDiscard, empty }: Props) {
   const ref = useRef<HTMLDivElement>(null);
+  /** Stay at the newest message as things grow. */
   const stick = useRef(true);
+  /** The last scrollTop seen or set, to tell the owner scrolling up from the list growing. */
+  const lastScroll = useRef(0);
   const [showJump, setShowJump] = useState(false);
   const prevFirst = useRef<string | undefined>(undefined);
   const prevHeight = useRef(0);
@@ -28,9 +35,13 @@ export function MessageList({ messages, pending, agents, hasMore, loadingOlder, 
   const onScroll = () => {
     const el = ref.current;
     if (!el) return;
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-    stick.current = near;
-    setShowJump(!near);
+    const near = isNearEnd(el);
+    // Scroll events come a moment late. If the list grew meanwhile it is no longer near the end, but
+    // only the owner moves it up.
+    if (near) stick.current = true;
+    else if (el.scrollTop < lastScroll.current) stick.current = false;
+    lastScroll.current = el.scrollTop;
+    setShowJump(!near && !stick.current);
   };
 
   // Keep the view pinned to the newest message while streaming, unless the user scrolled up.
@@ -46,6 +57,7 @@ export function MessageList({ messages, pending, agents, hasMore, loadingOlder, 
     }
     prevFirst.current = first;
     prevHeight.current = el.scrollHeight;
+    lastScroll.current = el.scrollTop;
   });
 
   useEffect(() => {
@@ -66,6 +78,11 @@ export function MessageList({ messages, pending, agents, hasMore, loadingOlder, 
       else if (prevTop.current !== null && top !== prevTop.current) el.scrollTop += top - prevTop.current;
       prevTop.current = top;
       prevHeight.current = el.scrollHeight;
+      lastScroll.current = el.scrollTop;
+      // Something opened or folded: we may have left the end, or be back at it.
+      const near = isNearEnd(el);
+      if (near) stick.current = true;
+      setShowJump(!near);
     };
     const ro = new ResizeObserver(settle);
     ro.observe(el);
@@ -77,12 +94,21 @@ export function MessageList({ messages, pending, agents, hasMore, loadingOlder, 
     const el = ref.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
+    lastScroll.current = el.scrollTop;
     stick.current = true;
     setShowJump(false);
   };
 
   return (
-    <div className="msg-scroll" ref={ref} onScroll={onScroll}>
+    <div
+      className="msg-scroll"
+      ref={ref}
+      onScroll={onScroll}
+      onClick={(e) => {
+        // The owner opened something in a message, such as an agent's steps: it opens where it is.
+        if ((e.target as Element).closest('[aria-expanded]')) stick.current = false;
+      }}
+    >
       {hasMore && (
         <div className="load-older">
           <button type="button" className="btn btn-ghost btn-sm" onClick={onLoadOlder} disabled={loadingOlder}>

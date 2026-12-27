@@ -111,10 +111,9 @@ const Step = memo(function Step({ step: a, live, full }: { step: Activity; live:
         <Safe text={a.label} />
       </li>
     );
-  // A change names its files, so its detail would only repeat them.
-  const showFiles = a.files.length > 0 && (full || a.detail === null || a.files.some((f) => f.path === a.detail));
-  const showDetail = a.detail !== null && !(showFiles && a.files.some((f) => f.path === a.detail));
-  const files = full ? a.files : a.files.slice(0, 1);
+  // A change has files, and a detail only when some of them are outside the project.
+  const files = full ? a.files : a.detail === null ? a.files.slice(0, 1) : [];
+  const ownLine = a.files.length > 1 || a.detail !== null;
   return (
     <li className={`activity-step ${full ? '' : 'activity-line'}`} data-status={status}>
       <span className="activity-mark" aria-hidden="true">
@@ -124,25 +123,24 @@ const Step = memo(function Step({ step: a, live, full }: { step: Activity; live:
         <span className="activity-label">
           <Safe text={stepWords(a, status)} />
         </span>
-        {showDetail && (
+        {a.detail !== null && (
           <>
             {' '}
             <code className="activity-detail">
-              <Safe text={a.detail!} />
+              <Safe text={a.detail} />
             </code>
           </>
         )}
-        {showFiles &&
-          files.map((f, i) => (
-            <span key={i} className={full && a.files.length > 1 ? 'activity-file' : undefined}>
-              {' '}
-              <code className="activity-detail">
-                <Safe text={f.path} />
-              </code>
-              {full && <span className="activity-change"> {f.change}</span>}
-            </span>
-          ))}
-        {showFiles && !full && a.files.length > 1 && <span className="activity-change"> and {a.files.length - 1} more</span>}
+        {files.map((f, i) => (
+          <span key={i} className={full && ownLine ? 'activity-file' : undefined}>
+            {' '}
+            <code className="activity-detail">
+              <Safe text={f.path} />
+            </code>
+            {f.change !== 'changed' && ` ${f.change}`}
+          </span>
+        ))}
+        {!full && files.length > 0 && a.files.length > 1 && ` and ${a.files.length - 1} more`}
       </span>
       {status === 'running' && <span className="sr-only">, running</span>}
       {status === 'failed' && <span className="badge badge-danger">Failed</span>}
@@ -169,7 +167,7 @@ function WorkingOnNow({ part, messageId }: { part: ActivityPart; messageId: stri
       break;
     }
   if (!now) return null;
-  const about = now.files[0]?.path ?? now.detail;
+  const about = now.detail ?? now.files[0]?.path;
   return (
     <span className="activity-now">
       <Safe text={stepWords(now)} />
@@ -181,7 +179,7 @@ function WorkingOnNow({ part, messageId }: { part: ActivityPart; messageId: stri
           </code>
         </>
       )}
-      {now.files.length > 1 && ` and ${now.files.length - 1} more`}
+      {now.detail === null && now.files.length > 1 && ` and ${now.files.length - 1} more`}
     </span>
   );
 }

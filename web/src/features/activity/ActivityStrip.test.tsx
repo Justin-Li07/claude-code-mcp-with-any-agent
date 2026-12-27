@@ -110,7 +110,7 @@ describe('the activity strip', () => {
     const v = await mount({ steps: { m1: [change(1, 'a.css', { files: [{ path: 'a.css', change: 'changed' }, { path: 'b.svg', change: 'added' }, { path: 'c.js', change: 'deleted' }] })] } });
     expect(v.toggle()).toHaveTextContent('1 step, 3 files changed');
     await userEvent.click(v.toggle());
-    expect(screen.getByRole('group', { name: 'All steps' })).toHaveTextContent('Changed a.css changed b.svg added c.js deleted');
+    expect(screen.getByRole('group', { name: 'All steps' })).toHaveTextContent('Changed a.css b.svg added c.js deleted');
   });
 
   it('asks again when the reply ends with a step still running', async () => {
