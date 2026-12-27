@@ -9,6 +9,7 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { commandsField } from '../src/afk.js';
 import { pushTeamCommit } from '../src/teams/sharing.js';
 import { createTeamWorktree, nonInteractiveGitEnv, withBatchMode } from '../src/teams/worktrees.js';
 import type { Agent, AfkSession, Approval, Message, Room } from '../src/types.js';
@@ -280,6 +281,15 @@ describe('S4: allowed commands are exact', () => {
       expect(r.body.error.code).toBe('invalid_request');
       expect(r.body.error.message).toBe(`"${cmd}" contains *, which Claude Code would read as a wildcard or prefix rule. Allowed commands must be exact, such as "npm test"; list each command you allow on its own`);
     }
+  });
+});
+
+describe('F5: allowed commands are what they look like', () => {
+  it('refuses invisible, control and look-alike space characters, wherever they stand', () => {
+    for (const [ch, name] of [['\u200b', 'U+200B'], ['\u202e', 'U+202E'], ['\ufeff', 'U+FEFF'], ['\u00a0', 'U+00A0'], ['\u0007', 'U+0007'], ['\u0085', 'U+0085'], ['\u3164', 'U+3164'], ['\ufe0f', 'U+FE0F'], ['\u2028', 'U+2028']])
+      for (const cmd of [`npm test${ch}`, `${ch}npm test`, `npm${ch}test`]) expect(() => commandsField([cmd]), `${name} ${JSON.stringify(cmd)}`).toThrow(name);
+    expect(() => commandsField(['npm\ntest'])).toThrow('line breaks');
+    expect(commandsField([' npm  test ', 'node prüfung.js'])).toEqual(['npm test', 'node prüfung.js']);
   });
 });
 

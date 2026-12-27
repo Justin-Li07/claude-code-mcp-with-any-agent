@@ -3,6 +3,7 @@
  * the report. The hub (src/hub.ts) runs the sessions.
  */
 import { createHash } from 'node:crypto';
+import { describeChar } from './names.js';
 import type { TeamGitDirs } from './teams/worktrees.js';
 import type { AfkHubReport, AfkReportEntry, AfkReportKind, AfkSession } from './types.js';
 import { HubError } from './types.js';
@@ -96,6 +97,10 @@ export function commandsField(v: unknown): string[] {
     if (typeof c !== 'string') throw bad('each allowed command must be text');
     const cmd = c.trim().replace(/\s+/g, ' ');
     if (!cmd || cmd.length > MAX_COMMAND) throw bad(`each allowed command must be 1 to ${MAX_COMMAND} characters`);
+    // Checked before trimming, which would drop some of them silently.
+    const hidden = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|[^\S ]/u.exec(c.replace(/[\r\n\t]/g, ''));
+    if (hidden)
+      throw bad(`an allowed command contains ${describeChar(hidden[0])}, a character you cannot see or tell from a space, so the command would not be what it looks like. Type the command again without it`);
     if (/[\u0000-\u001f\u007f()]/.test(c) || cmd.startsWith('-'))
       throw bad('an allowed command cannot contain line breaks, control characters or parentheses, or start with -');
     // Exact commands only: Claude Code reads `*` as a wildcard and `cmd:*` as a prefix rule.

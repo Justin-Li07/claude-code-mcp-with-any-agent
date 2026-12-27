@@ -8,6 +8,7 @@ import {
   ClaudeAdapter,
   claudeSignInProblem,
   codexSignInProblem,
+  codexUntrusted,
   GEMINI_CANNOT_TELL,
   GeminiAdapter,
   GptAdapter,
@@ -206,7 +207,7 @@ describe('vendor adapters with fake CLIs', () => {
     expect(r).toEqual({ inputTokens: 15, outputTokens: 7 });
     const run = logLines().filter((l) => l.name === 'claude' && l.stdin !== undefined).at(-1)!;
     expect(run.stdin).toBe(NASTY);
-    expect(run.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'dontAsk', '--restricted', '--tools', 'Read,Grep,Glob,WebSearch,WebFetch', '--allowedTools', 'WebSearch', 'WebFetch']);
+    expect(run.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'dontAsk', '--restricted', '--strict-mcp-config', '--tools', 'Read,Grep,Glob,WebSearch,WebFetch', '--settings', '{"disableAllHooks":true}', '--allowedTools', 'WebSearch', 'WebFetch']);
     expect(run.args).not.toContain('plan');
     expect(run.args.join(' ')).not.toContain('calc');
     expect(run.billing).toEqual([]);
@@ -214,7 +215,7 @@ describe('vendor adapters with fake CLIs', () => {
     // With web research off in the room, both web tools are denied instead of allowed.
     await a.run(turn({ webAccess: false }));
     const noWeb = logLines().filter((l) => l.name === 'claude' && l.stdin !== undefined).at(-1)!;
-    expect(noWeb.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'dontAsk', '--restricted', '--tools', 'Read,Grep,Glob', '--disallowedTools', 'WebSearch', 'WebFetch']);
+    expect(noWeb.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'dontAsk', '--restricted', '--strict-mcp-config', '--tools', 'Read,Grep,Glob', '--settings', '{"disableAllHooks":true}', '--disallowedTools', 'WebSearch', 'WebFetch']);
     expect(path.resolve(run.cwd).toLowerCase()).toBe(path.resolve(work).toLowerCase());
     await a.run(turn({ access: 'edit', model: 'opus' }));
     const edit = logLines().filter((l) => l.name === 'claude' && l.stdin !== undefined).at(-1)!;
@@ -303,7 +304,7 @@ describe('vendor adapters with fake CLIs', () => {
     expect(t.deltas.join('')).toBe('Done from Codex');
     let run = logLines().filter((l) => l.name === 'codex' && l.stdin !== undefined).at(-1)!;
     expect(run.stdin).toBe(NASTY);
-    expect(run.args).toEqual(['exec', '--json', '--cd', work, '--sandbox', 'read-only', '--skip-git-repo-check', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-']);
+    expect(run.args).toEqual(['exec', '--json', '--cd', work, '--sandbox', 'read-only', '--skip-git-repo-check', '-c', codexUntrusted(work), '-c', 'approval_policy="never"', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-']);
     expect(run.args.join(' ')).not.toContain('sandbox_workspace_write');
     expect(run.billing).toEqual([]);
     // With web research off in the room, Codex's search tool is disabled.
@@ -316,7 +317,7 @@ describe('vendor adapters with fake CLIs', () => {
     expect(run.args).toEqual([
       'exec', '--json', '--cd', work, '--sandbox', 'workspace-write',
       '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
-      '--skip-git-repo-check', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-',
+      '--skip-git-repo-check', '-c', codexUntrusted(work), '-c', 'approval_policy="never"', '-c', 'model_provider="openai"', '--web-search', 'live', '--model', 'vis-a', '-',
     ]);
     expect(run.args.join(' ')).not.toMatch(/dangerously|bypass|writable_roots|network_access/);
     // A room in a folder the hub made gets the same exclusions.
