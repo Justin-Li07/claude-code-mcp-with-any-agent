@@ -59,3 +59,26 @@ describe('SystemText', () => {
     expect(screen.getByRole('link')).toHaveAttribute('href', '#/room/room_t2');
   });
 });
+
+describe('SystemText: a Grok Bot merge that did not happen', () => {
+  const notMerged = (code: string, what = 'was not merged') => `The Grok Bot branch at commit ${'a'.repeat(40)} ${what} (${code}).`;
+
+  it.each([
+    ['turn_still_running', /A program was still running.*nothing was merged\. Close anything open there/],
+    ['merge_running', /Another merge into the same folder was still running.*Wait for it to finish/],
+    ['room_stopped', /stopped or ended before the merge, so nothing was merged.*post a message to continue/],
+  ])('explains %s in plain words and keeps the hub’s own', (code, help) => {
+    const { container } = render(<SystemText text={notMerged(code)} />);
+    expect(container).toHaveTextContent(notMerged(code));
+    expect(container.querySelector('.sys-help')).toHaveTextContent(help);
+  });
+
+  it('shows an unknown code as the hub wrote it, with nothing added', () => {
+    for (const code of ['something_new', 'constructor']) {
+      const { container, unmount } = render(<SystemText text={notMerged(code, 'may be merged only in part')} />);
+      expect(container).toHaveTextContent(code);
+      expect(container.querySelector('.sys-help')).toBeNull();
+      unmount();
+    }
+  });
+});

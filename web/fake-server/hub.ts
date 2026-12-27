@@ -1723,6 +1723,12 @@ export class FakeHub {
         if (typeof c !== 'string') throw bad('each allowed command must be text');
         const cmd = c.trim().replace(/\s+/g, ' ');
         if (!cmd || cmd.length > 200) throw bad('each allowed command must be 1 to 200 characters');
+        // Contract v1.33: refused before trimming, which would drop some of them silently.
+        const hidden = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|[^\S ]/u.exec(c.replace(/[\r\n\t]/g, ''));
+        if (hidden) {
+          const code = hidden[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
+          throw bad(`an allowed command contains U+${code}, a character you cannot see or tell from a space, so the command would not be what it looks like. Type the command again without it`);
+        }
         if (/[\u0000-\u001f\u007f()]/.test(c) || cmd.startsWith('-')) throw bad('an allowed command cannot contain line breaks, control characters or parentheses, or start with -');
         if (!commands.includes(cmd)) commands.push(cmd);
       }

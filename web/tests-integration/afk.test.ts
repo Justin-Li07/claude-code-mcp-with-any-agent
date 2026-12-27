@@ -55,6 +55,8 @@ describe('AFK sessions on the fake hub', () => {
     expect(await code(h.api.startAfk(r.id, { goal: 'x'.repeat(5001) }))).toBe('400 invalid_request');
     expect(await code(h.api.startAfk(r.id, { goal: 'x', allowedCommands: ['rm -rf (x)'] }))).toBe('400 invalid_request');
     expect(await code(h.api.startAfk(r.id, { goal: 'x', allowedCommands: ['-x'] }))).toBe('400 invalid_request');
+    for (const bad of ['npm\u00A0test', 'npm test\u200B'])
+      expect(await code(h.api.startAfk(r.id, { goal: 'x', allowedCommands: [bad] }))).toBe('400 invalid_request');
     expect(await code(h.api.startAfk(r.id, { goal: 'x', leadId: 'grok' }))).toBe('400 invalid_lead');
     expect(await code(h.api.startAfk(r.id, { goal: 'x', publish: 'team-branches' }))).toBe('409 sharing_off');
     expect(await code(h.api.stopAfk('afk-2b9x1m'))).toBe('409 afk_ended');

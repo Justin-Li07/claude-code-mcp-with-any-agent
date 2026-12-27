@@ -239,10 +239,25 @@ export function draftFrom(goal: string, sessions: AfkSession[], agents: Agent[])
   };
 }
 
+/**
+ * Characters the hub refuses in a command (contract v1.33): control and invisible ones, and any space
+ * but the ordinary one. Line breaks and tabs are left to the other checks.
+ */
+const HIDDEN_IN_COMMAND = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|[^\S ]/u;
+
 /** Check commands as the hub does. Returns the cleaned list, or a message. */
 export function checkCommands(lines: string[]): { ok: true; commands: string[] } | { ok: false; error: string } {
   const out: string[] = [];
   for (const raw of lines) {
+    // Looked for before trimming, which would silently drop or change some of them.
+    const hidden = HIDDEN_IN_COMMAND.exec(raw.replace(/[\r\n\t]/g, ''));
+    if (hidden) {
+      const code = hidden[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
+      return {
+        ok: false,
+        error: `A command contains U+${code}, a character you cannot see or tell from a space, so it would not be what it looks like. Type the command again without it.`,
+      };
+    }
     const c = raw.trim().replace(/\s+/g, ' ');
     if (!c) continue;
     if (c.length > 200) return { ok: false, error: `Each command can have at most 200 characters.` };

@@ -46,6 +46,17 @@ function plain(text: string, key: number): ReactNode {
   return out.length === 1 && typeof out[0] === 'string' ? out[0] : <span key={key}>{out}</span>;
 }
 
+/** The hub names only its own code when a Grok Bot merge does not happen (contract v1.30). */
+const MERGE_FAILED_RE = /^The Grok Bot branch at commit [0-9a-f]+ (?:was not merged|may be merged only in part) \(([a-z_]+)\)\./;
+
+const MERGE_HELP: Record<string, string> = {
+  turn_still_running:
+    'A program was still running in the folder the branch was to be merged into, so nothing was merged. Close anything open there, such as a terminal, editor or development server, then ask the lead to merge again.',
+  merge_running: 'Another merge into the same folder was still running, so this one did not start. Wait for it to finish, then ask the lead to merge again.',
+  room_stopped:
+    'The room was stopped or ended before the merge, so nothing was merged. If you still want the code, post a message to continue and ask the lead to merge again.',
+};
+
 /**
  * A system message: text written by the hub, which never contains agent text. It is shown as plain
  * text. Approval ids link to the Approvals list, and room ids to the room. A team's name is
@@ -94,5 +105,13 @@ export function SystemText({ text }: { text: string }) {
     );
   }
   if (last < text.length) parts.push(plain(text.slice(last), text.length));
-  return <p className="sys-text">{parts}</p>;
+  const code = MERGE_FAILED_RE.exec(text)?.[1];
+  const help = code && Object.hasOwn(MERGE_HELP, code) ? MERGE_HELP[code] : null;
+  if (!help) return <p className="sys-text">{parts}</p>;
+  return (
+    <>
+      <p className="sys-text">{parts}</p>
+      <p className="sys-text sys-help">{help}</p>
+    </>
+  );
 }

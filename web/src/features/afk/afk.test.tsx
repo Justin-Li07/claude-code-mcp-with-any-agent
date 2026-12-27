@@ -8,6 +8,7 @@ import { RoomView } from '../../components/RoomView';
 import {
   AFK_ERROR_TEXT,
   afkErrorText,
+  checkCommands,
   coveredPushes,
   draftFrom,
   formatElapsed,
@@ -57,6 +58,25 @@ async function mount(hub: FakeHub, patch: Partial<Services['api']> = {}, appFeed
 
 const editRoom = (extra = {}) => room({ id: 'r1', projectPath: 'C:\\code\\p', access: 'edit', agentIds: ['mock-a', 'grok-bot'], ...extra });
 const agents = [agent({ id: 'mock-a', name: 'Mock A' }), agent({ id: 'grok-bot', name: 'Grok Bot', provider: 'grokbot' })];
+
+describe('allowed commands (contract v1.33)', () => {
+  it.each([
+    ['npm\u00A0test', 'U+00A0'],
+    ['\u00A0npm test', 'U+00A0'],
+    ['npm test\u200B', 'U+200B'],
+    ['npm\u202Etest', 'U+202E'],
+    ['npm\u3000test', 'U+3000'],
+    ['npm test\u0007', 'U+0007'],
+  ])('refuses a character that cannot be seen or told from a space, and names it: %j', (line, code) => {
+    const r = checkCommands([line]);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toContain(code);
+  });
+
+  it('still takes repeated ordinary spaces', () => {
+    expect(checkCommands(['  npm  run   lint '])).toEqual({ ok: true, commands: ['npm run lint'] });
+  });
+});
 
 describe('the /afk command', () => {
   it('parses /afk and holds back anything else that starts with /afk', () => {
