@@ -1,8 +1,10 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../api/types';
 import { findMentionQuery, insertMention, mentionOptions, type MentionQuery } from '../lib/mentions';
 import { parseAfkCommand } from '../state/afk';
 import { Avatar, StatusDot } from './AgentAvatar';
+import type { MessageExtras } from '../features/feature';
+import { useComposerExtras } from '../features/slots';
 import { SafeName } from '../lib/safeText';
 
 interface Props {
@@ -13,16 +15,19 @@ interface Props {
   running: boolean;
   /** Grok Bots whose reply is pending; stopping cannot cancel their cloud work. */
   waitingGrokBots: Agent[];
-  onSend: (text: string) => void;
+  /** extras: what a feature added, such as files. The text may then be empty. */
+  onSend: (text: string, extras?: MessageExtras) => void;
   onStop: () => Promise<void> | void;
   /**
    * `/afk <goal>` opens the away mode dialog instead of sending. Resolves true if a session started,
    * and the text is then cleared. Without it, /afk is still never sent.
    */
   onAfkCommand?: (goal: string) => Promise<boolean> | boolean;
+  /** Buttons that features add before Send. */
+  buttons?: ReactNode;
 }
 
-export function Composer({ agents, disabled, disabledReason, placeholder, running, waitingGrokBots, onSend, onStop, onAfkCommand }: Props) {
+export function Composer({ agents, disabled, disabledReason, placeholder, running, waitingGrokBots, onSend, onStop, onAfkCommand, buttons }: Props) {
   const [text, setText] = useState('');
   const [query, setQuery] = useState<MentionQuery | null>(null);
   const [active, setActive] = useState(0);
@@ -35,6 +40,9 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
   const noteId = useId();
   const cmdId = useId();
   const command = parseAfkCommand(text);
+  const extras = useComposerExtras();
+  const addFiles = extras.part?.addFiles?.bind(extras.part);
+  const canSend = !disabled && !extras.wait && (text.trim() !== '' || extras.count > 0);
 
   const options = useMemo(() => (query ? mentionOptions(agents, query.query) : []), [agents, query]);
   const open = query !== null && options.length > 0;
@@ -69,7 +77,7 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
 
   const submit = () => {
     const t = text.trim();
-    if (!t || disabled) return;
+    if (!canSend) return;
     const cmd = parseAfkCommand(t);
     if (cmd.kind !== 'none') {
       // Never posted as a message: /afk only opens the dialog.
@@ -83,7 +91,8 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
       return;
     }
     setCmdNote(null);
-    onSend(t);
+    if (extras.part && extras.count > 0) onSend(t, extras.part.take());
+    else onSend(t);
     setText('');
     setQuery(null);
   };
@@ -163,8 +172,21 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
           Could not stop: {stopError}
         </p>
       )}
+      {extras.wait && (
+        <p className="composer-note" role="status">
+          {extras.wait}
+        </p>
+      )}
       <form
         className="composer"
+        onDragOver={(e) => {
+          if (addFiles && e.dataTransfer.types.includes('Files')) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          if (!addFiles || e.dataTransfer.files.length === 0) return;
+          e.preventDefault();
+          if (!disabled) addFiles([...e.dataTransfer.files]);
+        }}
         onSubmit={(e) => {
           e.preventDefault();
           submit();
@@ -217,6 +239,11 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
             if (cmdNote) setCmdNote(null);
             refreshQuery(e.target.value, e.target.selectionStart ?? e.target.value.length);
           }}
+          onPaste={(e) => {
+            if (!addFiles || e.clipboardData.files.length === 0) return;
+            e.preventDefault();
+            addFiles([...e.clipboardData.files]);
+          }}
           onKeyDown={onKeyDown}
           onKeyUp={(e) => {
             if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
@@ -228,6 +255,7 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
           onBlur={() => setQuery(null)}
         />
         <div className="composer-actions">
+          {buttons}
           {running && (
             <button type="button" className="btn btn-stop" onClick={stop} disabled={stopping} aria-describedby={waitingGrokBots.length > 0 ? noteId : undefined}>
               <span className="stop-square" aria-hidden="true" />
@@ -237,7 +265,7 @@ export function Composer({ agents, disabled, disabledReason, placeholder, runnin
           <button
             type="submit"
             className="btn btn-primary btn-send"
-            disabled={disabled || !text.trim()}
+            disabled={!canSend}
             aria-label={command.kind === 'afk' ? 'Open the away mode dialog' : command.kind === 'unknown' ? 'Not sent: unknown command' : 'Send message'}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">

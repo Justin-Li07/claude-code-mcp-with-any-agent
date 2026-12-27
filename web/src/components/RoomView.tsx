@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { AfkSession, Agent, Room, Task, Usage } from '../api/types';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { AfkSession, Agent, Message, Room, Task, Usage } from '../api/types';
 import type { RoomController } from '../state/roomController';
 import { go, useAppState, useRoomController, useServices, useStore } from '../state/hooks';
 import { isRunning, roomAgents, waitingGrokBots } from '../state/roomState';
@@ -17,6 +17,7 @@ import { Modal } from './Modal';
 import { RoomTeams, TeamPanel } from '../features/teams';
 import { isTeamEnded } from '../state/teams';
 import { NO_REPLY_WITHOUT_WEB } from '../features/rooms/RoomForm';
+import { AboveComposer, ComposerButtons, OpenFeatures, useOpenFeatures } from '../features/slots';
 import { SafeName } from '../lib/safeText';
 
 export interface SidePanelProps {
@@ -38,7 +39,9 @@ interface Props {
 export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderSidePanel }: Props) {
   const ctl = useRoomController(roomId);
   const s = useStore(ctl.store);
-  const [panelOpen, setPanelOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1100);
+  const features = useOpenFeatures(ctl);
+  /** 'details', the name of a feature with a panel, or null when closed. */
+  const [panel, setPanel] = useState<string | null>(() => (typeof window !== 'undefined' && window.innerWidth >= 1100 ? 'details' : null));
   // Phase 3: the start dialog (from /afk or the AFK button) and an open report.
   const [afkDialog, setAfkDialog] = useState<{ goal: string } | null>(null);
   const afkResolve = useRef<((started: boolean) => void) | null>(null);
@@ -59,6 +62,12 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
     setAfkDialog(null);
   };
   useEffect(() => () => afkResolve.current?.(false), []);
+
+  const writing = useMemo(() => {
+    const out: Record<string, Message> = {};
+    for (const m of s.messages) if (m.status === 'streaming' && m.author.kind === 'agent' && m.author.id) out[m.author.id] = m;
+    return out;
+  }, [s.messages]);
 
   if (s.deleted) {
     return (
@@ -116,8 +125,16 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
 
   const side: SidePanelProps = { room, agents: s.agents, tasks: s.tasks, usage: s.usage, controller: ctl };
 
+  const panels = features.filter((o) => o.feature.panel && (o.feature.panel.show?.(room) ?? true));
+  const shownPanel = panels.find((o) => o.feature.name === panel);
+  const panelOpen = panel === 'details' || !!shownPanel;
+  const panelTitle = shownPanel?.feature.panel?.label ?? 'Room details';
+  const PanelBody = shownPanel?.feature.panel?.Component;
+  const toggle = (name: string) => setPanel((p) => (p === name ? null : name));
+
   return (
-    <main className={`room ${panelOpen ? 'with-panel' : ''}`} aria-labelledby="room-title">
+    <OpenFeatures.Provider value={features}>
+    <main className={`room ${panelOpen ? 'with-panel' : ''}`} data-panel={panelOpen ? panel : undefined} aria-labelledby="room-title">
       <header className="room-header">
         <div className="room-title-row">
           <h1 id="room-title" className="room-title">
@@ -144,7 +161,12 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
                 AFK<span className="sr-only">: start away mode</span>
               </button>
             )}
-            <button type="button" className="btn btn-ghost btn-sm" aria-expanded={panelOpen} aria-controls="room-panel" onClick={() => setPanelOpen((o) => !o)}>
+            {panels.map(({ feature: f }) => (
+              <button key={f.name} type="button" className="btn btn-ghost btn-sm" aria-expanded={shownPanel?.feature === f} aria-controls="room-panel" onClick={() => toggle(f.name)}>
+                {f.panel!.label}
+              </button>
+            ))}
+            <button type="button" className="btn btn-ghost btn-sm" aria-expanded={panel === 'details'} aria-controls="room-panel" onClick={() => toggle('details')}>
               Details
             </button>
             {onOpenSettings && (
@@ -157,7 +179,7 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
         <p className="room-path" title={room.projectPath ?? undefined}>
           {room.projectPath ?? 'No project folder: agents work in a separate empty folder made for this room.'}
         </p>
-        <AgentStrip agents={agents} roomId={room.id} />
+        <AgentStrip agents={agents} roomId={room.id} writing={writing} />
         {room.team && <TeamPanel room={room as typeof room & { team: NonNullable<typeof room.team> }} />}
       </header>
 
@@ -216,26 +238,30 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
         </div>
       )}
 
+      <AboveComposer room={room} agents={s.agents} />
       <Composer
         agents={agents}
         running={busy}
         waitingGrokBots={grokBots}
         disabled={(offline && !s.loaded) || teamEnded}
         disabledReason={teamEnded ? `This team has ${room.team!.status} and cannot be restarted.` : 'Waiting for the connection…'}
-        onSend={(t) => void ctl.send(t)}
+        onSend={(t, extras) => void ctl.send(t, undefined, extras)}
+        buttons={<ComposerButtons room={room} disabled={(offline && !s.loaded) || teamEnded} />}
         onStop={() => ctl.stop()}
         onAfkCommand={openAfk}
       />
 
       {panelOpen && (
-        <aside id="room-panel" className="room-panel" aria-label="Room details">
+        <aside id="room-panel" className="room-panel" aria-label={panelTitle}>
           <div className="room-panel-head">
-            <h2 className="panel-title">Room details</h2>
-            <button type="button" className="btn btn-ghost btn-sm panel-close" onClick={() => setPanelOpen(false)} aria-label="Close room details">
+            <h2 className="panel-title">{panelTitle}</h2>
+            <button type="button" className="btn btn-ghost btn-sm panel-close" onClick={() => setPanel(null)} aria-label={`Close ${panelTitle.toLowerCase()}`}>
               ✕
             </button>
           </div>
-          {renderSidePanel ? (
+          {shownPanel && PanelBody ? (
+            <PanelBody part={shownPanel.part} room={room} agents={s.agents} />
+          ) : renderSidePanel ? (
             renderSidePanel(side)
           ) : (
             <div className="room-panel-body">
@@ -270,6 +296,7 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
       )}
       {reportId && <AfkReportModal controller={ctl} sessionId={reportId} onClose={() => setReportId(null)} />}
     </main>
+    </OpenFeatures.Provider>
   );
 });
 

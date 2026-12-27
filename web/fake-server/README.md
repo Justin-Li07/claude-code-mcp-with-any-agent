@@ -33,6 +33,12 @@ npm run dev:fake      # fake hub + Vite on http://127.0.0.1:5173
 - `grok-bot` answers all at once, after the delay, as one delta at offset 0. Stop expires its turn token, so the late reply is rejected and logged as `grokbot reply rejected: invalid_turn`. Webhook keys and URLs are accepted but never returned, sent in events or logged. The log has only method, path and status.
 - Turn-taking, `@all`, mentions in code, the 8-turn pause, stop, room deletion (with `room.deleted` then close 4404), agent ids from names and the listed error codes follow the contract. Project paths are checked by shape only (absolute, not a root or system folder); a path containing `does-not-exist` counts as missing.
 
+## Activity, commands, files and changes
+
+Each is a file in `features/`, and `features/feature.ts` says what it can do (see also `../src/features/README.md`). Commands, files and changes are empty until they are built.
+
+**Activity (contract v1.35).** Every seeded reply has a few finished steps, and a Grok Bot's turn has three. Directives, for any local agent: `[mock:steps]` (nine steps over time, one failed, one refused), `[mock:steps 400]` (that many reads, so the 300 limit shows), `[mock:steps hostile]` (names that try to trick the reader) and `[mock:steps messy]` (events out of order, repeated, and for an unknown message). `POST /__fake/activity { off: true }` makes it a hub without this feature. For a reconnect in the middle, use `POST /__fake/drop-sockets`.
+
 ## Phase 2 (contract v1.18)
 
 - **Sign-in** (only with `FAKE_SIGN_IN=1` or `requireSignIn: true`): `/api` except `/api/health` and `/api/session`, and `/ws`, return 401 `not_signed_in` (a refused upgrade for `/ws`) without a session. `POST /api/session { code }` returns 200 `{ sessionToken }`; requests send `Authorization: Bearer <token>`, and sockets offer the subprotocols `hub.v1` and `hub-session.<token>` (the server answers `hub.v1`; a socket without `hub.v1` gets 400). There are no cookies. Sessions are kept in memory, so restarting the fake ends them. Codes are single use and last 5 minutes; unknown, used and expired codes all give 401 `invalid_code`. `#code=expired-sign-in-link` is a seeded expired link. Codes and session ids are never logged.

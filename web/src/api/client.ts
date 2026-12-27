@@ -29,6 +29,7 @@ export interface RoomCreate {
   shareToGitHub?: boolean;
   /** Phase 2. Default true. */
   webAccess?: boolean;
+  commands?: Room['commands'];
 }
 /** Also used for a team's room: only the owner can change its access and shareToGitHub. */
 export interface RoomPatch {
@@ -38,6 +39,7 @@ export interface RoomPatch {
   recall?: boolean;
   shareToGitHub?: boolean;
   webAccess?: boolean;
+  commands?: Room['commands'];
 }
 
 /** Phase 3: POST /api/rooms/:id/afk. Settings cannot change after the start. */
@@ -134,6 +136,8 @@ export function createApi(opts: ApiOptions = {}) {
   return {
     /** The one place the session token is kept. */
     session,
+    /** For the routes a feature calls from its own folder (src/features/README.md). `path` starts after /api. */
+    request,
     health: () => request<{ ok: true; version: string }>('GET', '/health'),
     agents: () => request<Agent[]>('GET', '/agents'),
     createAgent: (body: AgentCreate | AgentQuickCreate) => request<Agent>('POST', '/agents', body),
@@ -149,7 +153,7 @@ export function createApi(opts: ApiOptions = {}) {
       p.set('limit', String(q.limit ?? 50));
       return request<Message[]>('GET', `/rooms/${enc(roomId)}/messages?${p}`);
     },
-    sendMessage: (roomId: string, body: { text: string; replyTo?: string }) =>
+    sendMessage: (roomId: string, body: { text: string; replyTo?: string; fileIds?: string[] }) =>
       request<Message>('POST', `/rooms/${enc(roomId)}/messages`, body),
     stop: (roomId: string) => request<void>('POST', `/rooms/${enc(roomId)}/stop`),
     tasks: (roomId: string) => request<Task[]>('GET', `/rooms/${enc(roomId)}/tasks`),

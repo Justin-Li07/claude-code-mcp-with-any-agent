@@ -7,6 +7,8 @@ import { extname, join, normalize, resolve, sep } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { HubEvent } from '../src/api/types';
+import { FAKE_FEATURES } from './features';
+import type { FakeRoute } from './features/feature';
 import { FakeHub, HubError, type EventScope, type HubOptions } from './hub';
 
 export const CLOSE_ROOM_GONE = 4404;
@@ -73,6 +75,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
   const host = options.host ?? '127.0.0.1';
   const log = options.log ?? ((line: string) => console.log(line));
   const hub = new FakeHub({ ...options, log });
+  for (const make of FAKE_FEATURES) hub.addFeature(make);
   const controls = options.controls ?? true;
   const clients = new Map<WebSocket, Client>();
   const upgrades = new Map<string, number>();
@@ -149,14 +152,8 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     });
   }
 
-  type Handler = (
-    m: RegExpExecArray,
-    body: Record<string, unknown>,
-    q: URLSearchParams,
-    res: ServerResponse,
-    req: IncomingMessage,
-  ) => [number, unknown?] | Promise<[number, unknown?]>;
-  const routes: [string, RegExp, Handler][] = [
+  const routes: FakeRoute[] = [
+    ...hub.features.flatMap((f) => f.routes ?? []),
     ['GET', /^\/api\/health$/, () => [200, { ok: true, version: 'fake-1.6.0' }]],
     ['GET', /^\/api\/agents$/, () => [200, hub.listAgents()]],
     ['POST', /^\/api\/agents$/, (_m, b) => [200, hub.createAgent(b)]],
@@ -235,7 +232,8 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     ['POST', /^\/api\/grokbot\/pending\/([^/]+)\/allow$/, (m, b) => [201, hub.pairing.allow(dec(m[1]), b.name)]],
     ['DELETE', /^\/api\/grokbot\/pending\/([^/]+)$/, (m) => (hub.pairing.refuse(dec(m[1])), [204])],
   ];
-  const controlRoutes: [string, RegExp, Handler][] = [
+  const controlRoutes: FakeRoute[] = [
+    ...hub.features.flatMap((f) => f.controls ?? []),
     ['POST', /^\/__fake\/drop-sockets$/, (_m, b) => [200, { dropped: dropSockets(b.roomId as string | null | undefined) }]],
     ['POST', /^\/__fake\/fail-next$/, (_m, b) => (failNext(b as unknown as FailRule), [204])],
     ['POST', /^\/__fake\/lose-deltas$/, (_m, b) => (hub.loseNextDeltas(Number(b.count ?? 1)), [204])],
@@ -341,18 +339,29 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     const path = url.pathname;
     const isApi = path.startsWith('/api/') || path === '/api';
     const isControl = controls && path.startsWith('/__fake/');
+    // Outside /api an address may hold a ticket, which is a key: only the first part of it is logged.
+    const loggedPath = isApi || isControl ? path : `/${path.split('/')[1]}/…`;
     let status = 500;
-    if (!isApi && !isControl && options.staticDir && (method === 'GET' || method === 'HEAD')) {
+    const raw = hub.features.find((f) => f.raw?.path.test(path))?.raw;
+    if (!raw && !isApi && !isControl && options.staticDir && (method === 'GET' || method === 'HEAD')) {
       status = await serveStatic(options.staticDir, path, res, contentSecurityPolicy(port));
       log(`${method} ${path} ${status}`);
       return;
     }
     try {
-      if (!isApi && !isControl) throw new HubError(404, 'not_found', 'Not found');
+      if (!raw && !isApi && !isControl) throw new HubError(404, 'not_found', 'Not found');
       const bad = headerCheck(req);
       if (bad) throw bad;
+      if (raw) {
+        if (isApi && needsSession(path) && !hub.hasSession(sessionOf(req))) throw new HubError(401, 'not_signed_in', 'Sign in with the link the hub opened');
+        const injected = takeFailure(method, path);
+        if (injected) throw injected;
+        await raw.handle(req, res, url);
+        log(`${method} ${loggedPath} ${res.statusCode}`);
+        return;
+      }
       const table = isApi ? routes : controlRoutes;
-      let matched: [Handler, RegExpExecArray] | null = null;
+      let matched: [FakeRoute[2], RegExpExecArray] | null = null;
       let pathKnown = false;
       for (const [m, re, h] of table) {
         const r = re.exec(path);
@@ -382,10 +391,11 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
       const e = err instanceof HubError ? err : new HubError(500, 'internal', 'Internal error in the fake server');
       if (!(err instanceof HubError)) log(`error: ${err instanceof Error ? err.message : String(err)}`);
       status = e.status;
-      sendError(res, e);
+      if (res.headersSent) res.destroy();
+      else sendError(res, e);
     }
     // Only method, path and status: never bodies, so no key or webhook URL is ever logged.
-    if (!path.startsWith('/__fake/state')) log(`${method} ${path} ${status}`);
+    if (!path.startsWith('/__fake/state')) log(`${method} ${loggedPath} ${status}`);
   });
 
   // Answers with hub.v1 only, never with the session subprotocol.
@@ -430,8 +440,8 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
         if (c.roomId === scope.roomId) deliver(ws, e);
         continue;
       }
-      // Room, approval and AFK events go to the app-wide sockets and that room's; notices only app-wide.
-      const isRoomEvent = e.type === 'room.updated' || e.type === 'room.deleted' || e.type === 'approval.updated' || e.type === 'afk.updated';
+      // Room, approval, AFK, command and turn events go to the app-wide sockets and that room's; notices only app-wide.
+      const isRoomEvent = e.type === 'room.updated' || e.type === 'room.deleted' || e.type === 'approval.updated' || e.type === 'afk.updated' || e.type === 'command-request.updated' || e.type === 'turn.ended';
       if (e.type === 'notice') {
         if (c.roomId === null) deliver(ws, e);
       } else if (!isRoomEvent || c.roomId === null || c.roomId === scope.roomId) deliver(ws, e);

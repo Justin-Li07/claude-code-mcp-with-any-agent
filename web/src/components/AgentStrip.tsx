@@ -1,9 +1,10 @@
-import type { Agent } from '../api/types';
+import type { Agent, Message } from '../api/types';
 import { Avatar, PROVIDER_LABEL, StatusDot, statusText } from './AgentAvatar';
+import { AgentNotes } from '../features/slots';
 import { SafeName, isolateName, reveal } from '../lib/safeText';
 
-/** The room's agents with their live status. Unavailable agents show the reason in words. */
-export function AgentStrip({ agents, roomId }: { agents: Agent[]; roomId: string }) {
+/** The room's agents with their live status. `writing`: each agent's reply in progress here. Unavailable agents show the reason in words. */
+export function AgentStrip({ agents, roomId, writing = {} }: { agents: Agent[]; roomId: string; writing?: Record<string, Message> }) {
   if (agents.length === 0) return null;
   return (
     <ul className="agent-strip" aria-label="Agents in this room">
@@ -18,6 +19,7 @@ export function AgentStrip({ agents, roomId }: { agents: Agent[]; roomId: string
             <code className="agent-chip-id">@{a.id}</code>
             <StatusDot agent={a} />
             <span className="sr-only">{st}</span>
+            <AgentNotes agent={a} message={writing[a.id] ?? null} />
           </li>
         );
       })}
