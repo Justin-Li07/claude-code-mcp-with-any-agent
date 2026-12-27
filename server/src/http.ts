@@ -187,6 +187,7 @@ export function createMainHandler(opts: MainHandlerOptions) {
   add('PATCH', '/api/tasks/:id', ({ params, body }) => hub.updateTask(params[0]!, body));
   add('GET', '/api/rooms/:id/usage', ({ params }) => hub.listUsage(params[0]!));
   // Grok Bot code (PROTOCOL: "Grok Bot code: review first, merge after"), for the owner only.
+  add('GET', '/api/bot-commits', () => hub.allBotCommits());
   add('GET', '/api/rooms/:id/bot-commits', ({ params }) => hub.botCommits(params[0]!));
   add('GET', '/api/rooms/:id/bot-commits/:commit/diff', ({ params, url }) => hub.botCommitDiff(params[0]!, params[1]!, url.searchParams.get('file'), url.searchParams.get('page')));
   add('POST', '/api/rooms/:id/bot-commits/accept', async ({ params, body }) => {

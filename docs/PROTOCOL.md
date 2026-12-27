@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.35)
+# Backend/frontend contract (v1.36)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -249,7 +249,7 @@ interface BotCommit {
   files: BotCommitFile[];    // the first 200, those to review first at the top
   totalFiles: number;        // 0 with state in_folder if Git cannot tell
   conflicts: string[];       // file paths, at most 200
-  problem: string | null;    // error code of the last merge that failed, such as uncommitted_changes
+  problem: string | null;    // why the last merge failed, one of the codes below; only with state reviewed
 }
 interface BotCommitFile {
   path: string;
@@ -275,13 +275,29 @@ interface BotCommitPage {
 
 | Method and path | Body | Returns |
 | --- | --- | --- |
+| `GET /api/bot-commits` | | `BotCommit[]`: the lists of all rooms together, oldest first (v1.36) |
 | `GET /api/rooms/:id/bot-commits` | | `BotCommit[]`, oldest first; merged ones are gone from it |
 | `GET /api/rooms/:id/bot-commits/:commit/diff?file=<path>&page=1` | | `BotCommitPage`; without `file`, the list of files |
 | `POST /api/rooms/:id/bot-commits/accept` | `{ commit, confirm: 'accept unreviewed code' }` | 204; only for state `in_folder` |
 
 - Only the browser session reaches these routes. Agents cannot accept anything.
 - `accept` is the owner's deliberate decision to let agents run code nobody reviewed. `commit` is the full hash and `confirm` that exact text; otherwise 400 `confirmation_needed`. The interface shows the commit and its files, says that agents may then run this code on this computer, and sends the text only after the owner confirmed it for that commit. A commit in another state returns 409 `not_in_folder`. It holds for that commit in every room.
-- Event, on the room's socket and the app-wide socket: `{ type: 'bot-commits.updated'; roomId: string; commits: BotCommit[] }`, whenever the room's list changes. After reconnecting, refetch the list for an open room.
+- Event, on the room's socket and the app-wide socket: `{ type: 'bot-commits.updated'; roomId: string; commits: BotCommit[] }`, whenever the room's list changes. After reconnecting, refetch the list for an open room, or `GET /api/bot-commits` for all.
+- A commit that is in several rooms' folders is listed once for each room (v1.36).
+- Joining the `diff` of pages 1 to `pages`, in order and with nothing between, gives exactly the diff text the hub shows for that file. A page can end inside a line, or between the two halves of a character such as an emoji, so join the pages as JavaScript strings before you split lines or encode them. With `truncated`, that text is only the start of the diff (v1.36).
+- Errors of the diff route (v1.36):
+
+  | Status | Code | When |
+  | --- | --- | --- |
+  | 400 | `invalid_request` | `page` is not a whole number from 1 to `pages` |
+  | 404 | `not_found` | the room is unknown; the commit is unknown, or gone from the list because it was merged, replaced, accepted or dropped; or the commit changes no such `file` |
+  | 409 | `diff_unavailable` | the commit is listed, but Git can no longer show it |
+  | 409 | `git_failed`, `git_unavailable`, `timeout` | Git itself failed; trying again may help |
+
+- Values of `problem` (v1.36). After each of them the commit stays `reviewed`, and an agent that calls `merge_bot_branch` again merges it without a new review; only `diff_unavailable` fetches it anew and needs a new review. Show an unknown value as a general failure.
+  - The folder: `uncommitted_changes`, `merge_conflict` (the branch here changed since the fetch), `not_a_directory`, `not_a_team_worktree`, `worktree_redirected`, `unsafe_git_config`.
+  - Timing: `merge_running` (another merge there), `turn_still_running` (a turn there did not end), `room_stopped`.
+  - Git: `no_identity` (Git has no `user.name` or `user.email`), `diff_unavailable` (the fetched copy is gone), `merge_failed`, `git_failed`, `git_unavailable`, `timeout`, `invalid_argument`.
 - Every `path`, `branch`, `conflicts` entry and `diff` is untrusted text from the bot: show it as plain text, never as Markdown or HTML. The hub writes invisible and direction-changing characters in them as `[U+202E]`. Pass a `path` back as `file` exactly as received.
 - The diff is made from Git objects with no filter, text converter or external diff program, and nothing the bot wrote (such as `.gitattributes`) can hide a file's text.
 

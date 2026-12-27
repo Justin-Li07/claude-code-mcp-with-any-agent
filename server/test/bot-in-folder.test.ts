@@ -54,6 +54,10 @@ describe('unreviewed Grok Bot code already in a folder', () => {
     const url = `/api/rooms/${room.id}/bot-commits`;
     const list = (await t.api<BotCommit[]>('GET', url)).body;
     expect(list).toMatchObject([{ roomId: room.id, commit: sha, branch: BRANCH, state: 'in_folder', reviewerId: null, totalFiles: 2 }]);
+    // All rooms together: the clone has it too, the other rooms do not.
+    const all = (await t.api<BotCommit[]>('GET', '/api/bot-commits')).body;
+    expect(all.map((c) => [c.roomId, c.commit, c.state]).sort()).toEqual([room.id, cloned.id].sort().map((id) => [id, sha, 'in_folder']));
+    expect(all).toContainEqual(list[0]);
     expect(list[0]!.files[0]).toEqual({ path: 'package.json', status: 'modified', review: 'package' });
     expect((await t.api<{ diff: string }>('GET', `${url}/${sha}/diff?file=bot.js`)).body.diff).toContain('+console.log("bot")');
     // Accepting takes the full hash and the exact words, and only the owner's browser can do it.

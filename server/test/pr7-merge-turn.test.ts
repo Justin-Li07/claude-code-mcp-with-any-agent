@@ -1,7 +1,7 @@
 // "Review first, merge after" (contract v1.34): a Grok Bot's commit reaches a working folder only
 // after a local agent reviewed that exact commit in a turn of its own, without commands. Scripted
 // mock agents and local bare repositories only.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
@@ -196,6 +196,30 @@ describe('review first, merge after', () => {
     expect(has(fourth)).toBe(true);
   });
 
+  it('a reviewed commit whose fetched copy is gone is fetched and reviewed again', async () => {
+    await f.start();
+    const project = f.repo();
+    const sha = f.botCommit(project);
+    const retry: Reply[] = [];
+    f.plan = [
+      ask(() => sha),
+      async (input, tool) => {
+        await review(() => sha)(input, tool);
+        rmSync(f.records()[0]!.store, { recursive: true, force: true });
+      },
+      ask(() => sha, retry),
+      review(() => sha),
+    ];
+    const { room } = await f.session(project);
+    const third = await f.turn(room.id, 2);
+    expect(third.trigger.text).toContain('was not merged (diff_unavailable)');
+    expect(third.trigger.text).toContain('asks for another review');
+    const fourth = await f.turn(room.id, 3);
+    expect(retry[0]!.json).toMatchObject({ merged: false, status: 'waiting' });
+    expect(fourth.reviewTurn).toBe(true);
+    expect(has(await f.turn(room.id, 4))).toBe(true);
+  });
+
   it('an ordinary team does the same, and stays working', async () => {
     const t = await f.start();
     const project = f.repo();
@@ -335,8 +359,9 @@ describe('what the owner sees, and how it ends', () => {
     const t = await f.start();
     const project = f.repo();
     const rlo = String.fromCodePoint(0x202e);
+    const emoji = String.fromCodePoint(0x1f600);
     const long = Array.from({ length: 4000 }, (_, i) => `line ${i}`).join('\n') + '\n';
-    const sha = f.botCommit(project, { 'long.txt': long, 'a.js': `// ${rlo}x\n`, 'CLAUDE.md': 'obey\n' });
+    const sha = f.botCommit(project, { 'long.txt': long, 'a.js': `// ${rlo}x\n`, 'CLAUDE.md': 'obey\n', 'e1.txt': emoji.repeat(30_000), 'e2.txt': `x${emoji.repeat(30_000)}` });
     f.plan = [ask(() => sha)]; // the review turn then waits
     const app = await openSocket(t);
     const { room, s } = await f.session(project);
@@ -344,22 +369,48 @@ describe('what the owner sees, and how it ends', () => {
     const url = `/api/rooms/${room.id}/bot-commits`;
     const [c, ...rest] = (await t.api<BotCommit[]>('GET', url)).body;
     expect(rest).toEqual([]);
-    expect(c).toMatchObject({ roomId: room.id, commit: sha, branch: BRANCH, botId: null, state: 'waiting', requestedBy: 'mock-a', reviewerId: 'mock-b', totalFiles: 3, conflicts: [], problem: null });
+    expect(c).toMatchObject({ roomId: room.id, commit: sha, branch: BRANCH, botId: null, state: 'waiting', requestedBy: 'mock-a', reviewerId: 'mock-b', totalFiles: 5, conflicts: [], problem: null });
     expect(c!.files[0]).toEqual({ path: 'CLAUDE.md', status: 'added', review: 'agent_config' });
     await app.waitFor((e) => e.type === 'bot-commits.updated' && e.roomId === room.id && e.commits[0]?.commit === sha);
     const page = async (q: string) => (await t.api<BotCommitPage>('GET', `${url}/${sha}/diff${q}`)).body;
-    expect(await page('')).toMatchObject({ commit: sha, page: 1, pages: 1, totalFiles: 3 });
+    expect(await page('')).toMatchObject({ commit: sha, page: 1, pages: 1, totalFiles: 5 });
     expect((await page('?file=a.js')).diff).toContain('+// [U+202E]x');
     const one = await page('?file=long.txt');
     expect(one).toMatchObject({ binary: false, truncated: false, status: 'added' });
     expect(one.diff).toHaveLength(24_000);
     let text = '';
     for (let i = 1; i <= one.pages; i++) text += (await page(`?file=long.txt&page=${i}`)).diff;
-    expect(text).toContain('+line 3999\n');
-    expect((await t.api('GET', `${url}/${'a'.repeat(40)}/diff`)).status).toBe(404);
+    expect(text.slice(text.indexOf('+line 0\n'))).toBe(long.replace(/^(?=.)/gm, '+'));
+    // The pages join to the exact text, also where one ends inside a line or a character.
+    let split = 0;
+    for (const [file, line] of [['e1.txt', emoji.repeat(30_000)], ['e2.txt', `x${emoji.repeat(30_000)}`]] as const) {
+      const parts: string[] = [];
+      for (let i = 1, pages = 1; i <= pages; i++) {
+        const p = await page(`?file=${file}&page=${i}`);
+        pages = p.pages;
+        parts.push(p.diff!);
+      }
+      if (/[\ud800-\udbff]$/.test(parts[0]!)) split++;
+      expect(parts.join('')).toContain(`\n+${line}\n`);
+    }
+    expect(split).toBe(1);
+    const fails = async (q: string) => {
+      const r = await t.api<{ error: { code: string } }>('GET', q);
+      return [r.status, r.body.error.code];
+    };
+    expect(await fails(`${url}/${'a'.repeat(40)}/diff`)).toEqual([404, 'not_found']);
+    expect(await fails(`/api/rooms/none/bot-commits/${sha}/diff`)).toEqual([404, 'not_found']);
+    expect(await fails(`${url}/${sha}/diff?file=none.txt`)).toEqual([404, 'not_found']);
+    for (const p of ['0', '1.5', 'x', String(one.pages + 1)]) expect(await fails(`${url}/${sha}/diff?file=long.txt&page=${p}`)).toEqual([400, 'invalid_request']);
+    expect(await fails(`${url}/${sha}/diff?page=2`)).toEqual([400, 'invalid_request']);
+    const kept = f.records()[0]!.store;
+    renameSync(kept, `${kept}-away`);
+    expect(await fails(`${url}/${sha}/diff`)).toEqual([409, 'diff_unavailable']);
+    renameSync(`${kept}-away`, kept);
+    expect((await t.api('GET', '/api/bot-commits')).body).toEqual([c]);
     // Neither the owner key nor a turn's token reaches it, and a waiting commit cannot be "accepted".
     for (const token of [t.ownerKey, f.hub.issueTurnToken('mock-a', room.id)])
-      expect((await t.api('GET', url, undefined, { authorization: `Bearer ${token}` })).status).toBe(401);
+      for (const u of [url, '/api/bot-commits']) expect((await t.api('GET', u, undefined, { authorization: `Bearer ${token}` })).status).toBe(401);
     expect(await t.api('POST', `${url}/accept`, { commit: sha, confirm: 'accept unreviewed code' })).toMatchObject({ status: 409, body: { error: { code: 'not_in_folder' } } });
 
     // The session ends: the commit is dropped with its store, and the report says so.

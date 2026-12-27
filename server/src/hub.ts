@@ -1085,7 +1085,8 @@ export class Hub extends EventEmitter {
     });
     const known = this.bots.find(room.id, commit);
     const rt = this.runtime(room.id);
-    if (known?.state === 'reviewed') {
+    // With its store gone, a reviewed commit has to be fetched and reviewed again.
+    if (known?.state === 'reviewed' && known.problem !== 'diff_unavailable') {
       if (rt.running?.agentId === agentId) rt.running.mergeAfter = commit;
       return answer(known);
     }
@@ -1219,7 +1220,7 @@ export class Hub extends EventEmitter {
       if (code === 'merge_failed') console.error(`Merge of ${commit}: ${(err as Error).message}`);
       this.bots.save({ ...rec, problem: code });
       this.emitBotCommits(roomId);
-      return this.postSystem(roomId, `The reviewed Grok Bot commit ${commit} was not merged (${code}). Calling merge_bot_branch again with the same branch and commit merges it after that turn, without another review.`);
+      return this.postSystem(roomId, `The reviewed Grok Bot commit ${commit} was not merged (${code}). Calling merge_bot_branch again with the same branch and commit ${code === 'diff_unavailable' ? 'fetches it anew and asks for another review' : 'merges it after that turn, without another review'}.`);
     } finally {
       this.merges.delete(gate);
       open();
@@ -1954,6 +1955,17 @@ export class Hub extends EventEmitter {
         problem: null,
       });
     }
+    return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  /** GET /api/bot-commits: the lists of all rooms, one after the other so Git runs once at a time. */
+  async allBotCommits(): Promise<BotCommit[]> {
+    const unreviewed = this.bots.unreviewed().length > 0;
+    const waiting = new Set(this.bots.waiting().map((r) => r.roomId));
+    const out: BotCommit[] = [];
+    for (const { id } of this.store.listRooms())
+      // A room deleted meanwhile has nothing to list.
+      if ((unreviewed || waiting.has(id)) && this.store.getRoom(id)) out.push(...(await this.botCommits(id)));
     return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
