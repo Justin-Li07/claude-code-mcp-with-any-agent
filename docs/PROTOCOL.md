@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.33)
+# Backend/frontend contract (v1.34)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -216,6 +216,74 @@ One check covers every name that can be set: agent names (create, rename, and th
 - **Names stored before v1.24** are cleaned the same way whenever the API returns them: agents, rooms, a team's `startedBy`, message and note authors, and search results. Reading does not change the stored value; the cleaned name is saved the next time that agent, room or team is saved for another reason. A name that would be empty becomes the agent's id, or `Unnamed room`.
 - **Text that is not a name is never changed.** Approval titles and details, branch names, commit messages, commit authors, file paths, AFK report quotes, notes and messages are returned exactly as written, because the owner must see what is really there. Wherever the interface shows such text (approvals and their diffs, the AFK panel and report), it must show the characters above visibly, for example as `[U+202E]`, and never let them hide text or change its direction. A system message, notice or error from the hub that quotes such text writes them the same way, as `[U+XXXX]`.
 
+## Grok Bot code: review first, merge after (v1.34)
+
+Code from a Grok Bot branch that no local agent has reviewed is never written into a working folder. This replaces the review hold of v1.31 to v1.33.
+
+1. **Request.** A team's or session's local agent calls `merge_bot_branch { roomId?, branch, commit }`. The worktree must have no uncommitted changes. The hub fetches the commit into a store of its own in its data folder, not into the project's repository: no branch, tag, `FETCH_HEAD` or object there names or holds it, so no Git command in the project can check it out, merge or cherry-pick it. From Git objects alone the hub lists the files the merge would change and any conflicts. It records the commit as `waiting`. The tool returns `{ merged: false, status, commit, files, totalFiles, conflicts, reviewerId }`, without the code's text.
+2. **Review turn.** The hub then gives a review turn in the same room to a local agent that can use the hub's tools: another one than the caller if one is available, otherwise the caller. That turn is separate because an agent that reads the code could otherwise write it to a file and run it: it is read-only and has no tool that runs commands, whatever the owner's own CLI settings allow. Only there do `review_diff` and `record_review` work; elsewhere they return `not_in_review`. All other turns keep their normal permissions, since the code is not on disk.
+3. **Merge.** When a review turn that called `record_review` with that exact hash ends, the hub merges that hash, before the room's next turn. It first ends every other local turn working in that folder, and none starts there until the merge is over. A system message gives the result, and the agent that asked gets the next turn if nothing else is queued.
+4. If the merge fails (`problem`), nothing is merged and the commit stays `reviewed`: calling `merge_bot_branch` again with the same branch and commit merges it after that turn, without another review. If a review turn ends without `record_review`, the commit stays `waiting`, and the same call asks for a review again.
+5. A newer commit of the same branch replaces an older one that is not merged yet, and needs its own review. With `conflicts`, the status is `conflict`: no review starts, and the bot has to push a new commit.
+6. Commits not merged when the session or team ends are dropped, and the session's report lists them.
+
+- The hub cannot stop an agent from getting the branch from GitHub itself, if that agent's own permissions allow network Git commands (for example a Claude Code user setting that allows `git fetch`). Agents are told not to.
+- The reviewer's text (`summary`, at most 2,000 characters) is untrusted text for the other agents. The reviewer is told not to put runnable code in it.
+- Errors: `invalid_request`, `branch_moved`, `branch_not_found`, `uncommitted_changes`, `afk_hold`, `not_in_review`, `not_an_agent`, `unreviewed_in_folder` (below), `diff_unavailable` if Git can no longer show the code.
+
+**Code already in the folder.** A room's folder can contain Grok Bot code that nobody reviewed: merged by an earlier version of the hub, or brought in some other way and noticed when `merge_bot_branch` names it (`unreviewed_in_folder`). An agent cannot review it safely there. So no local agent takes a turn in a room whose folder has such a commit in its HEAD or in a merge that is not finished, or when the hub cannot tell. The turn fails with a plain reason. It ends when the commit is no longer in the folder, or when the owner accepts it with the route below. Grok Bots, which work in their own cloud, are not affected.
+
+### Showing it to the owner
+
+```ts
+interface BotCommit {
+  roomId: string;
+  commit: string;            // full hash
+  branch: string;            // chosen by the bot
+  botId: string | null;      // the Grok Bot the branch names (grokbot/<agent id>/...), if there is one
+  state: 'waiting' | 'reviewed' | 'conflict' | 'in_folder'; // in_folder: "Code already in the folder"
+  requestedBy: string | null; // agent id
+  reviewerId: string | null;  // who has, or had, the review turn
+  createdAt: string;
+  files: BotCommitFile[];    // the first 200, those to review first at the top
+  totalFiles: number;        // 0 with state in_folder if Git cannot tell
+  conflicts: string[];       // file paths, at most 200
+  problem: string | null;    // error code of the last merge that failed, such as uncommitted_changes
+}
+interface BotCommitFile {
+  path: string;
+  status: 'added' | 'modified' | 'deleted' | 'type_changed';
+  review: 'agent_config' | 'script' | 'package' | 'ci' | 'git_config' | null; // why to look at it first
+}
+interface BotCommitPage {
+  commit: string;
+  branch: string;
+  page: number;              // from 1
+  pages: number;
+  // without file:
+  files?: BotCommitFile[];   // 200 a page
+  totalFiles?: number;
+  // with file:
+  file?: string;
+  status?: BotCommitFile['status'];
+  diff?: string;             // unified diff text, 24,000 characters a page
+  binary?: boolean;          // the file has binary content
+  truncated?: boolean;       // longer than the hub shows: 2 MB, or 64 KB for binary content
+}
+```
+
+| Method and path | Body | Returns |
+| --- | --- | --- |
+| `GET /api/rooms/:id/bot-commits` | | `BotCommit[]`, oldest first; merged ones are gone from it |
+| `GET /api/rooms/:id/bot-commits/:commit/diff?file=<path>&page=1` | | `BotCommitPage`; without `file`, the list of files |
+| `POST /api/rooms/:id/bot-commits/accept` | `{ commit, confirm: 'accept unreviewed code' }` | 204; only for state `in_folder` |
+
+- Only the browser session reaches these routes. Agents cannot accept anything.
+- `accept` is the owner's deliberate decision to let agents run code nobody reviewed. `commit` is the full hash and `confirm` that exact text; otherwise 400 `confirmation_needed`. The interface shows the commit and its files, says that agents may then run this code on this computer, and sends the text only after the owner confirmed it for that commit. A commit in another state returns 409 `not_in_folder`. It holds for that commit in every room.
+- Event, on the room's socket and the app-wide socket: `{ type: 'bot-commits.updated'; roomId: string; commits: BotCommit[] }`, whenever the room's list changes. After reconnecting, refetch the list for an open room.
+- Every `path`, `branch`, `conflicts` entry and `diff` is untrusted text from the bot: show it as plain text, never as Markdown or HTML. The hub writes invisible and direction-changing characters in them as `[U+202E]`. Pass a `path` back as `file` exactly as received.
+- The diff is made from Git objects with no filter, text converter or external diff program, and nothing the bot wrote (such as `.gitattributes`) can hide a file's text.
+
 ## Messages and rooms
 
 - On startup, messages left `streaming` by a previous run become `failed` with the error `The server restarted`. Queued turns are not kept.
@@ -228,6 +296,7 @@ One check covers every name that can be set: agent names (create, rename, and th
   - Codex treats the folder, and the main checkout of its worktree, as untrusted for the run, so it ignores the project's `.codex/` settings, MCP servers, hooks and rules, even if the owner trusted the project.
   - Gemini CLI has no documented run option that ignores a project's settings. Its turn fails with a plain reason if the project's `.gemini/` folder holds anything but plain settings (sign-in, theme, model), or if a `.env` there sets a variable that can load code, such as `NODE_OPTIONS`.
   - Instruction files such as `AGENTS.md` may still be read as text.
+  - Every CLI the hub starts gets `NoDefaultCurrentDirectoryInExePath=1`, so on Windows a program planted in the project folder, such as a `git.exe`, is not run in place of the real one (v1.34).
 - Web research: local agents may use their CLI's own web search and page reading in any room, through its documented settings. This does not include general network access for commands. What they find is untrusted, and they give links to their sources. An agent misled by untrusted text could put room or file content into an address it opens, so `server/README.md` states that risk. Phase 2 adds `webAccess` to POST and PATCH rooms, so the owner can turn research off for a sensitive project. With it off, Claude and ChatGPT run with their web tools disabled and are told not to research. Gemini, Grok and Grok Bots, whose web search the hub cannot reliably turn off, fail their turn there with a reason saying so. A team takes its parent room's `webAccess`.
 - Handoffs: the message an agent is answering is always included in full, even when older messages are left out. If it is too long for the CLI, the turn fails with a plain reason instead of cutting it silently.
 - In a room with `edit` access, agents save longer research and what they build as files in the project folder and name them in the message, so the next local agent can open them. Grok Bots cannot see those files, so work meant for them goes in the message or through GitHub.
@@ -373,6 +442,7 @@ Turning on, step by step:
 7. Saves the choice (`autoStart`, unless the body says false) and the server URL in the hub's settings, and becomes `waiting`.
 
 - At the next app start, if `autoStart` is on, the hub turns the connection on again by itself, with the same password. If the public address is not the one the last Grok Bot request used, `serverUrlChanged` is true and the app shows a notice: the Server URL in Grok's custom connector must be updated to the new `serverUrl`. It clears when an authorised request arrives on the new address.
+- An ngrok the hub started stops with the app (v1.34), also when the console window is closed or the app's process is killed: a small watcher process of the hub's holds it and ends it when the hub is gone. The hub also records that ngrok's process id, start time and command line. If one is still running at the next start, the hub stops it only when all three match the record and the hub that started it is gone. It never stops any other ngrok.
 - `off` closes the gateway at once, so nothing more reaches the hub, and stops the ngrok process if the hub started it. If the owner started the tunnel, the hub never stops it, and `notice` says that the owner's ngrok window is still open and can be closed. `off` also sets `autoStart` to false; the password is kept.
 - The hub watches the tunnel: if the ngrok process it started exits, or the owner's tunnel disappears from ngrok's local API, the state becomes `failed` with `tunnel_lost` and the gateway closes.
 - The hub stops only the ngrok process it started, and only that one. It never reads or prints ngrok's authtoken or configuration file, and never passes options that change them.
@@ -417,9 +487,9 @@ interface PendingGrokBot {
 | `GET /api/grokbot/invite` | | `GrokBotInvite` (`message` null) |
 | `DELETE /api/grokbot/invite` | | 204, closes the window |
 | `GET /api/grokbot/pending` | | `PendingGrokBot[]` |
-| `POST /api/grokbot/pending/:id/paste` | `{ text }` | 200 `PendingGrokBot`, or 400 `nothing_recognised` |
-| `POST /api/grokbot/pending/:id/allow` | `{ name? }` | 201 `Agent`; 409 `missing_webhook` while `missing` is not empty |
-| `DELETE /api/grokbot/pending/:id` | | 204, the owner said no |
+| `POST /api/grokbot/pending/:id/paste` | `{ text }` | 200 `PendingGrokBot`, or 400 `nothing_recognised`; 409 `allow_in_progress` as below |
+| `POST /api/grokbot/pending/:id/allow` | `{ name? }` | 201 `Agent`; 409 `missing_webhook` while `missing` is not empty; 409 `allow_in_progress` as below |
+| `DELETE /api/grokbot/pending/:id` | | 204, the owner said no; 409 `allow_in_progress` while an Allow of the same bot is being carried out (v1.34) |
 
 - All of these need the owner's browser session. Agents, MCP clients and the owner key cannot reach them.
 - Events on the app-wide socket: `{ type: 'grokbot.invite'; invite: GrokBotInvite }` (opened, used, closed or expired; `message` is always null in events) and `{ type: 'grokbot.pending'; pending: PendingGrokBot }` when a bot asks to join or changes, and `{ type: 'grokbot.pending.deleted'; id: string }` when it is allowed, refused or expires.
@@ -542,10 +612,7 @@ Phase 2 closes a gap: without it, an agent able to run network commands on this 
     - It never force-pushes, giving the branch and URL explicitly so that upstream settings are ignored, and Git hooks do not run.
     - No Git process the hub starts ever waits for a person: terminal prompts, askpass programs and Git Credential Manager windows are off (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, empty `GIT_ASKPASS`, `SSH_ASKPASS` and `core.askPass`, and SSH in batch mode). The owner's own SSH command is kept and batch mode is added to it: the hub uses `GIT_SSH_COMMAND` if set, otherwise the owner's global or system `core.sshCommand`, otherwise `ssh`, and adds `-o BatchMode=yes` for OpenSSH or `-batch` for PuTTY's `plink`; another program of the owner's runs unchanged. `GIT_SSH` is left as it is. A relative program is still refused (see `unsafe_git_config`). Credential helpers stay on, so a stored sign-in still works. A remote that wants a sign-in Git does not have fails at once with `not_signed_in` and plain words naming the host and how to sign in once (for GitHub: `gh auth login`, then `gh auth setup-git`). Reading, fetching from or pushing to a remote stops after 2 minutes with `timeout`. During an AFK session such a failure is listed in the report's `work` section and the session carries on.
     - The team room gets a system message with the commit, the number of files and the team room id, pointing to the approval, where the hub's own file list and diff are. File and branch names stay out of system messages.
-  - `merge_bot_branch { roomId, branch, commit }` fetches a `grokbot/...` branch and merges it into the team branch. `commit` is the full hash the bot named, and the merge is refused if the branch now points elsewhere. On a conflict it undoes the merge and returns an error.
-    - The merged code is untrusted. The hub does not run it, and Git hooks do not run.
-    - It posts the list of changed files, with agent configuration (`review: 'agent_config'`, v1.29: `.claude/`, `.codex/`, `.gemini/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`), scripts, package files, CI workflows and Git configuration listed first, and tells the lead to review those before running anything.
-    - The turn that calls it ends before the merge (v1.30; see "What agents can do" under AFK mode; this holds for ordinary teams too), so the tool's answer may not reach it. The result is a system message in the room. Until the code is reviewed, calling `merge_bot_branch` again with the same branch and commit merges nothing and returns the file list again, with `merged: false`.
+  - `merge_bot_branch { roomId, branch, commit }` asks for a `grokbot/...` branch to be merged into the team branch. `commit` is the full hash the bot named, and the request is refused if the branch now points elsewhere. Nothing is merged before a local agent has reviewed that exact commit: see "Grok Bot code: review first, merge after".
 - The lead is told to use `share_branch`, and wait for approval, before asking a Grok Bot for code work. `shareToGitHub` only lets a team ask; it never replaces approval. Without it, Grok Bots can still discuss and review text, and see the usual warning about code that is not up to date.
 - Bringing a team branch into the project's main branch is always the owner's decision.
 - Deleting a team room removes its worktree only if it has no uncommitted changes; otherwise nothing is deleted and it returns 409 `uncommitted_changes`. Files that Git ignores (such as build output or an ignored `.env`) do not count as changes and are deleted with the worktree; the delete confirmation in the app says so. The branch is kept. Deleting a parent room deletes its team rooms too, and is refused the same way if any of them has uncommitted changes.
@@ -614,7 +681,7 @@ interface AfkReportEntry {
   - 409 `unsafe_git_config` or `worktree_redirected` as for teams.
 - `POST /api/afk/:id/stop` on a session that is not running returns 409 `afk_ended`. 404 `not_found` for an unknown id.
 - These routes accept only the browser session token. The owner key, MCP clients and agents cannot start, change or stop a session, and `/afk` in their messages is plain text. A session's settings cannot be changed after it starts; stop it and start another.
-- `/afk` opens a short confirmation showing the settings, filled in from the room's newest session (`GET /api/rooms/:id/afk`). It says plainly that a command such as `npm test` can run any code the agents write, unattended; that a session can use up the owner's whole subscription allowance; and, for `team-branches`, that the hub cannot check what Grok Bots push. When the room or a team it may start has a Grok Bot, it also says that even with `hold`, each Grok Bot turn sends the room's recent conversation to Grok's cloud; only code and other publishing are held. The hub's start message in the room says the same when the room has a Grok Bot.
+- `/afk` opens a short confirmation showing the settings, filled in from the room's newest session (`GET /api/rooms/:id/afk`). It says plainly that a command such as `npm test` can run any code the agents write, unattended; that a session can use up the owner's whole subscription allowance; and, for `team-branches`, that the hub cannot check what Grok Bots push. When the room or a team it may start has a Grok Bot, it also says that even with `hold`, each Grok Bot turn sends the room's recent conversation to Grok's cloud; only code and other publishing are held. The hub's start message in the room says the same when the room has a Grok Bot. When the owner has any Grok Bot at all, both also say that agents may bring any of the owner's Grok Bots into the teams they start, whether or not it is in this room, and that the team's text then goes to Grok's cloud (v1.34).
 - Event, on the room's socket and the app-wide socket: `{ type: 'afk.updated'; session: AfkSession }`, sent when a session starts, changes (turns, resting agents) or ends. After reconnecting, refetch `GET /api/afk?status=running` (one call for every room) and, for an open room, `GET /api/rooms/:id/afk`.
 - Render `hubReport` entries' `text` as the app's own words and every `quote` visibly as what that agent wrote (for example a quote block under the agent's name). Never join the two, and never render `leadReport` or a `quote` as a heading or list of the hub's own.
 - `Note` gains `lesson: boolean` (see Lessons). `Approval` gains `standing` and `coveredBy` (see Publishing); approvals made before phase 3 have `false` and `null`. No agent tool can set either, and the hub never decides anything from a request's title.
@@ -635,27 +702,22 @@ interface AfkReportEntry {
   - Claude Code gets one `--allowedTools "Bash(<command>)"` rule per command, which matches that exact command only.
   - Codex already runs commands inside its sandbox in `edit` rooms (writes only in the working folder, no network); it gets no extra rule.
   - Gemini CLI and Grok CLI match by prefix or not at all, so they get none.
-- Code from a Grok Bot branch must be reviewed by a local agent before any allowed command runs on it. The hub tracks the commits, not rooms:
-  - Each commit merged by `merge_bot_branch` is recorded as unreviewed, in the hub's database, so the record survives a restart and outlives the session. It is recorded before Git changes a file (v1.32), so a crash or an error during the merge cannot lose it; until the merge is finished, its worktree counts as containing the commit. If the merge fails, the record is removed only when Git shows that nothing of it is left (HEAD without the commit, no merge in progress, no changed files); otherwise it stays, and a system message says that the worktree needs a review.
-  - The hold lasts until a review is recorded, not until the session ends (v1.31). Just before each turn starts, in every room and team, during a session or not, the hub checks whether the HEAD of the folder it works in contains an unreviewed Grok Bot commit, however it got there: merged there, a team branched from a commit that contains it, a team branch merged back, a nested merge, or the owner merging the branch into the project's own checkout. It looks for every recorded commit in whatever repository the folder belongs to, so a second clone that has the commit is held too (v1.33). The same code under another commit hash (a squash, rebase or cherry-pick) is not recognised. If it does, or if the hub cannot tell (for example the worktree cannot be read, or Git fails while looking up the commit), the turn gets no `allowedCommands`, Codex runs there with its read-only sandbox, and the agent is told not to run the code. A room whose folder is in no Git repository, or without a `projectPath`, is never held.
-  - A turn already running got its commands before the merge. So `merge_bot_branch` first fetches and checks everything; then, before Git changes any file (v1.30), the hub ends every local agent's turn working in that worktree, the calling one included, and waits until the turn's CLI and the programs it started are gone. A system message says so, and the same agent gets a new turn that answers that message after the merge. If they are not gone within 30 seconds, or (on Windows) another program still has the worktree as its working folder, nothing is merged: `turn_still_running`. If the room is stopped meanwhile, nothing is merged: `room_stopped`. A team that loses its turn this way is not paused.
-  - While the merge runs, no turn starts in that worktree, and a second merge into it returns `merge_running`. A turn that waited, or whose check was running when a merge began, checks for unreviewed code again before it starts (v1.30).
-  - `record_review` must come from a local agent, not a Grok Bot, during a turn in a room whose folder contains the code, in an AFK session or not (v1.31); a member of a team can review it in the team's room. It clears exactly the unreviewed commits that worktree's HEAD contains at that moment, and returns them as `{ ok: true, commits }`. A later Grok Bot commit needs its own review. With none there it returns `no_review_needed`, and if the worktree cannot be read, `review_unknown`, recording nothing. After the session has ended, its report is not changed; the review is a system message in the room.
-  - The report lists each review and each commit still unreviewed. Modes that skip all permission checks are still never used.
+- Code from a Grok Bot branch is reviewed before it is merged: see "Grok Bot code: review first, merge after" (v1.34). The report lists each review and each commit that was not merged. Modes that skip all permission checks are never used.
 - When something needs the owner, agents record it with `afk_note` (`question`), make a reasonable choice if it is easy to undo, and carry on with other work. A blocked command is recorded with `afk_note` (`blocked`), and the agents try another way.
 
 ### MCP tools during a session
 
-All take an optional `roomId` (default: the turn's room) and work only during a turn in the session's room or one of its teams, except `record_review`, which works in any room whose folder contains unreviewed Grok Bot code (v1.31). Errors: `not_in_afk` if no session is running there, and `not_an_agent` for an MCP client with the owner key, which is never in a turn.
+All take an optional `roomId` (default: the turn's room) and work only during a turn in the session's room or one of its teams, except `record_review` and `review_diff`, which work only in a review turn (v1.34), in an AFK session or an ordinary team. Errors: `not_in_afk` if no session is running there, and `not_an_agent` for an MCP client with the owner key, which is never in a turn.
 
 | Tool | Arguments | Who | Result |
 | --- | --- | --- | --- |
 | `finish_afk` | `{ roomId?, report }` | the lead, in the session's room | the `AfkSession`, status `finished`, with `leadReport` and `hubReport` |
 | `afk_note` | `{ roomId?, kind: 'question' \| 'decision' \| 'blocked', text }` | any agent with the hub's tools | `{ ok: true }` |
 | `record_lesson` | `{ roomId?, text }` | the lead, in the session's room | the `Note` |
-| `record_review` | `{ roomId?, summary }` | a local agent, not a Grok Bot | `{ ok: true, commits: string[] }` |
+| `review_diff` | `{ roomId?, commit?, file?, page? }` | the agent in the review turn | the `BotCommitPage` of the commit under review |
+| `record_review` | `{ roomId?, commit, summary }` | the agent in the review turn | `{ ok: true, commit, merge: 'after_this_turn' }` |
 
-- `report`: 1 to 20,000 characters. `afk_note` text: 1 to 2,000 characters, at most 200 per session (`afk_notes_full`). `record_review` summary: 1 to 5,000 characters; with no merge waiting for review it returns `no_review_needed`.
+- `report`: 1 to 20,000 characters. `afk_note` text: 1 to 2,000 characters, at most 200 per session (`afk_notes_full`). `record_review`: `commit` is the full hash under review (another one returns `not_in_review`), `summary` is 1 to 2,000 characters.
 - `finish_afk` from anyone but the lead returns `not_the_lead`.
 
 ### Debate
