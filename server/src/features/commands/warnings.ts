@@ -33,7 +33,7 @@ function words(command: string): Word[] {
   const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\r?\n|[;|&(){}`<>]|\$\()|([^\s"'`;|&(){}<>]+)/g;
   for (const m of command.matchAll(re)) {
     if (m[3]) {
-      first = true;
+      first = m[3] !== '<' && m[3] !== '>'; // what follows > is a file, not a program
       continue;
     }
     const text = m[1] ?? m[2] ?? m[4] ?? '';

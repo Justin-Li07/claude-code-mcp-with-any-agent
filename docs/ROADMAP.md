@@ -21,7 +21,7 @@ From `docs/PROTOCOL.md`, the READMEs, and the main files of `server/` and `web/`
 | Chat | Rooms, `@mentions`, `@all`, hand-offs between agents, streaming text, stop, an 8-turn pause | Text only: no files, pictures or video |
 | Teams | An agent starts helpers in their own room and Git worktree; up to 4 run at once | Only agents can start one; the owner has no "new task" button |
 | Away mode | Works on a goal alone in its own worktree, with exact allowed commands and a report | Allowed commands exist only here |
-| Commands | Claude can run only commands it counts as harmless, such as `node --version`, in an ordinary room; anything else is refused. Codex can run commands in its own sandbox in `edit` rooms, and nobody is asked | Nothing asks the owner |
+| Commands | Claude runs its own read-only commands, such as `node --version`, and in `edit` rooms file commands inside the project, such as `rm`. Anything else is refused, or put to the owner in rooms with `commands: 'ask'` (built in 2A). Codex can run commands in its own sandbox in `edit` rooms, and nobody is asked | Nothing asks the owner |
 | Changes | A diff exists only for a push that an agent asked for with `share_branch`, in a team or an away session | No view of an ordinary room's changes; no commit button; no pull request |
 | Seeing work | Three dots, then text. `vendors.ts` reads the CLIs' event streams but keeps only the words | Tool calls and changed files are thrown away |
 | Results | Agents name files in their message. Markdown pictures appear only as links | Nothing opens in the chat |
@@ -157,6 +157,8 @@ interface Activity {
 **What a stand-in cannot prove.** That today's real CLIs send these exact fields. Do one short real turn with each, and save the lines as fixtures with personal details removed.
 
 ### Feature 2: commands that ask me first
+
+> 2A is built. [`contract/commands.md`](contract/commands.md) is the contract and replaces what this section says where they differ: a request waits 24 hours, not 10 minutes; the review hold is not part of it; and Claude runs its own read-only commands, and file commands inside the project such as `rm`, without a card.
 
 **Story.** Claude wants to run `ffmpeg -i clip.mov ... short.mp4`. A card shows the exact command, who asks and the folder. I press **Allow once**, **Allow this exact command in this room**, or **No**, with an optional note. Claude carries on in the same turn.
 

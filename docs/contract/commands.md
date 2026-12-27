@@ -63,7 +63,7 @@ Some calls are refused without a card, and Claude is told why: writing files out
 
 ## Waiting
 
-- The agent waits inside its turn, for up to 24 hours. Then the request expires, Claude is told that nobody answered, and the turn goes on. Claude Code's own limit for a tool call is about 28 hours unless a server sets one ([`MCP_TOOL_TIMEOUT`](https://code.claude.com/docs/en/env-vars)); the hub sets its own slightly above 24, and reports progress every 20 seconds so that the connection stays open.
+- The agent waits inside its turn, for up to 24 hours. Then the request expires, Claude is told that nobody answered, and the turn goes on. Claude Code's own limit for a tool call is about 28 hours unless a server sets one ([`MCP_TOOL_TIMEOUT`](https://code.claude.com/docs/en/env-vars)); the hub sets its own slightly above 24, and reports progress every 20 seconds so that the connection stays open. Measured with Claude Code 2.1.358 on 27 December 2026: an answer after 6.5 minutes arrived and the turn went on. A longer wait was not tried.
 - The hub's 30-minute limit for a turn does not count the time a request is open.
 - Meanwhile the turn is running: the room is busy, and other rooms cannot start an `edit` turn in the same folder.
 - A request expires at once when the turn is stopped or ends, the room or the agent is deleted, `commands` is set to `'off'`, or access changes to `read`. An expired request can never be allowed, and the command does not run.
