@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppOptions } from '../src/app.js';
 import type { Agent, Approval, ApprovalDiff, Message, Room } from '../src/types.js';
@@ -42,6 +43,30 @@ async function call(c: Client, name: string, args: Record<string, unknown> = {})
 const room = async (id: string) => (await t!.api<Room[]>('GET', '/api/rooms')).body.find((r) => r.id === id)!;
 
 describe('teams', () => {
+  it('gives each team its leadId, also for a team saved before the field existed', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lead-'));
+    dirs.push(dir);
+    const dbFile = path.join(dir, 'hub.sqlite');
+    await start({ dataDir: dir });
+    const parent = await createRoom(t!);
+    const owner = await connect(t!.ownerKey);
+    const r = await call(owner, 'start_team', { roomId: parent.id, name: 'Led', goal: 'x', members: [{ agentId: 'mock-b' }, { agentId: 'mock-a' }] });
+    expect(r.json.team.leadId).toBe('mock-b');
+    const id = r.json.id as string;
+    await idle(t!, id);
+    expect((await room(id)).team!.leadId).toBe('mock-b');
+    expect((await room(parent.id)).team).toBeNull();
+
+    await clients.pop()!.close();
+    await t!.close();
+    t = undefined;
+    const db = new Database(dbFile);
+    db.prepare("UPDATE rooms SET team = json_remove(team, '$.leadId') WHERE id = ?").run(id);
+    db.close();
+    await start({ dataDir: dir });
+    expect((await room(id)).team!.leadId).toBe('mock-b');
+  });
+
   it('an owner-key client starts a team with a helper, and finishes it with its finishKey', async () => {
     await start();
     const parent = await createRoom(t!, { name: 'Parent' });
@@ -55,7 +80,7 @@ describe('teams', () => {
     expect(r.isError, r.text).toBe(false);
     const team = r.json as Room & { finishKey: string };
     expect(team.finishKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(team.team).toMatchObject({ parentRoomId: parent.id, goal: '[mock:say on it]', startedBy: { id: null, name: 'tester (MCP)' }, branch: null, turnLimit: 8, summary: null });
+    expect(team.team).toMatchObject({ parentRoomId: parent.id, goal: '[mock:say on it]', startedBy: { id: null, name: 'tester (MCP)' }, leadId: 'mock-a', branch: null, turnLimit: 8, summary: null });
     const helper = (await t!.api<Agent[]>('GET', '/api/agents')).body.find((a) => a.name === 'Helper')!;
     expect(helper.teamRoomId).toBe(team.id);
     expect(team.agentIds).toEqual(['mock-a', helper.id]);
@@ -352,7 +377,7 @@ describe('team worktrees and GitHub sharing', () => {
     expect(git(project, 'ls-remote', 'origin', team.team!.branch!).trim().split(/\s+/)[0]).toBe(approval.push!.commit);
     await idle(t!, team.id);
 
-    // A Grok Bot pushed its own branch; the lead merges it at the named commit.
+    // A Grok Bot pushed its own branch; the lead asks to merge it at the named commit.
     const clone = path.join(path.dirname(bare), 'bot');
     git(path.dirname(bare), 'clone', '-q', '-b', team.team!.branch!, bare, clone);
     git(clone, 'checkout', '-q', '-b', 'grokbot/bot-a/style');
@@ -365,7 +390,10 @@ describe('team worktrees and GitHub sharing', () => {
     const merged = await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot-a/style', commit: botCommit });
     expect(merged.isError, merged.text).toBe(false);
     expect(merged.json.files).toEqual([{ path: 'package.json', status: 'added', review: 'package' }]);
-    expect((await messages(t!, team.id)).some((m: Message) => m.author.kind === 'system' && /1 changed file\. .*\n1 of them need review/.test(m.text))).toBe(true);
+    expect(merged.json).toMatchObject({ merged: false, status: 'waiting', totalFiles: 1 }); // the review comes first: pr7-merge-turn.test.ts
+    expect((await messages(t!, team.id)).some((m: Message) => m.author.kind === 'system' && /waits for a review: 1 changed file, 1 of them to look at first\./.test(m.text))).toBe(true);
+    await idle(t!, team.id);
+    expect(existsSync(path.join(wt, 'package.json'))).toBe(false);
     expect((await messages(t!, team.id)).some((m: Message) => m.author.kind === 'system' && /package\.json|grokbot\//.test(m.text))).toBe(false);
 
     // Uncommitted work in a team worktree blocks deleting the parent; nothing is deleted.

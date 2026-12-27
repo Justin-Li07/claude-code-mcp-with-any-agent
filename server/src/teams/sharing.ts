@@ -6,7 +6,9 @@
  * - `commitTeamWorktree` commits a team worktree's non-ignored changes after that check.
  * - `diffAgainstRemote` is the hub's own diff of a commit against what the remote has.
  * - `pushTeamCommit` pushes one exact commit to `refs/heads/team/...`, never forcing.
- * - `mergeBotBranch` fetches a `grokbot/...` branch, checks its hash and merges it.
+ * - `fetchBotCommit` fetches a `grokbot/...` commit into a store of its own and lists what it changes.
+ * - `botCommitDiff` shows one file of it for the review.
+ * - `mergeReviewedCommit` merges that exact commit once a local agent reviewed it.
  *
  * No approval logic lives here; the caller decides when each step may run.
  * Git always runs with an argument array, no shell, and hooks disabled, against
@@ -16,11 +18,13 @@
  * team worktree, its branch and the given remote branch. URLs in results and errors never carry
  * credentials, and secret findings never include the secret.
  */
+import { showInvisible as vis } from '../names.js';
 import { spawn } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findUnsafeGitConfig, gitInvocation, teamGitDirsProblem, unsafeConfigMessage, type TeamGitDirs } from './worktrees.js';
+import { killTree } from '../spawn.js';
+import { findUnsafeGitConfig, gitInvocation, hubGitCwd, looksLikeMissingSignIn, notSignedInMessage, teamGitDirsProblem, unsafeConfigMessage, type TeamGitDirs, mergeHeads } from './worktrees.js';
 
 // ---------------------------------------------------------------------------
 // Errors and public types
@@ -41,6 +45,7 @@ export type TeamSharingErrorCode =
   | 'remote_not_found'
   | 'not_github'
   | 'commit_not_found'
+  | 'diff_unavailable'
   | 'branch_not_found'
   | 'branch_moved'
   | 'would_need_force'
@@ -50,6 +55,7 @@ export type TeamSharingErrorCode =
   | 'fetch_failed'
   | 'push_failed'
   | 'timeout'
+  | 'not_signed_in'
   | 'git_unavailable'
   | 'git_failed';
 
@@ -91,6 +97,8 @@ export interface CommitResult {
 }
 
 export interface RemoteTarget {
+  /** Called right before `git push` starts; throwing stops the push with nothing sent. */
+  beforePush?: () => void;
   /** The team's recorded Git folders. */
   git: TeamGitDirs;
   /** Name of a configured remote, such as `origin`. Its URL is used directly. */
@@ -148,7 +156,7 @@ export interface PushResult {
   scannedCommits: number;
 }
 
-export interface MergeTarget {
+export interface BotCommitTarget {
   /** The team's recorded Git folders. */
   git: TeamGitDirs;
   remote: string;
@@ -156,10 +164,45 @@ export interface MergeTarget {
   branch: string;
   /** Full hash the bot named. */
   commit: string;
+  /**
+   * Folder for the commit's objects, outside the project's repository. Until the review no branch,
+   * tag, FETCH_HEAD or object in the project names or holds the commit.
+   */
+  store: string;
   requireGitHub?: boolean;
 }
 
-export type ReviewCategory = 'script' | 'package' | 'ci' | 'git_config';
+/** What to read of a fetched commit: the difference between two objects, in the project's repository or the store. */
+export interface BotCommitRange {
+  git: TeamGitDirs;
+  /** Null for a commit that is already in the project's repository. */
+  store: string | null;
+  /** The worktree's commit. */
+  from: string;
+  /** What the merge would leave: a tree in the store; with conflicts, the bot's own commit. */
+  to: string;
+}
+
+export interface FetchedBotCommit extends BotCommitRange {
+  store: string;
+  files: MergedFile[];
+  /** Files the merge cannot settle by itself. */
+  conflicts: string[];
+}
+
+export interface ReviewedMergeTarget {
+  git: TeamGitDirs;
+  branch: string;
+  commit: string;
+  store: string;
+  /**
+   * Called when everything is ready, before anything of the commit enters the project. The hub ends
+   * the turns in the worktree here. If it throws, nothing is merged.
+   */
+  beforeMerge?: () => Promise<void>;
+}
+
+export type ReviewCategory = 'agent_config' | 'script' | 'package' | 'ci' | 'git_config';
 
 export interface MergedFile extends FileChange {
   /** Set for files to review before running anything; these are listed first. */
@@ -173,16 +216,16 @@ export interface MergeResult {
   /** Team branch commit before and after the merge. */
   before: string;
   after: string;
-  remoteUrl: string;
-  /** Changed files, with scripts, package files, CI workflows and Git configuration first. */
-  files: MergedFile[];
 }
 
 export const MAX_PATCH_BYTES = 2 * 1024 * 1024;
 export const MAX_SCANNED_COMMITS = 2000;
 const MAX_SCANNED_BLOB_BYTES = 2 * 1024 * 1024;
 const MAX_MESSAGE_LENGTH = 10_000;
-const NETWORK_TIMEOUT_MS = 120_000;
+/** Time limit for a command that reaches a remote (ls-remote, fetch, push). */
+export const NETWORK_TIMEOUT_MS = 120_000;
+/** The limit in use; tests lower it. */
+export const gitNetworkLimit = { ms: NETWORK_TIMEOUT_MS };
 const LOCAL_TIMEOUT_MS = 120_000;
 const SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const REMOTE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -206,6 +249,14 @@ interface RunOptions {
   env?: Record<string, string>;
   input?: string;
   timeoutMs?: number;
+  /** For commands that reach a remote: its URL, for plain sign-in and time-limit errors. */
+  remoteUrl?: string;
+  /** What did not happen, for the sign-in error, such as "nothing was pushed". */
+  remoteWhat?: string;
+  /** Keep at most about this much of the output; the rest is read and dropped. */
+  maxBytes?: number;
+  /** Commands that need no files (reading, fetching from and pushing to a remote) get no work tree. */
+  noWorkTree?: boolean;
 }
 
 interface RunResult {
@@ -215,10 +266,12 @@ interface RunResult {
 }
 
 async function run(t: TeamGitDirs, args: string[], options: RunOptions = {}): Promise<RunResult> {
-  const invocation = await gitInvocation(args, options.env, t);
+  const invocation = await gitInvocation(args, options.env, options.noWorkTree ? { gitDir: t.gitDir, commonDir: t.commonDir } : t);
+  // Git starts in an empty folder of the hub's own, never in the worktree, where agents write.
+  const cwd = await hubGitCwd();
   return new Promise((resolve, reject) => {
     const child = spawn('git', invocation.args, {
-      cwd: t.root,
+      cwd,
       env: invocation.env,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -226,13 +279,26 @@ async function run(t: TeamGitDirs, args: string[], options: RunOptions = {}): Pr
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let timedOut = false;
+    let settled = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill();
+      // Git's helper processes (such as git-remote-https) hold the pipes open, so the whole
+      // tree is stopped and the call ends now instead of waiting for them to close.
+      killTree(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      finish(null);
     }, options.timeoutMs ?? LOCAL_TIMEOUT_MS);
-    child.stdout.on('data', (d: Buffer) => out.push(d));
+    let kept = 0;
+    child.stdout.on('data', (d: Buffer) => {
+      if (options.maxBytes !== undefined && kept >= options.maxBytes) return;
+      kept += d.length;
+      out.push(d);
+    });
     child.stderr.on('data', (d: Buffer) => err.push(d));
     child.on('error', (error: NodeJS.ErrnoException) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       reject(
         error.code === 'ENOENT'
@@ -240,14 +306,29 @@ async function run(t: TeamGitDirs, args: string[], options: RunOptions = {}): Pr
           : new TeamSharingError('git_failed', `Could not run git: ${error.message}`),
       );
     });
-    child.on('close', (code) => {
+    child.on('close', (code) => finish(code));
+    function finish(code: number | null): void {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       if (timedOut) {
-        reject(new TeamSharingError('timeout', `git ${args[0] ?? ''} took too long and was stopped.`));
+        const limit = Math.round((options.timeoutMs ?? LOCAL_TIMEOUT_MS) / 1000);
+        reject(
+          new TeamSharingError(
+            'timeout',
+            options.remoteUrl
+              ? `Git took longer than ${limit} seconds to reach the remote and was stopped. Check the connection, and that Git is signed in to that host (for GitHub: \`gh auth login\`, then \`gh auth setup-git\`).`
+              : `git ${args[0] ?? ''} took longer than ${limit} seconds and was stopped.`,
+          ),
+        );
+        return;
+      }
+      if (code !== 0 && options.remoteUrl && looksLikeMissingSignIn(Buffer.concat(err).toString('utf8'))) {
+        reject(new TeamSharingError('not_signed_in', notSignedInMessage(options.remoteUrl, options.remoteWhat ?? 'Git could not reach the remote')));
         return;
       }
       resolve({ code: code ?? 1, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString('utf8') });
-    });
+    }
     child.stdin.on('error', () => undefined);
     child.stdin.end(options.input ?? '');
   });
@@ -405,10 +486,10 @@ async function requireTeamWorktree(t: TeamGitDirs, expectedBranch?: string): Pro
   const branch = lines(branchResult.stdout.toString('utf8'))[0];
   if (expectedBranch !== undefined) {
     if (branchResult.code !== 0 || !branch) {
-      throw new TeamSharingError('wrong_branch', `The worktree is on a detached commit, not on the team's branch ${expectedBranch}. Switch back to ${expectedBranch}; nothing was committed.`);
+      throw new TeamSharingError('wrong_branch', `The worktree is on a detached commit, not on the team's branch ${vis(expectedBranch)}. Switch back to ${vis(expectedBranch)}; nothing was committed.`);
     }
     if (branch !== expectedBranch) {
-      throw new TeamSharingError('wrong_branch', `The worktree is on ${branch}, not on the team's branch ${expectedBranch}. Switch back to ${expectedBranch}; nothing was committed.`);
+      throw new TeamSharingError('wrong_branch', `The worktree is on ${vis(branch)}, not on the team's branch ${vis(expectedBranch)}. Switch back to ${vis(expectedBranch)}; nothing was committed.`);
     }
   }
   if (branchResult.code !== 0 || !branch || !branch.startsWith('team/')) {
@@ -669,7 +750,7 @@ export async function commitTeamWorktree(options: { git: TeamGitDirs; message: s
     if (findings.length > 0) {
       throw new TeamSharingError(
         'secrets_found',
-        `Nothing was committed: ${findings.length} file(s) may contain secrets: ${findings.map((f) => f.file).join(', ')}.`,
+        `Nothing was committed: ${findings.length} file(s) may contain secrets: ${findings.map((f) => vis(f.file)).join(', ')}.`,
         { findings },
       );
     }
@@ -712,7 +793,7 @@ interface RemoteState {
 }
 
 async function readRemoteState(cwd: TeamGitDirs, url: string): Promise<RemoteState> {
-  const result = await run(cwd, ['ls-remote', '--quiet', '--', url, 'HEAD', 'refs/heads/*'], { timeoutMs: NETWORK_TIMEOUT_MS });
+  const result = await run(cwd, ['ls-remote', '--quiet', '--', url, 'HEAD', 'refs/heads/*'], { timeoutMs: gitNetworkLimit.ms, remoteUrl: url, remoteWhat: 'the hub could not read the remote', noWorkTree: true });
   if (result.code !== 0) {
     throw new TeamSharingError('fetch_failed', `Could not read the remote ${url}: ${result.stderr.trim()}`, {
       stderr: redactCredentials(result.stderr.trim()),
@@ -740,8 +821,13 @@ async function readRemoteState(cwd: TeamGitDirs, url: string): Promise<RemoteSta
   return { url, heads, defaultHead, localTips };
 }
 
+/** Whether the repository has the commit. Throws on a Git error, which is not the same as "no". */
 async function hasCommit(cwd: TeamGitDirs, sha: string): Promise<boolean> {
-  return (await run(cwd, ['cat-file', '-e', `${sha}^{commit}`])).code === 0;
+  const result = await run(cwd, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]);
+  if (result.code === 0) return true;
+  // A commit that is not there gives exit code 1 and no message.
+  if (result.code === 1 && result.stderr.trim() === '') return false;
+  throw new TeamSharingError('git_failed', `Git could not look up commit ${sha}: ${result.stderr.trim()}`);
 }
 
 async function requireCommit(cwd: TeamGitDirs, sha: string): Promise<void> {
@@ -751,18 +837,36 @@ async function requireCommit(cwd: TeamGitDirs, sha: string): Promise<void> {
 }
 
 /** Fetches a remote branch's objects without creating or moving any local ref. */
-async function fetchObjects(cwd: TeamGitDirs, url: string, branch: string): Promise<void> {
+/** One entry for GIT_ALTERNATE_OBJECT_DIRECTORIES, quoted so that no character in it splits it. */
+function alternate(dir: string): string {
+  return `"${path.resolve(dir).replace(/\\/g, '/').replace(/"/g, '\\"')}"`;
+}
+
+/** Git reads the project's objects but writes new ones only into the store. */
+function storeOnly(t: TeamGitDirs, store: string): Record<string, string> {
+  return { GIT_OBJECT_DIRECTORY: store, GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate(path.join(t.commonDir, 'objects')) };
+}
+
+/** For commands that only read: the store beside the project's own objects. Nothing missing is fetched. */
+function withStore(store: string | null): RunOptions {
+  if (!store) return { noWorkTree: true, env: { GIT_NO_LAZY_FETCH: '1' } };
+  return { noWorkTree: true, env: { GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate(store), GIT_NO_LAZY_FETCH: '1' } };
+}
+
+async function fetchObjects(cwd: TeamGitDirs, url: string, branch: string, store?: string): Promise<void> {
   const result = await run(
     cwd,
     [
       '-c', 'fetch.fsckObjects=true',
+      '-c', 'gc.auto=0',
+      '-c', 'maintenance.auto=false',
       'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--no-prune',
       '--', url, `refs/heads/${branch}`,
     ],
-    { timeoutMs: NETWORK_TIMEOUT_MS },
+    { timeoutMs: gitNetworkLimit.ms, remoteUrl: url, remoteWhat: 'nothing was fetched', noWorkTree: true, ...(store ? { env: storeOnly(cwd, store) } : {}) },
   );
   if (result.code !== 0) {
-    throw new TeamSharingError('fetch_failed', `Could not fetch ${branch} from ${url}: ${result.stderr.trim()}`, {
+    throw new TeamSharingError('fetch_failed', `Could not fetch ${vis(branch)} from ${url}: ${result.stderr.trim()}`, {
       stderr: redactCredentials(result.stderr.trim()),
     });
   }
@@ -812,7 +916,7 @@ async function planPush(target: RemoteTarget): Promise<PushPlan> {
     if (!(await hasCommit(root, remoteTip))) {
       await fetchObjects(root, url, branch);
       if (!(await hasCommit(root, remoteTip))) {
-        throw new TeamSharingError('branch_moved', `The remote branch ${branch} moved while it was being read. Try again.`);
+        throw new TeamSharingError('branch_moved', `The remote branch ${vis(branch)} moved while it was being read. Try again.`);
       }
       state.localTips.push(remoteTip);
     }
@@ -935,12 +1039,14 @@ export async function pushTeamCommit(target: RemoteTarget): Promise<PushResult> 
     throw new TeamSharingError(
       'secrets_found',
       `Nothing was pushed: ${scan.findings.length} file(s) in the commits to push may contain secrets: ${[
-        ...new Set(scan.findings.map((f) => f.file)),
+        ...new Set(scan.findings.map((f) => vis(f.file))),
       ].join(', ')}.`,
       { findings: scan.findings },
     );
   }
 
+  // A last check by the caller, such as whether the AFK session that allowed this push still runs.
+  target.beforePush?.();
   const result = await run(
     plan.wtRoot,
     [
@@ -951,7 +1057,7 @@ export async function pushTeamCommit(target: RemoteTarget): Promise<PushResult> 
       'push', '--porcelain', '--no-verify', '--no-follow-tags', '--no-signed', '--recurse-submodules=no', '--no-atomic',
       '--', plan.url, `${target.commit}:refs/heads/${target.branch}`,
     ],
-    { timeoutMs: NETWORK_TIMEOUT_MS },
+    { timeoutMs: gitNetworkLimit.ms, remoteUrl: plan.url, remoteWhat: 'nothing was pushed', noWorkTree: true },
   );
   if (result.code !== 0) {
     const output = `${result.stdout.toString('utf8')}\n${result.stderr}`;
@@ -968,16 +1074,91 @@ export async function pushTeamCommit(target: RemoteTarget): Promise<PushResult> 
   return { ...base, pushed: true, created: plan.remoteTip === null, scannedCommits: scan.count };
 }
 
-// ---------------------------------------------------------------------------
-// mergeBotBranch
+/**
+ * Which of `commits` the worktree's HEAD contains, however they got there (a merge, a branch
+ * started from them, a branch merged back). A commit missing from the repository is not
+ * contained. Throws if the answer cannot be found, so the caller can hold.
+ */
+export async function headContains(t: TeamGitDirs, commits: string[]): Promise<string[]> {
+  const root = await requireTeamGit(t);
+  const found: string[] = [];
+  for (const c of commits) {
+    const sha = requireSha(c, 'commit');
+    if (!(await hasCommit(root, sha))) continue;
+    for (const tip of ['HEAD', ...(await mergeHeads(root.gitDir))])
+      if (await isAncestor(root, sha, tip)) {
+        found.push(sha);
+        break;
+      }
+  }
+  return found;
+}
 
-const CATEGORY_ORDER: ReviewCategory[] = ['script', 'package', 'ci', 'git_config'];
+/** The commit two histories split at, or null. */
+export async function mergeBaseOf(t: TeamGitDirs, a: string, b: string): Promise<string | null> {
+  const root = await requireTeamGit(t);
+  const r = await run(root, ['merge-base', requireSha(a, 'commit'), requireSha(b, 'commit')], { noWorkTree: true });
+  return lines(r.stdout.toString('utf8'))[0] ?? null;
+}
+
+/** Whether `commit` is one of `tips` or in the history of one. Tips the repository lacks are skipped. */
+export async function reachableFrom(t: TeamGitDirs, commit: string, tips: string[]): Promise<boolean> {
+  const root = await requireTeamGit(t);
+  const known = tips.filter((x) => SHA_PATTERN.test(x));
+  if (!known.length) return false;
+  const r = await run(root, ['rev-list', '-1', '--ignore-missing', requireSha(commit, 'commit'), '--not', ...known], { noWorkTree: true });
+  if (r.code !== 0) throw new TeamSharingError('git_failed', `git rev-list failed: ${r.stderr.trim()}`);
+  return r.stdout.toString('utf8').trim() === '';
+}
+
+/**
+ * Whether a merge of `commit` that was started here left nothing: HEAD does not contain it, no
+ * merge is in progress and no file is changed. False when that cannot be told.
+ */
+export async function mergeLeftNothing(target: TeamGitDirs, commit: string): Promise<boolean> {
+  try {
+    const t = await requireTeamGit(target);
+    if ((await headContains(t, [commit])).length || (await mergeHeads(t.gitDir)).length) return false;
+    await requireClean(t);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether `commit` is on the remote branch: the branch points at it, or at a commit that
+ * includes it. Used after a restart to settle a push that was running. Reads the stored URL.
+ */
+export async function remoteBranchHasCommit(target: RemoteTarget): Promise<boolean> {
+  const root = await requireTeamGit(target.git);
+  const commit = requireSha(target.commit, 'commit');
+  const branch = await requireBranch(root, target.branch, 'team/');
+  const url = target.url ?? (await resolveRemoteUrl(root, target.remote, target.requireGitHub ?? true));
+  await requireNoUrlRewrite(root, url);
+  const state = await readRemoteState(root, url);
+  const tip = state.heads.get(branch) ?? null;
+  if (tip === null) return false;
+  if (tip === commit) return true;
+  if (!(await hasCommit(root, tip))) await fetchObjects(root, url, branch);
+  if (!(await hasCommit(root, tip))) return false;
+  return isAncestor(root, commit, tip);
+}
+
+// ---------------------------------------------------------------------------
+// Grok Bot commits: fetched beside the project, reviewed, then merged
+
+const CATEGORY_ORDER: ReviewCategory[] = ['agent_config', 'script', 'package', 'ci', 'git_config'];
 
 /** Files to review before running anything after a merge. */
 export function reviewCategory(file: string, mode = ''): ReviewCategory | null {
   const f = file.replace(/\\/g, '/');
   const lower = f.toLowerCase();
   const base = lower.slice(lower.lastIndexOf('/') + 1);
+  // Files an agent's CLI loads by itself: settings, hooks, MCP servers and instructions.
+  if (/(^|\/)\.(claude|codex|gemini)(\/|$)/.test(lower) || /^(\.mcp\.json|(claude|claude\.local|agents|agents\.override|gemini)\.md)$/.test(base)) {
+    return 'agent_config';
+  }
   if (/(^|\/)\.git(attributes|modules|ignore|config)$/.test(lower) || /(^|\/)\.lfsconfig$/.test(lower) || base === 'codeowners') {
     return 'git_config';
   }
@@ -1011,50 +1192,172 @@ function sortForReview(files: MergedFile[]): MergedFile[] {
   return [...files].sort((a, b) => rank(a) - rank(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
-async function changedFiles(cwd: TeamGitDirs, from: string, to: string): Promise<MergedFile[]> {
-  const raw = await run(cwd, ['diff-tree', '-r', '--raw', '-z', '--no-abbrev', '--no-renames', from, to, '--']);
+async function changedFiles(cwd: TeamGitDirs, from: string, to: string, options: RunOptions = {}): Promise<MergedFile[]> {
+  const raw = await run(cwd, ['diff-tree', '-r', '--raw', '-z', '--no-abbrev', '--no-renames', from, to, '--'], options);
   if (raw.code !== 0) throw new TeamSharingError('git_failed', `git diff-tree failed: ${raw.stderr.trim()}`);
   return sortForReview(
     parseRaw(raw.stdout).map((e) => ({ path: e.path, status: e.status, category: reviewCategory(e.path, e.newMode) })),
   );
 }
 
+async function requireClean(t: TeamGitDirs): Promise<void> {
+  const status = await git(t, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=no', '--ignore-submodules=all']);
+  if (status !== '') {
+    throw new TeamSharingError('uncommitted_changes', 'The team worktree has uncommitted changes; share or discard them before merging.');
+  }
+}
+
 /**
- * Fetches a `grokbot/...` branch, checks it still points at `commit`, and
- * merges that exact commit into the team branch. On a conflict the merge is
- * undone and `merge_conflict` is thrown. The merged code is not run.
+ * Fetches a `grokbot/...` branch into the store, checks it still points at `commit`, and works out
+ * from Git objects alone what merging it would change. Writes nothing in the worktree or the
+ * project's repository. Null if the team branch already contains the commit.
  */
-export async function mergeBotBranch(target: MergeTarget): Promise<MergeResult> {
+export async function fetchBotCommit(target: BotCommitTarget): Promise<FetchedBotCommit | null> {
   const commit = requireSha(target.commit, 'commit');
   const wt = await requireTeamWorktree(await requireTeamGit(target.git));
   const branch = await requireBranch(wt.t, target.branch, 'grokbot/');
   const url = await resolveRemoteUrl(wt.t, target.remote, target.requireGitHub ?? true);
   await requireNoUrlRewrite(wt.t, url);
-  const remoteUrl = redactCredentials(url);
-
-  const status = await git(wt.t, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=no', '--ignore-submodules=all']);
-  if (status !== '') {
-    throw new TeamSharingError('uncommitted_changes', 'The team worktree has uncommitted changes; share or discard them before merging.');
-  }
-  const identity = await ownerIdentity(wt.t);
+  await requireClean(wt.t);
+  await ownerIdentity(wt.t);
 
   const state = await readRemoteState(wt.t, url);
   const tip = state.heads.get(branch);
-  if (tip === undefined) throw new TeamSharingError('branch_not_found', `The remote has no branch ${branch}.`);
+  if (tip === undefined) throw new TeamSharingError('branch_not_found', `The remote has no branch ${vis(branch)}.`);
   if (tip !== commit) {
-    throw new TeamSharingError('branch_moved', `${branch} now points at ${tip}, not ${commit}; nothing was merged.`, { actual: tip });
+    throw new TeamSharingError('branch_moved', `${vis(branch)} now points at ${tip}, not ${commit}; nothing was fetched.`, { actual: tip });
   }
-  if (!(await hasCommit(wt.t, commit))) await fetchObjects(wt.t, url, branch);
-  if (!(await hasCommit(wt.t, commit))) {
-    throw new TeamSharingError('branch_moved', `${branch} moved while fetching; ${commit} was not received. Nothing was merged.`);
+  const from = wt.head;
+  if ((await hasCommit(wt.t, commit)) && (await isAncestor(wt.t, commit, from))) return null;
+
+  await fs.mkdir(target.store, { recursive: true });
+  const read = withStore(target.store);
+  const there = async () => (await run(wt.t, ['cat-file', '-e', `${commit}^{commit}`], read)).code === 0;
+  if (!(await there())) await fetchObjects(wt.t, url, branch, target.store);
+  if (!(await there())) {
+    throw new TeamSharingError('branch_moved', `${vis(branch)} moved while fetching; ${commit} was not received.`);
   }
 
+  // The merge, made only of objects in the store: a tree, or the files in conflict.
+  const tried = await run(wt.t, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', from, commit], {
+    noWorkTree: true,
+    env: storeOnly(wt.t, target.store),
+  });
+  const [tree = '', ...names] = tried.stdout.toString('utf8').split('\0');
+  if ((tried.code !== 0 && tried.code !== 1) || !SHA_PATTERN.test(tree)) {
+    throw new TeamSharingError('merge_failed', `Git could not work out the merge: ${tried.stderr.trim()}`, { stderr: redactCredentials(tried.stderr.trim()) });
+  }
+  const conflicts = tried.code === 1 ? [...new Set(names.filter(Boolean))] : [];
+  const to = tried.code === 1 ? commit : tree;
+  const base = tried.code === 1 ? lines((await run(wt.t, ['merge-base', from, commit], read)).stdout.toString('utf8'))[0] ?? from : from;
+  return { git: wt.t, store: target.store, from: base, to, conflicts, files: await changedFiles(wt.t, base, to, read) };
+}
+
+/** The files of a fetched commit again, those to review first at the top. */
+export async function botCommitFiles(r: BotCommitRange): Promise<MergedFile[]> {
+  await requireReadable(r);
+  return changedFiles(r.git, r.from, r.to, withStore(r.store));
+}
+
+async function requireReadable(r: BotCommitRange): Promise<void> {
+  for (const o of [r.from, r.to])
+    if (!SHA_PATTERN.test(o) || (await run(r.git, ['cat-file', '-e', o], withStore(r.store)).catch(() => null))?.code !== 0)
+      throw new TeamSharingError('diff_unavailable', 'Git can no longer show this commit. Call merge_bot_branch again to fetch it anew.');
+}
+
+export interface ReviewText {
+  text: string;
+  /** The file has binary content. */
+  binary: boolean;
+  /** The diff is longer than the limit; `text` is only its start. */
+  truncated: boolean;
+}
+
+/** Most of one file's diff that is ever shown, and far less for a file with binary content. */
+const MAX_REVIEW_BYTES = MAX_PATCH_BYTES;
+const MAX_REVIEW_BINARY_BYTES = 64 * 1024;
+
+/**
+ * The diff of one file of a fetched commit, as text to read, made from Git objects: no file is
+ * written, and no filter, text converter or diff program runs. Nothing the bot wrote hides code: a
+ * .gitattributes cannot make a file binary (`--text`), and invisible or direction-changing
+ * characters are written out as [U+202E].
+ */
+export async function botCommitDiff(r: BotCommitRange, file: string): Promise<ReviewText> {
+  await requireReadable(r);
+  const result = await run(
+    r.git,
+    [
+      '--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-relative',
+      '--submodule=short', '--ignore-submodules=none', '--text', '--full-index', '--patch', '--unified=3', r.from, r.to, '--', file,
+    ],
+    { ...withStore(r.store), maxBytes: MAX_REVIEW_BYTES + 1 },
+  );
+  if (result.code !== 0) throw new TeamSharingError('git_failed', `git diff failed: ${result.stderr.trim()}`);
+  const binary = result.stdout.includes(0);
+  const limit = binary ? MAX_REVIEW_BINARY_BYTES : MAX_REVIEW_BYTES;
+  const text = result.stdout
+    .subarray(0, limit)
+    .toString('utf8')
+    .split('\n')
+    .map((l) => l.replace(/\r$/, '').split('\t').map(vis).join('\t'))
+    .join('\n');
+  return { text, binary, truncated: result.stdout.length > limit };
+}
+
+/**
+ * Copies a store's objects into the project's repository. Objects are named by their content, so a
+ * copy cannot change one that is there; an index file goes in after its pack.
+ */
+async function importObjects(store: string, commonDir: string): Promise<void> {
+  const files: string[] = [];
+  for (const dir of await fs.readdir(store, { withFileTypes: true })) {
+    if (!dir.isDirectory() || !/^(?:[0-9a-f]{2}|pack)$/.test(dir.name)) continue;
+    const wanted = dir.name === 'pack' ? /^pack-[0-9a-f]+\.(?:pack|rev|idx)$/ : /^[0-9a-f]{38,62}$/;
+    for (const f of await fs.readdir(path.join(store, dir.name))) if (wanted.test(f)) files.push(path.join(dir.name, f));
+  }
+  files.sort((a, b) => Number(a.endsWith('.idx')) - Number(b.endsWith('.idx')));
+  for (const f of files) {
+    const dest = path.join(commonDir, 'objects', f);
+    await fs.mkdir(path.dirname(dest), { recursive: true });
+    if (await fs.stat(dest).then(() => true, () => false)) continue;
+    const part = path.join(path.dirname(dest), `tmp_obj_hub_${process.pid}_${path.basename(f)}`);
+    await fs.rm(part, { force: true });
+    await fs.copyFile(path.join(store, f), part, constants.COPYFILE_EXCL);
+    await fs.rename(part, dest);
+  }
+}
+
+/**
+ * Merges the exact commit a local agent reviewed into the team branch, from the store; the remote
+ * is not asked again. On a conflict the merge is undone and `merge_conflict` is thrown. The merged
+ * code is not run.
+ */
+export async function mergeReviewedCommit(target: ReviewedMergeTarget): Promise<MergeResult> {
+  const commit = requireSha(target.commit, 'commit');
+  const wt = await requireTeamWorktree(await requireTeamGit(target.git));
+  const branch = await requireBranch(wt.t, target.branch, 'grokbot/');
   const before = wt.head;
-  if (await isAncestor(wt.t, commit, before)) {
-    return { merged: false, fastForward: false, before, after: before, remoteUrl, files: [] };
+  if ((await hasCommit(wt.t, commit)) && (await isAncestor(wt.t, commit, before))) {
+    return { merged: false, fastForward: false, before, after: before };
   }
-  const fastForward = await isAncestor(wt.t, before, commit);
+  await requireClean(wt.t);
+  const identity = await ownerIdentity(wt.t);
+  const read = withStore(target.store);
+  if ((await run(wt.t, ['cat-file', '-e', `${commit}^{commit}`], read)).code !== 0) {
+    throw new TeamSharingError('diff_unavailable', `Commit ${commit} is no longer in the hub's store. Call merge_bot_branch again to fetch it anew.`);
+  }
+  const fastForward = (await run(wt.t, ['merge-base', '--is-ancestor', before, commit], read)).code === 0;
 
+  if (target.beforeMerge) {
+    await target.beforeMerge();
+    // A turn that just ended may have changed files or committed since the checks above.
+    await requireClean(wt.t);
+    if ((await requireTeamWorktree(await requireTeamGit(target.git))).head !== before)
+      throw new TeamSharingError('merge_failed', 'The team branch moved while the merge was prepared; nothing was merged. Try again.');
+  }
+
+  await importObjects(target.store, wt.t.commonDir);
   const message = `Merge ${branch} (${commit})`;
   const result = await run(
     wt.t,
@@ -1084,7 +1387,7 @@ export async function mergeBotBranch(target: MergeTarget): Promise<MergeResult> 
       );
     }
     if (conflicts.length > 0 || /conflict/i.test(`${result.stdout.toString('utf8')}${result.stderr}`)) {
-      throw new TeamSharingError('merge_conflict', `Merging ${branch} conflicts with the team branch; the merge was undone.`, {
+      throw new TeamSharingError('merge_conflict', `Merging ${vis(branch)} conflicts with the team branch; the merge was undone.`, {
         conflicts,
       });
     }
@@ -1094,5 +1397,5 @@ export async function mergeBotBranch(target: MergeTarget): Promise<MergeResult> 
   }
 
   const after = lines(await git(wt.t, ['rev-parse', 'HEAD']))[0] ?? '';
-  return { merged: true, fastForward, before, after, remoteUrl, files: await changedFiles(wt.t, before, after) };
+  return { merged: true, fastForward, before, after };
 }

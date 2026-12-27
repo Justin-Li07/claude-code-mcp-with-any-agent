@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { cleanGitHubUrl } from '../grokbot/repo.js';
+import { nonInteractiveGitEnv } from './worktrees.js';
 
 /**
  * The Git remote a team shares through: `origin` if it exists, else the first one. Read only from
@@ -13,7 +14,7 @@ export function teamRemote(commonDir: string, allowAny = false): Promise<{ name:
     execFile(
       'git',
       ['config', '--file', path.join(commonDir, 'config'), '--get-regexp', '^remote\\..*\\.url$'],
-      { cwd: commonDir, windowsHide: true, timeout: 15_000 },
+      { cwd: commonDir, windowsHide: true, timeout: 15_000, env: nonInteractiveGitEnv(process.env) },
       (err, stdout) => {
         if (err) return resolve(null);
         const found: { name: string; url: string }[] = [];

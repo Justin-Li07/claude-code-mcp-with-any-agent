@@ -17,7 +17,9 @@ npm run dev:fake      # fake hub + Vite on http://127.0.0.1:5173
 | `FAKE_GROKBOT_DELAY_MS` | `4000` | How long a Grok Bot takes to reply |
 | `FAKE_GROKBOT_TIMEOUT_MS` | `600000` | Grok Bot turn timeout |
 | `FAKE_MOCK_AGENTS` | `1` | `0` hides `mock-a` and `mock-b` |
-| `FAKE_GATEWAY` | `1` | `0` makes Grok Bots unavailable ("gateway is off") |
+| `FAKE_GATEWAY` | `1` | `0` starts with the Grok Bot connection off, so Grok Bots are unavailable |
+| `FAKE_GROKBOT_CONNECTION` | from `FAKE_GATEWAY` | Grok Bot connection at startup: `off`, `waiting`, `connected`, `environment` or `environment_invalid` |
+| `FAKE_GROKBOT_CONNECT_MS` | `4000` | How long turning the connection on stays `starting` (the real hub can take about a minute) |
 | `FAKE_QUIET` | | `1` turns off the request log |
 | `FAKE_SIGN_IN` | | `1` requires the owner's browser session (phase 2) and prints sign-in links at startup |
 | `FAKE_STATIC` | | Folder to serve at `/` (e.g. `dist`), like the real hub serving the built app. `npm run serve:fake` sets it |
@@ -38,6 +40,37 @@ npm run dev:fake      # fake hub + Vite on http://127.0.0.1:5173
 - **Notices**: one of each kind; new ones on each sign-in, link creation, owner key use and `recall` (at most one per room every 10 minutes). Sent only to app-wide sockets.
 - **Directives** (any local agent): `[mock:remember TEXT]` saves a note, `[mock:approval TITLE]` asks for approval, `[mock:share MESSAGE]` runs `share_branch` (team room with edit access and `shareToGitHub`).
 
+## Grok Bot connection (contract v1.19)
+
+`/api/grokbot/connection` and its `on`, `off`, `new-password`, `PATCH` and `authorization` routes follow the contract, with the `grokbot.connection` event on the app-wide socket. Nothing real happens: no ngrok, no tunnel, no listener. Addresses end in `.invalid`, so they never reach a real host. The fake password is random per start and is returned only by the authorization route; it is never logged, put in an event or in `GrokBotConnection`. Grok Bot agents are unavailable unless the connection is `waiting` or `connected`.
+
+`POST /__fake/grokbot-connection` reaches every state and error; fields can be combined:
+
+| Field | Effect |
+| --- | --- |
+| `nextError: code` (`null` clears), `nextMessage?` | The next `on` ends `failed` with that code (any of the contract's, or an unknown one) |
+| `startMs: n` | How long `on` stays `starting` |
+| `ownerTunnel: true` | The next `on` reuses a tunnel the owner started (`tunnel: 'owner'`); `off` then sets `notice` |
+| `connect: true` | A Grok Bot made an authorised request: `connected`, `lastConnectedAt` now, `serverUrlChanged` cleared |
+| `lose: true` | `failed` with `tunnel_lost` |
+| `restart: true` | As if the app restarted: with `autoStart`, turns on again at a new address, so `serverUrlChanged` is true if a Grok Bot used the old one |
+| `environment: true`, `environmentInvalid?` | Settings come from the environment (`setBy: 'environment'`, changes get 409 `set_by_environment`); `false` goes back to the app |
+| `failAuthorization: true` | The next authorization request fails with 500 |
+
+## One-button agents (contract v1.20)
+
+`GET /api/agent-options` and `POST /api/agent-options/refresh` follow the contract, with `agent-options.updated` on the app-wide socket after a check (and when agents are added or deleted). At start Claude and GPT are found and Gemini is not installed. `POST /api/agents { provider }` returns the existing agent of that provider (not a team helper) or adds one with the defaults; `{ provider, another: true }` always adds one. Deleting an agent also expires its pending approvals and stops the unfinished teams it leads, with a system message in the parent room. `FAKE_AGENT_OPTIONS_MS` (default 1500) is how long a check takes.
+
+`POST /__fake/agent-options` changes what the next check finds: `{ provider, state, reason?, version? }` (`ready`, `not_installed`, `not_signed_in` or `error`), `refreshMs`, `failRefresh: true` (the next refresh gets 500), `recheck: true` (check now, like the five-minute recheck).
+
+## ngrok token and adding a Grok Bot by one message (contracts v1.21 and v1.22)
+
+- `PUT` and `DELETE /api/grokbot/connection/ngrok-token` follow the hub's rules (the token alone, or the whole `ngrok config add-authtoken` line). The token is kept only in memory and never logged or returned.
+  `POST /__fake/grokbot-connection { "refuseToken": true }` makes the next turn-on fail as if ngrok refused the stored token; `{ "failTokenStore": true }` makes the next save or removal fail with 503.
+- `/api/grokbot/invite` and `/api/grokbot/pending/...` follow the contract, with the events `grokbot.invite`, `grokbot.pending` and `grokbot.pending.deleted`. Nothing ever calls a pending bot's webhook.
+- `POST /__fake/grokbot-join { "code": "current" | "ABCD-2345", "name", "webhookUrl"?, "webhookKey"? }` acts as a bot calling the gateway tool `join_hub`, and returns `{ text }` or `{ error }`.
+- `POST /__fake/grokbot-pairing` with `{ "expireInvite": true }`, `{ "expirePending": "<id>" | true }`, `{ "inviteMs": n }`, or `{ "restart": true }` (drops waiting bots and every socket, like a restart of the app).
+
 ## Test controls
 
 `/__fake/*` (same Host and Origin checks as `/api`):
@@ -48,6 +81,7 @@ npm run dev:fake      # fake hub + Vite on http://127.0.0.1:5173
 | `POST /__fake/fail-next` `{ path, method?, status?, code?, message?, times? }` | Next matching `/api` requests fail |
 | `POST /__fake/lose-deltas` `{ count }` | Skip broadcasting the next deltas, so clients see an offset gap and refetch |
 | `POST /__fake/grokbot-delay` `{ ms }` | Change the Grok Bot delay |
+| `POST /__fake/grokbot-connection` `{ ... }` | Grok Bot connection states and errors (see above) |
 | `POST /__fake/credential-store` `{ down }` | Simulate the credential store failing (503 and unavailable bots) |
 | `POST /__fake/sign-in-link` | New sign-in link `{ url }` (and a `sign_in_link_created` notice) |
 | `POST /__fake/sign-out` | End every session and drop sockets |

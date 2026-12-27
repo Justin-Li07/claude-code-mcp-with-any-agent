@@ -106,6 +106,11 @@ export class GrokBotDriver implements Driver {
     return { available: true, reason: null, model: null };
   }
 
+  /** A deleted bot's turn tokens stop working at once, so a late reply is rejected. */
+  forgetAgent(agentId: string): void {
+    this.opts.tokens.expireAgent(agentId);
+  }
+
   async run(input: TurnInput): Promise<TurnResult> {
     if (!input.webhook) throw new AdapterError('The webhook key or URL for this Grok Bot is missing');
     if (input.signal.aborted) throw abortError();

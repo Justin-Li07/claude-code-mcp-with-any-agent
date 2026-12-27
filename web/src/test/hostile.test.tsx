@@ -97,7 +97,7 @@ const team = (over: Partial<Room> = {}) =>
   room({
     id: 'room_team1',
     name: HN,
-    team: { parentRoomId: 'room_parent', goal: H, startedBy: { id: 'mock-a', name: HN }, branch: 'team/x', turnLimit: 8, status: 'finished', summary: H },
+    team: { parentRoomId: 'room_parent', goal: H, startedBy: { id: 'mock-a', name: HN }, leadId: 'mock-a', branch: 'team/x', turnLimit: 8, status: 'finished', summary: H },
     ...over,
   });
 
@@ -121,6 +121,29 @@ describe('hostile text stays text', () => {
     expectInert(container);
     expect(container.querySelector('a[href^="#signin"], a[href="#main-content"]')).toBeNull();
     expect(container.querySelector('.md-image')).not.toBeNull();
+  });
+
+  it('raw HTML is shown as literal text everywhere Markdown is used, with no link made inside it', () => {
+    const raw = [
+      '<script>window.__pwn=1</script>',
+      '<img src=https://evil.example/u.png onerror="window.__pwn=1">',
+      '<img src="https://evil.example/q.png" alt="unfinished',
+      'see <iframe src="https://evil.example/frame"></iframe> here',
+      '<a href="javascript:window.__pwn=1">raw link</a>',
+      '<a href=x>https://evil.example/inside</a>',
+      '<object data=https://evil.example/o.swf></object><embed src=https://evil.example/e.swf>',
+    ];
+    const { container } = render(
+      <ul>
+        <MessageItem message={msg({ text: raw.join('\n\n'), author: { kind: 'agent', id: 'mock-a', name: 'A' } })} agent={hostileAgent} />
+        <Markdown text={raw.join(' ')} />
+      </ul>,
+    );
+    expectInert(container);
+    for (const r of raw) expect(container.textContent).toContain(r);
+    // The script's content is shown with its tags, never on its own.
+    expect(container.textContent).toContain('<script>window.__pwn=1</script>');
+    expect(container.querySelectorAll('a')).toHaveLength(0);
   });
 
   it('system messages and notices: ids become links only in the app, names are quoted text', () => {

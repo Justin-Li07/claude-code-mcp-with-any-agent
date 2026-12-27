@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Approval, ApprovalDiff } from '../../api/types';
 import { ApiError } from '../../api/client';
 import { agent, room } from '../../test/fakes';
-import { ApprovalCard } from './ApprovalCard';
+import { ApprovalCard, CONFIRM_ARM_MS } from './ApprovalCard';
 import { ApprovalsBar } from './ApprovalsBar';
 import { DiffView, MAX_DIFF_LINES } from './DiffView';
 
@@ -131,6 +131,120 @@ describe('ApprovalCard', () => {
     renderCard(approval({ status: 'rejected', note: 'tests fail', decidedAt: new Date().toISOString() }));
     expect(screen.queryByRole('button', { name: /Approve|Reject/ })).toBeNull();
     expect(screen.getByText('tests fail')).toBeInTheDocument();
+  });
+});
+
+describe('ApprovalCard commit line in the history', () => {
+  const decided = new Date().toISOString();
+  it.each([
+    ['pending', 'only this commit is pushed if you approve'],
+    ['approved', 'only this commit was pushed'],
+    ['rejected', 'not pushed: you rejected it'],
+    ['expired', 'not pushed: the request expired before a decision'],
+    ['failed', 'you approved, but the push failed: the hub could not confirm this commit reached the remote'],
+  ] as const)('%s says what happened to the commit', (status, text) => {
+    renderCard(approval({ push, status, decidedAt: status === 'pending' ? null : decided }));
+    const commit = screen.getByText('aaaaaaaaaaaa').closest('dd')!;
+    expect(commit).toHaveTextContent(text);
+    if (status !== 'approved') expect(commit).not.toHaveTextContent(/is pushed$|was pushed$/);
+    // A failed push makes no claim that nothing was sent: the contract does not promise that.
+    if (status === 'failed') expect(commit.textContent).not.toMatch(/not pushed|nothing/i);
+  });
+});
+
+describe('ApprovalCard push confirmation', () => {
+  const remote = 'https://git.example.internal/org/a-long-repository-name.git';
+  const branch = 'team/release-notes-0123456789';
+  const pushApproval = (over: Partial<Approval> = {}) => approval({ push: { ...push, remote, branch }, ...over });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const user = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+
+  it('asks again in the page, repeating the full address and branch, before approving', async () => {
+    const u = user();
+    const { onDecide } = renderCard(pushApproval());
+    await u.click(screen.getByRole('button', { name: 'Approve push' }));
+    expect(onDecide).not.toHaveBeenCalled();
+    const confirm = screen.getByRole('group', { name: 'Confirm the push' });
+    expect(within(confirm).getByText(remote).textContent).toBe(remote);
+    expect(within(confirm).getByText(branch).textContent).toBe(branch);
+    expect(confirm).toHaveTextContent('aaaaaaaaaaaa');
+    expect(screen.getByRole('button', { name: 'Approve push' })).toHaveAttribute('aria-expanded', 'true');
+    await wait(CONFIRM_ARM_MS + 50);
+    await u.click(within(confirm).getByRole('button', { name: 'Yes, push it' }));
+    expect(onDecide).toHaveBeenCalledWith('approve', '');
+  });
+
+  it('is quick with the keyboard: Enter opens, focus is on the confirm button, Enter approves; Escape cancels', async () => {
+    const u = user();
+    const { onDecide } = renderCard(pushApproval());
+    screen.getByRole('button', { name: 'Approve push' }).focus();
+    await u.keyboard('{Enter}');
+    const yes = screen.getByRole('button', { name: 'Yes, push it' });
+    expect(yes).toHaveFocus();
+    await u.keyboard('{Escape}');
+    expect(screen.queryByRole('group', { name: 'Confirm the push' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Approve push' })).toHaveFocus();
+    await u.keyboard('{Enter}');
+    await wait(CONFIRM_ARM_MS + 50);
+    await u.keyboard('{Enter}');
+    expect(onDecide).toHaveBeenCalledTimes(1);
+    expect(onDecide).toHaveBeenCalledWith('approve', '');
+  });
+
+  it('a double click, or a held key, cannot approve', async () => {
+    const u = user();
+    const { onDecide } = renderCard(pushApproval());
+    await u.dblClick(screen.getByRole('button', { name: 'Approve push' }));
+    // Still open: the second click neither approved nor closed it.
+    const yes = screen.getByRole('button', { name: 'Yes, push it' });
+    expect(yes).toHaveAttribute('aria-disabled', 'true');
+    // Escape cancels even when focus went back to Approve push with the second click.
+    screen.getByRole('button', { name: 'Approve push' }).focus();
+    await u.keyboard('{Escape}');
+    expect(screen.queryByRole('group', { name: 'Confirm the push' })).toBeNull();
+    await u.click(screen.getByRole('button', { name: 'Approve push' }));
+    // Presses that land right after it opens do nothing, by mouse or key.
+    await u.click(screen.getByRole('button', { name: 'Yes, push it' }));
+    await u.keyboard('{Enter}');
+    expect(onDecide).not.toHaveBeenCalled();
+    // The second click of a double click on the confirm button is ignored too.
+    await wait(CONFIRM_ARM_MS + 50);
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, push it' }), { detail: 2 });
+    expect(onDecide).not.toHaveBeenCalled();
+  });
+
+  it('closes if the request changes or is settled elsewhere while it is open', async () => {
+    const u = user();
+    const onDecide = vi.fn().mockResolvedValue(undefined);
+    const props = { agent: agent({ id: 'mock-a', name: 'Mock A' }), room: room({ id: 'r1', name: 'Docs' }), onDecide, loadDiff: vi.fn() };
+    const { rerender } = render(<ApprovalCard approval={pushApproval()} {...props} />);
+    await u.click(screen.getByRole('button', { name: 'Approve push' }));
+    expect(screen.getByRole('group', { name: 'Confirm the push' })).toBeInTheDocument();
+    // The hub sends the same request with a different branch: the old confirmation must not stand.
+    rerender(<ApprovalCard approval={pushApproval({ push: { ...push, remote, branch: 'team/other' } })} {...props} />);
+    expect(screen.queryByRole('group', { name: 'Confirm the push' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Approve push' })).toHaveAttribute('aria-expanded', 'false');
+    // Opened again, then rejected in another tab.
+    await u.click(screen.getByRole('button', { name: 'Approve push' }));
+    expect(screen.getByRole('group', { name: 'Confirm the push' })).toBeInTheDocument();
+    rerender(<ApprovalCard approval={pushApproval({ push: { ...push, remote, branch: 'team/other' }, status: 'rejected', decidedAt: new Date().toISOString() })} {...props} />);
+    expect(screen.queryByRole('group', { name: 'Confirm the push' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Yes, push it|Approve/ })).toBeNull();
+    expect(onDecide).not.toHaveBeenCalled();
+  });
+
+  it('a request that is not enforced still approves in one step', async () => {
+    const u = user();
+    const { onDecide } = renderCard(approval());
+    await u.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(onDecide).toHaveBeenCalledWith('approve', '');
   });
 });
 

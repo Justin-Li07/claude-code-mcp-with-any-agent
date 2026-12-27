@@ -28,9 +28,9 @@ export function teamHelpers(agents: Agent[], teamRoomId: string): Agent[] {
   return agents.filter((a) => a.teamRoomId === teamRoomId);
 }
 
-/** The lead is the first member, which is the first agent in the team room's agentIds. */
+/** The team's lead (contract v1.27). Not the starter, and not whoever is first in agentIds now. */
 export function teamLeadId(team: Room): string | null {
-  return team.team ? team.agentIds[0] ?? null : null;
+  return team.team?.leadId ?? null;
 }
 
 /** Teams still able to run turns. */

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
-import { findUnsafeGitConfig, teamGitDirsProblem, type TeamGitDirs } from '../teams/worktrees.js';
+import { findUnsafeGitConfig, hubGitCwd, NON_INTERACTIVE_GIT_ARGS, nonInteractiveGitEnv, teamGitDirsProblem, type TeamGitDirs } from '../teams/worktrees.js';
 
 /** What a Grok Bot is told about the project's GitHub repository. See "Setup" in docs/PROTOCOL.md. */
 export interface RepoInfo {
@@ -24,18 +24,14 @@ function git(cwd: string, args: string[], team?: TeamGitDirs): Promise<string | 
   return new Promise((resolve) => {
     execFile(
       'git',
-      ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false', '-c', 'credential.helper=', '-c', 'submodule.recurse=false', ...pinned, ...args],
+      ['-c', `core.hooksPath=${NO_HOOKS}`, ...NON_INTERACTIVE_GIT_ARGS, '-c', 'core.fsmonitor=false', '-c', 'credential.helper=', '-c', 'submodule.recurse=false', ...pinned, ...args],
       {
         cwd,
         timeout: 10_000,
         windowsHide: true,
         maxBuffer: 4 * 1024 * 1024,
         env: {
-          ...process.env,
-          GIT_TERMINAL_PROMPT: '0',
-          GIT_ASKPASS: '',
-          SSH_ASKPASS: '',
-          GCM_INTERACTIVE: 'never',
+          ...nonInteractiveGitEnv(process.env),
           GIT_OPTIONAL_LOCKS: '0',
           ...(team ? { GIT_COMMON_DIR: team.commonDir } : {}),
         },
@@ -112,10 +108,17 @@ export async function inspectRepo(
     if (!team.gitDir || !team.commonDir) return null;
     if ((await teamGitDirsProblem(team).catch(() => 'error')) !== null) return null;
     if ((await findUnsafeGitConfig(team.root, team).catch(() => [{}])).length > 0) return null;
+  } else if ((await findUnsafeGitConfig(projectPath).catch(() => [{}])).length > 0) {
+    // `status` can run filter programs; a project whose config could run one gets no details.
+    return null;
   }
-  const g = (args: string[]) => git(team ? team.root : projectPath, args, team);
-  const inside = await g(['rev-parse', '--is-inside-work-tree']);
-  if (inside?.trim() !== 'true') return null;
+  // A team's repository is named explicitly, so Git starts in the hub's own empty folder.
+  const cwd = team ? await hubGitCwd() : projectPath;
+  const g = (args: string[]) => git(cwd, args, team);
+  // Started outside the worktree, Git reports "not inside" for a team, whose recorded folders
+  // were already checked above; it only has to open the repository.
+  const inside = await g(team ? ['rev-parse', '--git-dir'] : ['rev-parse', '--is-inside-work-tree']);
+  if (inside === null || (!team && inside.trim() !== 'true')) return null;
   // A team's remote comes from the project's own config file only.
   const remotes = team
     ? await remotesFromProjectConfig(team)

@@ -249,6 +249,8 @@ describe('Grok Bot turns', () => {
     const room = await createRoom(t!, { name: 'R', agentIds: [bot.id] });
     await post(room.id, 'Fix it');
     await idle(t!, room.id);
+    // The turn ends when the hub accepts the reply, which can be before the fake bot reads the answer.
+    await until(() => results.length === 2);
     expect(results[0]).toMatch(/^invalid_request.*not accepted/);
     expect(results[1]).toMatch(/owner has been asked/);
     const pending = (await t!.api<{ id: string; agentId: string; title: string }[]>('GET', '/api/approvals?status=pending')).body;
@@ -544,10 +546,10 @@ describe('Grok Bot gateway', () => {
     expect((await rpc('tools/list', {}, { host: `127.0.0.1:${gwPort}`.toUpperCase() })).status).toBe(200);
   });
 
-  it('lists only read_turn, submit_reply and recall', async () => {
+  it('lists only join_hub, read_turn, submit_reply and recall', async () => {
     await setup();
     const tools = await withBot(async (_call, client) => (await client.listTools()).tools.map((x) => x.name).sort());
-    expect(tools).toEqual(['read_turn', 'recall', 'submit_reply']);
+    expect(tools).toEqual(['join_hub', 'read_turn', 'recall', 'submit_reply']);
     expect(await withBot((call) => call('read_turn', { turnToken: 'nope' }))).toMatchObject({ isError: true, content: [{ text: 'invalid_turn' }] });
     expect(await withBot((call) => call('submit_reply', { turnToken: 'nope', text: 'hi' }))).toMatchObject({ isError: true, content: [{ text: 'invalid_turn' }] });
     const r = await rpc('tools/call', { name: 'list_rooms', arguments: {} });
@@ -616,13 +618,13 @@ describe('Grok Bot availability', () => {
     const r = await t.api<Agent>('POST', '/api/agents', { name: 'Bot A', provider: 'grokbot', webhookUrl: 'https://example.com/hook', webhookKey: KEY_A });
     expect(r.status).toBe(201);
     expect(r.body.status).toBe('unavailable');
-    expect(r.body.statusReason).toBe('The Grok Bot gateway is off for this test');
+    expect(r.body.statusReason).toMatch(/Grok Bot connection is off. Turn it on/);
     expect(t.app.gateway).toBeNull();
     const room = await createRoom(t, { agentIds: [r.body.id] });
     await post(room.id, 'hello');
     await idle(t, room.id);
     const [m] = botMessages(await messages(t, room.id));
-    expect(m).toMatchObject({ status: 'failed', error: 'The Grok Bot gateway is off for this test' });
+    expect(m).toMatchObject({ status: 'failed', error: expect.stringMatching(/Grok Bot connection is off/) });
   });
 
   it('returns 503 when the credential store fails', async () => {

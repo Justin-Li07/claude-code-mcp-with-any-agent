@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { cleanName } from './names.js';
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import type { Access, Approval, ApprovalPush, ApprovalStatus, Author, MemoryHit, Message, MessageStatus, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
@@ -27,10 +28,15 @@ interface AgentRow {
   created_at: string;
 }
 
+/** A stored name as the API returns it (PROTOCOL: Names and invisible characters). */
+function readName(name: string, fallback: string): string {
+  return cleanName(name) || fallback;
+}
+
 function toAgent(r: AgentRow): AgentRecord {
   return {
     id: r.id,
-    name: r.name,
+    name: readName(r.name, r.id),
     provider: r.provider,
     model: r.model,
     instructions: r.instructions,
@@ -118,10 +124,15 @@ interface UsageRow {
   output_tokens: number | null;
 }
 
+function readTeam(json: string): Team {
+  const team = JSON.parse(json) as Team;
+  return team.startedBy ? { ...team, startedBy: { ...team.startedBy, name: readName(team.startedBy.name, team.startedBy.id ?? 'MCP client') } } : team;
+}
+
 function toRoom(r: RoomRow): Room {
   return {
     id: r.id,
-    name: r.name,
+    name: readName(r.name, 'Unnamed room'),
     projectPath: r.project_path,
     agentIds: JSON.parse(r.agent_ids) as string[],
     paused: r.paused === 1,
@@ -130,7 +141,7 @@ function toRoom(r: RoomRow): Room {
     recall: r.recall === 1,
     shareToGitHub: r.share_to_github === 1,
     webAccess: r.web_access !== 0,
-    team: r.team ? (JSON.parse(r.team) as Team) : null,
+    team: r.team ? readTeam(r.team) : null,
   };
 }
 
@@ -138,7 +149,7 @@ function toMessage(r: MessageRow): Message {
   return {
     id: r.id,
     roomId: r.room_id,
-    author: { kind: r.author_kind, id: r.author_id, name: r.author_name },
+    author: { kind: r.author_kind, id: r.author_id, name: readName(r.author_name, r.author_id ?? 'Unknown') },
     text: r.text,
     status: r.status,
     error: r.error,
@@ -167,10 +178,11 @@ interface NoteRow {
   text: string;
   created_at: string;
   updated_at: string | null;
+  lesson: number | null;
 }
 
 function toNote(r: NoteRow): Note {
-  return { id: r.id, roomId: r.room_id, author: { kind: r.author_kind, id: r.author_id, name: r.author_name }, text: r.text, createdAt: r.created_at, updatedAt: r.updated_at };
+  return { id: r.id, roomId: r.room_id, author: { kind: r.author_kind, id: r.author_id, name: readName(r.author_name, r.author_id ?? 'Unknown') }, text: r.text, createdAt: r.created_at, updatedAt: r.updated_at, lesson: !!r.lesson };
 }
 
 interface ApprovalRow {
@@ -184,6 +196,8 @@ interface ApprovalRow {
   note: string | null;
   created_at: string;
   decided_at: string | null;
+  standing: number | null;
+  covered_by: string | null;
 }
 
 function toApproval(r: ApprovalRow): Approval {
@@ -198,6 +212,8 @@ function toApproval(r: ApprovalRow): Approval {
     note: r.note,
     createdAt: r.created_at,
     decidedAt: r.decided_at,
+    standing: !!r.standing,
+    coveredBy: r.covered_by ?? null,
   };
 }
 
@@ -325,6 +341,13 @@ export class Store {
         created_at TEXT NOT NULL,
         decided_at TEXT
       );
+      CREATE TABLE IF NOT EXISTS afk_sessions (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        room_id TEXT NOT NULL,
+        data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS afk_sessions_room ON afk_sessions(room_id, seq);
       CREATE TABLE IF NOT EXISTS usage (
         room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
         agent_id TEXT NOT NULL,
@@ -360,14 +383,27 @@ export class Store {
     const approvalCols = (this.db.prepare('PRAGMA table_info(approvals)').all() as { name: string }[]).map((c) => c.name);
     // The exact remote URL a push was requested for. Never returned by the API.
     if (!approvalCols.includes('push_url')) this.db.exec('ALTER TABLE approvals ADD COLUMN push_url TEXT');
+    // Phase 3: set only by the hub, for AFK sessions' standing approvals and the pushes they covered.
+    if (!approvalCols.includes('standing')) this.db.exec('ALTER TABLE approvals ADD COLUMN standing INTEGER NOT NULL DEFAULT 0');
+    if (!approvalCols.includes('covered_by')) this.db.exec('ALTER TABLE approvals ADD COLUMN covered_by TEXT');
+    // Phase 3: lessons from AFK sessions are notes marked as such. Older builds ignore the column.
+    const noteCols = (this.db.prepare('PRAGMA table_info(notes)').all() as { name: string }[]).map((c) => c.name);
+    if (!noteCols.includes('lesson')) this.db.exec('ALTER TABLE notes ADD COLUMN lesson INTEGER NOT NULL DEFAULT 0');
+  }
+
+  /** A room as the API returns it. A team's leadId comes from the hub's own record, so older teams have it too. */
+  private room(r: RoomRow): Room {
+    const room = toRoom(r);
+    if (room.team) room.team.leadId = this.getTeamInternal(room.id)?.leadId ?? null;
+    return room;
   }
 
   // Notes ----------------------------------------------------------------------------------------
 
   insertNote(n: Note): void {
     this.db
-      .prepare('INSERT INTO notes (id, room_id, author_kind, author_id, author_name, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(n.id, n.roomId, n.author.kind, n.author.id, n.author.name, n.text, n.createdAt, n.updatedAt);
+      .prepare('INSERT INTO notes (id, room_id, author_kind, author_id, author_name, text, created_at, updated_at, lesson) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(n.id, n.roomId, n.author.kind, n.author.id, n.author.name, n.text, n.createdAt, n.updatedAt, n.lesson ? 1 : 0);
   }
 
   getNote(id: string): Note | null {
@@ -380,8 +416,42 @@ export class Store {
     return (this.db.prepare('SELECT * FROM notes WHERE room_id = ? ORDER BY seq').all(roomId) as NoteRow[]).map(toNote);
   }
 
+  /** Ordinary notes only; lessons have their own limit. */
   countNotes(roomId: string): number {
-    return (this.db.prepare('SELECT COUNT(*) AS n FROM notes WHERE room_id = ?').get(roomId) as { n: number }).n;
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM notes WHERE room_id = ? AND lesson = 0').get(roomId) as { n: number }).n;
+  }
+
+  /** Total characters of the room's lessons. */
+  lessonChars(roomId: string): number {
+    return (this.db.prepare('SELECT COALESCE(SUM(LENGTH(text)), 0) AS n FROM notes WHERE room_id = ? AND lesson = 1').get(roomId) as { n: number }).n;
+  }
+
+  deleteLessons(roomId: string): string[] {
+    const ids = (this.db.prepare('SELECT id FROM notes WHERE room_id = ? AND lesson = 1').all(roomId) as { id: string }[]).map((r) => r.id);
+    this.db.prepare('DELETE FROM notes WHERE room_id = ? AND lesson = 1').run(roomId);
+    return ids;
+  }
+
+  // AFK sessions ---------------------------------------------------------------------------------
+
+  /** Stores a session with any internal fields; the hub strips those before sending. */
+  saveAfk<T extends { id: string; roomId: string }>(s: T): void {
+    this.db
+      .prepare('INSERT INTO afk_sessions (id, room_id, data) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data')
+      .run(s.id, s.roomId, JSON.stringify(s));
+  }
+
+  getAfk<T>(id: string): T | null {
+    const r = this.db.prepare('SELECT data FROM afk_sessions WHERE id = ?').get(id) as { data: string } | undefined;
+    return r ? (JSON.parse(r.data) as T) : null;
+  }
+
+  /** Newest first. */
+  listAfk<T>(roomId?: string): T[] {
+    const rows = (roomId
+      ? this.db.prepare('SELECT data FROM afk_sessions WHERE room_id = ? ORDER BY seq DESC').all(roomId)
+      : this.db.prepare('SELECT data FROM afk_sessions ORDER BY seq DESC').all()) as { data: string }[];
+    return rows.map((r) => JSON.parse(r.data) as T);
   }
 
   updateNoteText(id: string, text: string, updatedAt: string): void {
@@ -417,8 +487,8 @@ export class Store {
       kind: r.kind,
       id: r.id,
       roomId: r.room_id,
-      roomName: r.room_name,
-      author: { kind: r.author_kind, id: r.author_id, name: r.author_name },
+      roomName: readName(r.room_name, 'Unnamed room'),
+      author: { kind: r.author_kind, id: r.author_id, name: readName(r.author_name, r.author_id ?? 'Unknown') },
       text: r.text,
       createdAt: r.created_at,
     }));
@@ -428,8 +498,8 @@ export class Store {
 
   insertApproval(a: Approval, pushUrl: string | null = null): void {
     this.db
-      .prepare('INSERT INTO approvals (id, room_id, agent_id, title, details, push, status, note, created_at, decided_at, push_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(a.id, a.roomId, a.agentId, a.title, a.details, a.push ? JSON.stringify(a.push) : null, a.status, a.note, a.createdAt, a.decidedAt, pushUrl);
+      .prepare('INSERT INTO approvals (id, room_id, agent_id, title, details, push, status, note, created_at, decided_at, push_url, standing, covered_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(a.id, a.roomId, a.agentId, a.title, a.details, a.push ? JSON.stringify(a.push) : null, a.status, a.note, a.createdAt, a.decidedAt, pushUrl, a.standing ? 1 : 0, a.coveredBy);
   }
 
   /** The exact remote URL recorded when a push was requested, or null. */
@@ -502,7 +572,7 @@ export class Store {
 
   /** Rooms that have recall on and have had a Grok Bot, for the gateway's recall tool. */
   listRecallRooms(): Room[] {
-    return (this.db.prepare('SELECT * FROM rooms WHERE recall = 1 AND had_grokbot = 1 ORDER BY seq').all() as RoomRow[]).map(toRoom);
+    return (this.db.prepare('SELECT * FROM rooms WHERE recall = 1 AND had_grokbot = 1 ORDER BY seq').all() as RoomRow[]).map((r) => this.room(r));
   }
 
   markHadGrokBot(id: string): void {
@@ -572,12 +642,12 @@ export class Store {
   // Rooms
 
   listRooms(): Room[] {
-    return (this.db.prepare('SELECT * FROM rooms ORDER BY seq').all() as RoomRow[]).map(toRoom);
+    return (this.db.prepare('SELECT * FROM rooms ORDER BY seq').all() as RoomRow[]).map((r) => this.room(r));
   }
 
   getRoom(id: string): Room | null {
     const row = this.db.prepare('SELECT * FROM rooms WHERE id = ?').get(id) as RoomRow | undefined;
-    return row ? toRoom(row) : null;
+    return row ? this.room(row) : null;
   }
 
   insertRoom(room: Room): void {

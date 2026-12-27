@@ -237,3 +237,23 @@
     flex: 1 1 auto;
   }
 }
+
+.tf-linkbtn {
+  font: inherit;
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--t-text);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.tf-linkbtn:focus-visible {
+  outline: 2px solid var(--t-focus);
+  outline-offset: 2px;
+}
+
+.tf-fieldset[hidden] {
+  display: none;
+}

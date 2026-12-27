@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, rmdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 const isWindows = process.platform === 'win32';
@@ -79,6 +79,56 @@ export function killTree(child: ChildProcess): void {
   }, 2000).unref();
 }
 
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** Longest wait for a killed process tree to be gone. */
+const TREE_GONE_MS = 60_000;
+
+/** Kills a process and all of its children, and resolves when none of them is left. */
+export async function stopTree(child: ChildProcess): Promise<void> {
+  const pid = child.pid;
+  if (pid === undefined) return;
+  let gone: () => boolean;
+  if (isWindows) {
+    // taskkill names every process of the tree it found, so each one can be waited for.
+    const pids = new Set([pid]);
+    if (child.exitCode === null && child.signalCode === null) {
+      const out = await new Promise<string>((resolve) => {
+        execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, (_err, stdout, stderr) => resolve(`${stdout}\n${stderr}`));
+      });
+      for (const n of out.match(/\d+/g) ?? []) if (Number(n) > 4 && Number(n) !== process.pid) pids.add(Number(n));
+    }
+    gone = () => ![...pids].some(alive);
+  } else {
+    killTree(child);
+    gone = () => !alive(-pid); // the whole process group
+  }
+  const end = Date.now() + TREE_GONE_MS;
+  while (!gone() && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+}
+
+/**
+ * Windows: whether a program runs with this folder as its working folder, even one that its parent
+ * left behind. Removing a folder in use fails with EBUSY; a worktree is never empty (it holds
+ * `.git`), so otherwise nothing is removed and it fails with ENOTEMPTY. Elsewhere: false.
+ */
+export function folderInUse(dir: string): boolean {
+  if (!isWindows || !existsSync(path.join(dir, '.git'))) return false;
+  try {
+    rmdirSync(dir);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EBUSY';
+  }
+  return false;
+}
+
 export interface RunOptions {
   launch: Launch;
   args: string[];
@@ -98,7 +148,10 @@ export interface RunResult {
   timedOut: boolean;
 }
 
-/** Starts a process with an argument array (never a shell) and streams its stdout. */
+/**
+ * Starts a process with an argument array (never a shell) and streams its stdout. After an abort or
+ * a timeout it settles only when the process and its children are gone.
+ */
 export function runProcess(opts: RunOptions): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     if (opts.signal.aborted) {
@@ -122,15 +175,16 @@ export function runProcess(opts: RunOptions): Promise<RunResult> {
     let stderr = '';
     let aborted = false;
     let timedOut = false;
+    let stopping: Promise<void> | null = null;
     const onAbort = () => {
       aborted = true;
-      killTree(child);
+      stopping ??= stopTree(child);
     };
     opts.signal.addEventListener('abort', onAbort, { once: true });
     const timer = opts.timeoutMs
       ? setTimeout(() => {
           timedOut = true;
-          killTree(child);
+          stopping ??= stopTree(child);
         }, opts.timeoutMs)
       : null;
     child.stdout!.setEncoding('utf8');
@@ -151,7 +205,9 @@ export function runProcess(opts: RunOptions): Promise<RunResult> {
     child.on('close', (code) => {
       opts.signal.removeEventListener('abort', onAbort);
       if (timer) clearTimeout(timer);
-      resolve({ code, stderr, aborted, timedOut });
+      const done = () => resolve({ code, stderr, aborted, timedOut });
+      if (stopping) void stopping.then(done);
+      else done();
     });
   });
 }
@@ -172,7 +228,9 @@ export async function runQuick(
       launch,
       args,
       cwd,
-      env,
+      // Status checks must never open a browser or sign-in page by themselves: BROWSER names no
+      // real program, standard input is closed at once, and a hung check is killed.
+      env: { ...env, BROWSER: 'none' },
       signal: ac.signal,
       timeoutMs,
       onStdout: (d) => {

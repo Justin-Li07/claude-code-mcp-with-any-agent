@@ -927,6 +927,9 @@ kbd {
 .md-image {
   font-size: var(--t-text-sm);
 }
+.md-raw-html {
+  white-space: pre-wrap;
+}
 
 /* ---------- Composer ---------- */
 .composer-wrap {

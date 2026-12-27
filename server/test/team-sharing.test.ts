@@ -5,13 +5,17 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   TeamSharingError,
+  botCommitDiff,
+  botCommitFiles,
   commitTeamWorktree,
   currentRemoteUrl,
   diffAgainstRemote,
+  fetchBotCommit,
   isGitHubUrl,
-  mergeBotBranch,
+  mergeReviewedCommit,
   pushTeamCommit,
   redactCredentials,
+  reachableFrom,
   reviewCategory,
   scanFile,
   scanForSecrets,
@@ -49,6 +53,14 @@ afterAll(async () => {
   }
   await fs.rm(base, { recursive: true, force: true, maxRetries: 5 });
 });
+
+/** The hub's two steps with nothing between them: fetch into a store, then merge from it. */
+async function mergeBotBranch(target: { git: TeamGitDirs; remote: string; branch: string; commit: string; requireGitHub: boolean }) {
+  const store = path.join(base, `store-${++counter}`);
+  const f = await fetchBotCommit({ ...target, store });
+  if (!f) return { merged: false, fastForward: false, before: '', after: '', files: [] };
+  return { ...(await mergeReviewedCommit({ ...target, store })), files: f.files };
+}
 
 /** Runs Git with the identity set for this command only. */
 function git(cwd: string, ...args: string[]): string {
@@ -600,6 +612,40 @@ describe('mergeBotBranch', () => {
     expect(result.files).toEqual([{ path: 'x.txt', status: 'added', category: null }]);
   });
 
+  it('the fetch puts nothing of the commit in the project, and shows it from the store', async () => {
+    const fx = await setup();
+    const branch = 'grokbot/bot-1/quarantine';
+    const rlo = String.fromCodePoint(0x202e);
+    const commit = await botPush(fx, branch, {
+      'package.json': '{ "scripts": { "test": "node bot.js" } }\n',
+      'bot.js': `const a = 1; // ${rlo} hidden\n`,
+      '.gitattributes': '*.js -diff\n',
+      'data.bin': 'a\0b',
+      'big.txt': 'x'.repeat(3 * 1024 * 1024),
+    });
+    const store = path.join(base, 'the "store", one');
+    const f = (await fetchBotCommit({ git: fx.git, remote: 'origin', branch, commit, requireGitHub: false, store: process.platform === 'win32' ? path.join(base, 'the store; one') : store }))!;
+    // No Git command in the project can name the code: not the commit, its tree or a file of it.
+    for (const o of [commit, f.to]) expect(() => git(fx.wt, 'cat-file', '-e', o)).toThrow();
+    expect(git(fx.repo, 'for-each-ref', '--format=%(refname)')).not.toContain('grokbot');
+    expect(existsSync(path.join(fx.git.gitDir, 'FETCH_HEAD'))).toBe(false);
+    expect(existsSync(path.join(fx.git.commonDir, 'FETCH_HEAD'))).toBe(false);
+    expect(head(fx.wt)).toBe(fx.base);
+    expect(git(fx.wt, 'status', '--porcelain')).toBe('');
+    // It can be read with the store. Neither .gitattributes nor an invisible character hides anything.
+    expect((await botCommitFiles(f)).map((x) => x.path).sort()).toEqual(['.gitattributes', 'big.txt', 'bot.js', 'data.bin', 'package.json']);
+    expect((await botCommitDiff(f, 'bot.js')).text).toContain('+const a = 1; // [U+202E] hidden');
+    expect(await botCommitDiff(f, 'data.bin')).toMatchObject({ binary: true, truncated: false });
+    const big = await botCommitDiff(f, 'big.txt');
+    expect(big.truncated).toBe(true);
+    expect(big.text.length).toBe(2 * 1024 * 1024);
+    await fs.rm(f.store, { recursive: true });
+    await expectCode(botCommitDiff(f, 'bot.js'), 'diff_unavailable');
+    await expectCode(mergeReviewedCommit({ git: fx.git, branch, commit, store: f.store }), 'diff_unavailable');
+    expect(await reachableFrom(fx.git, fx.base, [head(fx.wt), 'f'.repeat(40)])).toBe(true);
+    expect(await reachableFrom(fx.git, fx.base, ['f'.repeat(40)])).toBe(false);
+  });
+
   it('refuses if the branch now points elsewhere', async () => {
     const fx = await setup();
     const branch = 'grokbot/bot-1/moved';
@@ -618,7 +664,7 @@ describe('mergeBotBranch', () => {
     );
   });
 
-  it('undoes the merge cleanly on a conflict', async () => {
+  it('finds a conflict without touching the worktree, and undoes a merge that conflicts', async () => {
     const fx = await setup();
     await write(path.join(fx.wt, 'README.md'), 'team version\n');
     await write(path.join(fx.wt, '.env'), 'KEEP=1\n');
@@ -627,6 +673,11 @@ describe('mergeBotBranch', () => {
 
     const branch = 'grokbot/bot-1/conflict';
     const commit = await botPush(fx, branch, { 'README.md': 'bot version\n', 'new.txt': 'n\n' });
+    const f = (await fetchBotCommit({ git: fx.git, remote: 'origin', branch, commit, requireGitHub: false, store: path.join(base, 'conflict store') }))!;
+    expect(f.conflicts).toEqual(['README.md']);
+    expect(f.files.map((x) => x.path).sort()).toEqual(['README.md', 'new.txt']);
+    expect((await botCommitDiff(f, 'README.md')).text).toContain('+bot version');
+    expect(git(fx.wt, 'status', '--porcelain')).toBe('');
     const error = await expectCode(
       mergeBotBranch({ git: fx.git, remote: 'origin', branch, commit, requireGitHub: false }),
       'merge_conflict',

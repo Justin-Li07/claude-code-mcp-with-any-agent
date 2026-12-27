@@ -48,5 +48,5 @@ npm run build        # output in web/dist
 
 ## Safety notes
 
-- Message text is untrusted. Markdown is rendered without raw HTML; links allow only `http`, `https` and `mailto`, open in a new tab with `noopener`, and images are never loaded (they show as links).
+- Message text is untrusted. Raw HTML in it is shown as literal text, and no link is made inside it; links allow only `http`, `https` and `mailto`, open in a new tab with `noopener`, and images are never loaded (they show as links).
 - Grok Bot webhook keys are write-only. The app never shows, logs or stores them, and clears the field after saving.

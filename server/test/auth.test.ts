@@ -253,7 +253,7 @@ describe('owner key', () => {
 
   it('is never passed to an agent CLI', () => {
     const env = subscriptionEnv({ PATH: 'x', AGENT_HUB_OWNER_KEY: 'k', agent_hub_other: 'k', GATEWAY_TOKEN: 'g' });
-    expect(env).toEqual({ PATH: 'x' });
+    expect(env).toEqual({ PATH: 'x', NoDefaultCurrentDirectoryInExePath: '1' });
   });
 });
 

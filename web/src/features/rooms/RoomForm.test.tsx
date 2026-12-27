@@ -191,7 +191,7 @@ describe('RoomForm edit', () => {
   it('says a team room takes its copy of the project, ignored files included, and keeps the branch', async () => {
     const user = userEvent.setup();
     const team = room({
-      team: { parentRoomId: 'p1', goal: 'g', startedBy: { id: 'mock-a', name: 'Mock A' }, branch: 'team/x', turnLimit: 8, status: 'finished', summary: null },
+      team: { parentRoomId: 'p1', goal: 'g', startedBy: { id: 'mock-a', name: 'Mock A' }, leadId: 'mock-a', branch: 'team/x', turnLimit: 8, status: 'finished', summary: null },
     });
     render(<RoomForm mode="edit" room={team} agents={agents} onSubmit={vi.fn()} onDelete={vi.fn()} />);
     await user.click(screen.getByRole('button', { name: 'Delete room' }));

@@ -49,6 +49,11 @@ export class TurnTokens {
     this.slots.delete(token);
   }
 
+  /** Expires every token of one agent. */
+  expireAgent(agentId: string): void {
+    for (const [t, s] of this.slots) if (s.agentId === agentId) this.slots.delete(t);
+  }
+
   get size(): number {
     return this.slots.size;
   }

@@ -27,8 +27,11 @@ describe('safe Markdown rendering of untrusted text', () => {
     '<form action="https://evil.example"><input name=x></form>',
   ];
 
-  it.each(hostile)('drops raw HTML: %s', (input) => {
+  it.each(hostile)('shows raw HTML as literal text, never as markup: %s', (input) => {
     const c = html(input);
+    // Every tag is shown, exactly as written, as text.
+    expect(c.textContent?.replace(/\s+/g, '')).toBe(input.replace(/\s+/g, ''));
+    expect(c.querySelector('a')).toBeNull();
     expect(c.querySelector('script, iframe, style, form, input, svg, div[onclick]')).toBeNull();
     expect(c.querySelector('img')).toBeNull();
     for (const el of Array.from(c.querySelectorAll('*'))) {
@@ -38,6 +41,38 @@ describe('safe Markdown rendering of untrusted text', () => {
       }
     }
     expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
+  });
+
+  it('treats every kind of raw HTML the same way: script content, img, iframe and javascript: links are all text', () => {
+    const input = [
+      'Before <script>steal()</script> after',
+      '<script>\nsteal()\n</script>',
+      '<img src=https://evil.example/t.png onerror=alert(1)>',
+      'inline <img src="https://evil.example/t.png"> image',
+      '<iframe src="https://evil.example/frame"></iframe>',
+      'in text <iframe src="https://evil.example/frame2"></iframe> too',
+      '<a href="javascript:alert(1)">raw js link</a>',
+      '<a href="https://evil.example/a">raw https link</a>',
+      '<a href="x">https://evil.example/inside</a> then https://ok.example/after',
+    ].join('\n\n');
+    const c = html(input);
+    const text = c.textContent ?? '';
+    for (const piece of ['<script>steal()</script>', '<img src=https://evil.example/t.png onerror=alert(1)>', '<iframe src="https://evil.example/frame"></iframe>', '<iframe src="https://evil.example/frame2"></iframe>', '<a href="javascript:alert(1)">raw js link</a>', '<a href="https://evil.example/a">raw https link</a>']) {
+      expect(text).toContain(piece);
+    }
+    expect(text).toContain('<script>\nsteal()\n</script>');
+    expect(c.querySelector('script, img, iframe')).toBeNull();
+    // No link to anything written inside raw HTML; ordinary text outside it still links.
+    const hrefs = Array.from(c.querySelectorAll('a')).map((a) => a.getAttribute('href'));
+    expect(hrefs).toEqual(['https://ok.example/after']);
+  });
+
+  it('keeps raw HTML in lists, quotes and tables as text', () => {
+    const c = html('- <img src=x>\n- item\n\n> <iframe src="https://evil.example/q"></iframe>\n\n| a |\n|---|\n| <img src=y> |');
+    expect(c.querySelector('img, iframe, a')).toBeNull();
+    expect(c.querySelector('li')?.textContent).toBe('<img src=x>');
+    expect(c.querySelector('blockquote')?.textContent).toContain('<iframe src="https://evil.example/q"></iframe>');
+    expect(c.querySelector('td')?.textContent).toBe('<img src=y>');
   });
 
   it.each([
