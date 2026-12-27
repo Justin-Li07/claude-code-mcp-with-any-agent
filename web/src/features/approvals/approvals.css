@@ -111,6 +111,36 @@
 .approval-status.status-approved {
   color: var(--t-ok);
 }
+.approval-status.status-pushing {
+  color: var(--t-iris);
+  font-weight: 600;
+}
+.approval-pushing {
+  display: flex;
+  gap: var(--t-space-2);
+  align-items: baseline;
+  padding: var(--t-space-2) var(--t-space-3);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-info-soft);
+}
+.approval-pushing-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--t-iris);
+  animation: approval-pushing-pulse 1.2s ease-in-out infinite;
+}
+@keyframes approval-pushing-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .approval-pushing-dot {
+    animation: none;
+  }
+}
 .approval-status.status-rejected,
 .approval-status.status-failed {
   color: var(--t-danger);

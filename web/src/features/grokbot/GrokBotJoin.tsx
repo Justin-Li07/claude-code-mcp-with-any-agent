@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { PendingGrokBot, Room } from '../../api/types';
 import type { ClipboardLike } from './connectionController';
 import { plainText } from './help';
+import { SafeName, isolateName } from '../../lib/safeText';
 import { missingText, type GrokPairingController, type PairingViewState } from './pairingController';
 import './grokbot.css';
 
@@ -206,7 +207,7 @@ function PendingRow({ p, s, pairing }: { p: PendingGrokBot; s: PairingViewState;
   const id = useId();
   const box = useRef<HTMLInputElement>(null);
   const busy = s.rowBusy[p.id];
-  const name = plainText(p.name, 80) || 'A Grok Bot';
+  const name = p.name.trim() ? <SafeName text={p.name} /> : 'A Grok Bot';
   const ready = p.missing.length === 0;
 
   function send(text: string | null) {
@@ -314,7 +315,7 @@ function Added({
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => ref.current?.focus(), []);
-  const name = plainText(agent.name, 80);
+  const name = <SafeName text={agent.name} />;
 
   async function add() {
     const room = ordinary.find((r) => r.id === roomId);
@@ -323,7 +324,7 @@ function Added({
     setMsg(null);
     try {
       await onAddToRoom(room.id, agent.id);
-      setMsg({ ok: true, text: `Added to “${plainText(room.name, 80)}”. It answers there when someone mentions @${agent.id}.` });
+      setMsg({ ok: true, text: `Added to “${isolateName(room.name)}”. It answers there when someone mentions @${agent.id}.` });
       setRoomId('');
     } catch {
       setMsg({ ok: false, text: 'It could not be added to that room. Try again, or add it from the room’s settings.' });
@@ -344,7 +345,7 @@ function Added({
             <option value="">Choose a room</option>
             {ordinary.map((r) => (
               <option key={r.id} value={r.id}>
-                {plainText(r.name, 80)}
+                {isolateName(r.name)}
               </option>
             ))}
           </select>

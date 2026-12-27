@@ -1,5 +1,6 @@
 import type { Agent, Message, Provider, Room, Task, Usage } from '../src/api/types';
 import { buildPhase2Seed, type Phase2Seed } from './seed2';
+import { buildPhase3Seed, type Phase3Seed } from './seed3';
 
 /** Everything the fake hub starts with. Webhook keys are kept apart from agents. */
 export interface SeedData {
@@ -15,6 +16,8 @@ export interface SeedData {
   turnCounts: Record<string, number>;
   /** Teams, approvals, notes, notices and the rest of phase 2. */
   phase2: Phase2Seed;
+  /** AFK sessions, lessons and the standing approval (phase 3). */
+  phase3: Phase3Seed;
 }
 
 export interface SeedOptions {
@@ -201,7 +204,7 @@ export function buildSeed(opts: SeedOptions = {}): SeedData {
 
   room('invoice-parser', 'Invoice parser', 'D:\\work\\invoice-parser', ['claude', 'gpt']);
 
-  const r8 = room('photo-sorter', 'Photo sorter', 'C:\\Users\\owner\\code\\photo-sorter', ['claude'], { access: 'edit' });
+  const r8 = room('photo-sorter', 'Photo sorter', 'C:\\Users\\owner\\code\\photo-sorter', ['claude'], { access: 'edit', shareToGitHub: true });
   msg(r8.id, null, 'Rename the photos by date taken.');
   msg(r8.id, 'claude', 'Done. I renamed 412 files in `photos/2024` to `YYYY-MM-DD_HHMMSS.jpg`.');
   use(r8.id, 'claude', 1, [5_400, 700]);
@@ -265,5 +268,7 @@ export function buildSeed(opts: SeedOptions = {}): SeedData {
     hasMocks: opts.mockAgents !== false,
   });
 
-  return { agents, webhooks, rooms, messages, tasks, usage, turnCounts, phase2 };
+  const phase3 = buildPhase3Seed({ now, room, msg, hasMocks: opts.mockAgents !== false });
+
+  return { agents, webhooks, rooms, messages, tasks, usage, turnCounts, phase2, phase3 };
 }

@@ -289,3 +289,43 @@ describe('pairing timing (unit)', () => {
     expect(parsePaste('short')).toMatchObject({ key: null, url: null });
   });
 });
+
+describe('agents with the same name added at the same moment', () => {
+  /** A key store slow enough that both requests choose their id before either is saved. */
+  function slowKeys(): void {
+    const set = t!.secrets.set.bind(t!.secrets);
+    vi.spyOn(t!.secrets, 'set').mockImplementation(async (id, key) => {
+      await sleep(100);
+      await set(id, key);
+    });
+  }
+
+  async function expectTwo(made: { status: number; body: Agent }[], keys: string[]): Promise<void> {
+    expect(made.map((r) => r.status)).toEqual([201, 201]);
+    expect(made.map((r) => r.body.id).sort()).toEqual(['twin', 'twin-2']);
+    // Each agent has its own key.
+    for (const [i, r] of made.entries()) expect(await t!.secrets.get(r.body.id)).toBe(keys[i]);
+  }
+
+  it('two POST /api/agents both succeed with different ids', async () => {
+    const { hookUrl } = await start();
+    slowKeys();
+    const keys = ['whk_first', 'whk_second'];
+    const made = await Promise.all(keys.map((webhookKey) => t!.api<Agent>('POST', '/api/agents', { name: 'Twin', provider: 'grokbot', webhookUrl: hookUrl, webhookKey })));
+    await expectTwo(made, keys);
+  });
+
+  it('two pending bots allowed together both succeed with different ids', async () => {
+    const { hookUrl } = await start();
+    const keys = ['whk_first', 'whk_second'];
+    for (const webhookKey of keys) {
+      const code = codeOf((await t!.api<GrokBotInvite>('POST', '/api/grokbot/invite')).body.message!);
+      expect((await tool('join_hub', { code, name: 'Twin', webhookUrl: hookUrl, webhookKey })).isError).toBe(false);
+    }
+    const pending = (await t!.api<PendingGrokBot[]>('GET', '/api/grokbot/pending')).body;
+    expect(pending).toHaveLength(2);
+    slowKeys();
+    const made = await Promise.all(pending.map((p) => t!.api<Agent>('POST', `/api/grokbot/pending/${p.id}/allow`, {})));
+    await expectTwo(made, keys);
+  });
+});

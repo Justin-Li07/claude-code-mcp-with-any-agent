@@ -1204,6 +1204,13 @@ kbd {
   .room-header {
     padding-left: 56px;
   }
+  /* The bars above the screen also clear the fixed menu button, which otherwise covers their icon. */
+  .main > .approvals-bar {
+    padding-left: 56px;
+  }
+  .main > .app-banner {
+    margin-left: 56px;
+  }
   .room-title-row {
     flex-wrap: wrap;
     row-gap: 4px;
@@ -1368,4 +1375,16 @@ kbd {
 }
 .sys-id {
   font-size: 0.75rem;
+}
+
+/* A hidden or control character in hub-passed text, shown by the app (src/lib/safeText.tsx). */
+.hidden-char {
+  font-family: var(--t-font-mono);
+  font-size: 0.85em;
+  color: var(--t-warn);
+  background: var(--t-warn-soft);
+  border-radius: var(--t-radius-sm);
+  padding: 0 2px;
+  unicode-bidi: isolate;
+  direction: ltr;
 }

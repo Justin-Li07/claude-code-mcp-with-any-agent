@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { ApiError } from '../../api/client';
 import type { Agent, AgentOption, Approval, OptionProvider, Room } from '../../api/types';
 import { AgentsScreen } from '../agents';
-import { agent as mkAgent, room as mkRoom } from '../../test/fakes';
+import { afkSession, agent as mkAgent, iso, room as mkRoom } from '../../test/fakes';
 import { AddAgentPanel } from './AddAgentPanel';
 import { deleteConsequences } from './deleteText';
 import { AgentOptionsController } from './optionsController';
@@ -240,16 +240,16 @@ describe('Delete: what happens', () => {
     mkRoom({ id: 't2', name: 'Old team', agentIds: ['gpt'], team: { parentRoomId: 'r1', goal: 'g', startedBy: { id: 'gpt', name: 'GPT' }, leadId: 'gpt', branch: null, turnLimit: 8, status: 'finished', summary: null } }),
   ];
   const approval = (agentId: string, status: Approval['status']): Approval => ({
-    id: `a-${agentId}-${status}`, roomId: 'r1', agentId, title: 't', details: '', push: null, status, note: null, createdAt: '2026-12-24T10:00:00Z', decidedAt: null,
+    id: `a-${agentId}-${status}`, roomId: 'r1', agentId, title: 't', details: '', push: null, status, note: null, createdAt: '2026-12-24T10:00:00Z', decidedAt: null, standing: false, coveredBy: null,
   });
 
   it('says only what applies: running turn, rooms, team it leads, waiting approvals', () => {
     const a = mkAgent({ id: 'claude', provider: 'claude', status: 'busy', busyRoomIds: ['r1'] });
     const d = deleteConsequences(a, { rooms, agents: [a], approvals: [approval('claude', 'pending'), approval('claude', 'approved'), approval('gpt', 'pending')] });
     expect(d.items).toEqual([
-      'Its turn that is running now in “Website” is cancelled. The reply so far stays, marked as stopped.',
-      'It leaves the room “Website”.',
-      'It leads the team “Search team”, so that team stops, because no one else can finish it. The team’s work so far is kept.',
+      'Its turn that is running now in “⁨Website⁩” is cancelled. The reply so far stays, marked as stopped.',
+      'It leaves the room “⁨Website⁩”.',
+      'It leads the team “⁨Search team⁩”, so that team stops, because no one else can finish it. The team’s work so far is kept.',
       'Its waiting approval request expires.',
       'Its past messages stay, with its name, and any files it changed stay as they are.',
     ]);
@@ -260,8 +260,8 @@ describe('Delete: what happens', () => {
     const a = mkAgent({ id: 'gpt', provider: 'gpt' });
     const d = deleteConsequences(a, { rooms, agents: [a], approvals: [] });
     expect(d.items).toEqual([
-      'It leaves 2 rooms: “Website” and “Docs”.',
-      'It leaves the team “Old team”.',
+      'It leaves 2 rooms: “⁨Website⁩” and “⁨Docs⁩”.',
+      'It leaves the team “⁨Old team⁩”.',
       'Its past messages stay, with its name, and any files it changed stay as they are.',
     ]);
   });
@@ -278,7 +278,7 @@ describe('Delete: what happens', () => {
       return deleteConsequences(a, { rooms: [room], agents: [a], approvals: [] }).items.join('\n');
     };
     const STOPS = /so that team stops/;
-    const UNKNOWN = /Tessera does not know who leads the team “Crew”/;
+    const UNKNOWN = /Tessera does not know who leads the team “\u2068Crew\u2069”/;
 
     it('a lead who did not start the team is told it stops', () => {
       expect(items('lead', team('lead', 'starter'))).toMatch(STOPS);
@@ -304,9 +304,40 @@ describe('Delete: what happens', () => {
     it('leadId null: an unfinished team\u2019s member is told the lead is not known, and no one else is', () => {
       const d = items('member', team(null, 'member'));
       expect(d).toMatch(UNKNOWN);
-      expect(d).toMatch(/It leaves the team “Crew”/);
+      expect(d).toMatch(/It leaves the team “\u2068Crew\u2069”/);
       expect(d).not.toMatch(STOPS);
       expect(items('starter', team(null, 'starter'))).not.toMatch(/team/);
+    });
+
+    describe('away mode leads', () => {
+      const parent = mkRoom({ id: 'r1', name: 'Main', agentIds: ['lead', 'member'] });
+      const running = afkSession({ id: 'afk-1', roomId: 'r1', leadId: 'lead', status: 'running' });
+      const AWAY = /It leads away mode in “\u2068Main\u2069”, so that session stops as if you had pressed Stop/;
+      const withAfk = (id: string, rooms: Room[], afk = [running]) => {
+        const a = mkAgent({ id, provider: 'claude' });
+        return deleteConsequences(a, { rooms, agents: [a], approvals: [], afk }).items.join('\n');
+      };
+
+      it('the lead of a running session is told it stops; a member and a finished session are not', () => {
+        expect(withAfk('lead', [parent])).toMatch(AWAY);
+        expect(withAfk('member', [parent])).not.toMatch(/away mode/);
+        expect(withAfk('lead', [parent], [{ ...running, status: 'finished' }])).not.toMatch(/away mode/);
+        expect(withAfk('lead', [parent], [])).not.toMatch(/away mode/);
+      });
+
+      it('an agent that leads a team and a session hears both, once each', () => {
+        const d = withAfk('lead', [parent, team('lead', 'starter')]);
+        expect(d).toMatch(AWAY);
+        expect(d).toMatch(STOPS);
+        expect(d.match(/away mode/g)).toHaveLength(1);
+        expect(d.match(/so that team stops/g)).toHaveLength(1);
+      });
+
+      it('the team lead who does not lead the session hears only about the team', () => {
+        const d = withAfk('member', [parent, team('member', 'lead')]);
+        expect(d).toMatch(STOPS);
+        expect(d).not.toMatch(/away mode/);
+      });
     });
   });
 
@@ -327,8 +358,8 @@ describe('Delete: what happens', () => {
         <button id="grokbot-new-password" type="button">New password (connection part)</button>
       </>,
     );
-    await user.click(screen.getByRole('button', { name: 'Delete Bot' }));
-    const dialog = screen.getByRole('alertdialog', { name: 'Delete Bot?' });
+    await user.click(screen.getByRole('button', { name: `Delete ${iso('Bot')}` }));
+    const dialog = screen.getByRole('alertdialog', { name: `Delete ${iso('Bot')}?` });
     expect(dialog).toHaveTextContent('still exists in Grok');
     expect(dialog).toHaveTextContent(/while another Grok Bot is still connected, this bot could still look up shared chats that contain a Grok Bot/);
     await user.click(within(dialog).getByRole('button', { name: 'New password' }));
@@ -338,10 +369,10 @@ describe('Delete: what happens', () => {
   it('Delete is on every agent but the built-in ones, and Customize replaces Edit', () => {
     const list = [mkAgent({ id: 'claude', name: 'Claude', provider: 'claude' }), mkAgent({ id: 'bot', name: 'Bot', provider: 'grokbot' }), mkAgent({ id: 'mock-a', name: 'mock-a', provider: 'mock' })];
     render(<AgentsScreen agents={list} onCreate={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} />);
-    expect(screen.getByRole('button', { name: 'Delete Claude' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Delete Bot' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Customize Claude' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Delete mock-a' })).toBeNull();
+    expect(screen.getByRole('button', { name: `Delete ${iso('Claude')}` })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: `Delete ${iso('Bot')}` })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: `Customize ${iso('Claude')}` })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: `Delete ${iso('mock-a')}` })).toBeNull();
   });
 });
 

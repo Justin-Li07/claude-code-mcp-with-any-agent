@@ -146,10 +146,10 @@ function clip(fail = false) {
   return c as ClipboardLike & { text: string; fail: boolean };
 }
 
-function setup(opts: { conn?: GrokBotConnection; turnOn?: GrokBotConnection; clipFail?: boolean; rooms?: Room[]; pendingOnly?: boolean } = {}) {
+function setup(opts: { conn?: GrokBotConnection; turnOn?: GrokBotConnection; clipFail?: boolean; rooms?: Room[]; pendingOnly?: boolean; now?: () => number } = {}) {
   const f = fakePairing();
   const cc = connectionController(opts.conn ?? conn(), opts.turnOn);
-  const pairing = new GrokPairingController(f.deps, cc.c);
+  const pairing = new GrokPairingController(f.deps, cc.c, opts.now);
   const clipboard = clip(opts.clipFail);
   const onAddToRoom = vi.fn(async () => {});
   const user = userEvent.setup();
@@ -235,7 +235,8 @@ describe('Add Grok Bot by one message (contract v1.22)', () => {
     const evil = '<img src=x onerror=alert(1)>\u202eevil\u0007 Bot';
     f.push({ type: 'pending', pending: pend({ name: evil }) });
     const list = await screen.findByRole('list', { name: 'Grok Bots asking to join' });
-    expect(list).toHaveTextContent('<img src=x onerror=alert(1)>evil Bot asks to join');
+    // v1.25: the hidden characters are shown as marks, not silently removed.
+    expect(list).toHaveTextContent('<img src=x onerror=alert(1)>[U+202E]evil[U+0007] Bot asks to join');
     expect(list.querySelector('img')).toBeNull();
     expect(list.textContent).not.toContain('\u202e');
     expect(list).toHaveTextContent('The name was written by the bot.');
@@ -302,21 +303,21 @@ describe('Add Grok Bot by one message (contract v1.22)', () => {
     f.setPending([pend({ has: { url: true, key: true }, missing: [] })]);
     await act(async () => pairing.refresh());
     await user.click(await screen.findByRole('button', { name: 'Allow' }));
-    expect(await screen.findByText(/“Research bot” was added as a Grok Bot \(@research-bot\). It is in no room yet./)).toBeInTheDocument();
+    expect(await screen.findByRole('status')).toHaveTextContent('“Research bot” was added as a Grok Bot (@research-bot). It is in no room yet.');
     const select = screen.getByLabelText('Add it to a room:');
     expect(within(select).queryByText('Team room')).toBeNull();
     await user.selectOptions(select, 'r1');
     await user.click(screen.getByRole('button', { name: 'Add to room' }));
     expect(onAddToRoom).toHaveBeenCalledWith('r1', 'research-bot');
-    expect(await screen.findByText(/Added to “Website”/)).toBeInTheDocument();
+    expect(await screen.findByText(/Added to “\u2068Website\u2069”/)).toBeInTheDocument();
   });
 
-  it('Allow sends the name cleaned of control and direction characters', async () => {
+  it('Allow sends no name of its own: the hub uses the bot’s name as it cleaned it (contract v1.24)', async () => {
     const { f, pairing, user } = setup();
     f.setPending([pend({ name: '\u202eEvil\u0007  Bot', has: { url: true, key: true }, missing: [] })]);
     await act(async () => pairing.refresh());
     await user.click(await screen.findByRole('button', { name: 'Allow' }));
-    await waitFor(() => expect(f.deps.allow).toHaveBeenCalledWith('pending-1', 'Evil Bot'));
+    await waitFor(() => expect(f.deps.allow).toHaveBeenCalledWith('pending-1', undefined));
   });
 
   it('No thanks turns it away', async () => {
@@ -328,6 +329,48 @@ describe('Add Grok Bot by one message (contract v1.22)', () => {
     expect(f.calls).toEqual(['refuse:pending-1']);
   });
 
+  // The hub answers 404 to No thanks while an Allow in another tab holds the bot, and still lists it.
+  // The clock stands just after the bot asked to join, so it has not expired whatever today's date is.
+  const soonAfterJoin = () => T0 + 5000;
+  async function refuseWhileAllowedElsewhere() {
+    const s = setup({ now: soonAfterJoin });
+    s.f.setPending([pend({ has: { url: true, key: true }, missing: [] })]);
+    await act(async () => s.pairing.refresh());
+    s.f.deps.refuse.mockRejectedValueOnce(new ApiError(404, 'not_found', 'No such Grok Bot is waiting'));
+    await s.user.click(await screen.findByRole('button', { name: 'No thanks' }));
+    expect(await screen.findByText(/it is still waiting/)).toBeInTheDocument();
+    expect(screen.getByRole('listitem')).toHaveTextContent('Research bot');
+    return s;
+  }
+
+  it('No thanks during an Allow in another tab that succeeds: the row goes when the bot is added', async () => {
+    const { f } = await refuseWhileAllowedElsewhere();
+    f.setPending([]);
+    f.push({ type: 'deleted', id: 'pending-1' });
+    expect(screen.queryByRole('listitem')).toBeNull();
+    expect(screen.queryByText(/waited 24 hours|no longer waiting/)).toBeNull();
+  });
+
+  it('No thanks during an Allow in another tab that fails: the bot stays and can still be turned away', async () => {
+    const { f, user } = await refuseWhileAllowedElsewhere();
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'No thanks' }));
+    await waitFor(() => expect(screen.queryByRole('listitem')).toBeNull());
+    expect(f.deps.refuse).toHaveBeenCalledTimes(2);
+  });
+
+  it('No thanks on a bot that is really gone removes the row', async () => {
+    const { f, pairing, user } = setup({ now: soonAfterJoin });
+    f.setPending([pend()]);
+    await act(async () => pairing.refresh());
+    await screen.findByRole('listitem');
+    f.setPending([]);
+    f.deps.refuse.mockRejectedValueOnce(new ApiError(404, 'not_found', 'No such Grok Bot is waiting'));
+    await user.click(screen.getByRole('button', { name: 'No thanks' }));
+    await waitFor(() => expect(screen.queryByRole('listitem')).toBeNull());
+    expect(screen.queryByText(/it is still waiting/)).toBeNull();
+  });
+
   it('a restart that dropped waiting bots is explained', async () => {
     const { f, pairing } = setup();
     f.setPending([pend()]);
@@ -335,7 +378,7 @@ describe('Add Grok Bot by one message (contract v1.22)', () => {
     await screen.findByRole('listitem');
     f.setPending([]);
     f.push(null);
-    expect(await screen.findByText(/“Research bot”, which was waiting to join, is no longer waiting. A restart of the app drops waiting bots/)).toBeInTheDocument();
+    expect(await screen.findByText(/“\u2068Research bot\u2069”, which was waiting to join, is no longer waiting. A restart of the app drops waiting bots/)).toBeInTheDocument();
   });
 
   it('after signing in again on a new page (a restart ends the session), says a waiting bot was dropped', async () => {

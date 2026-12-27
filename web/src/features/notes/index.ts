@@ -1,1 +1,1 @@
-export { RoomNotes, noteError } from './RoomNotes';
+export { RoomNotes, RoomLessons, NoteItem, noteError } from './RoomNotes';

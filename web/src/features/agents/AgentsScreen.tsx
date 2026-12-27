@@ -1,6 +1,6 @@
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import type { AgentCreate, AgentPatch, AgentQuickCreate } from '../../api/client';
-import type { Agent, Approval, Room } from '../../api/types';
+import type { AfkSession, Agent, Approval, Room } from '../../api/types';
 import { AddAgentPanel, deleteConsequences, type AgentOptionsController } from '../addAgent';
 import { GROKBOT_CONNECT_ID } from '../grokbot/GrokBotConnect';
 import { AgentForm, providerLabel } from './AgentForm';
@@ -8,6 +8,7 @@ import { toFieldError } from './errors';
 import { ConfirmDelete, focusSoon } from './formParts';
 import { GrokBotCardConnect, GrokBotConnect, GrokBotJoin, plainAgentReason, type GrokConnectionController, type GrokPairingController } from '../grokbot';
 import './agents.css';
+import { SafeName, isolateName } from '../../lib/safeText';
 
 export interface AgentsScreenProps {
   agents: Agent[];
@@ -24,6 +25,8 @@ export interface AgentsScreenProps {
   /** For the delete confirmation: rooms and teams it is in, and its waiting approvals. */
   rooms?: Room[];
   approvals?: Approval[];
+  /** Running away mode sessions, for the delete confirmation. */
+  afk?: AfkSession[];
   /** Contract v1.22: adding a Grok Bot by one message. */
   pairing?: GrokPairingController;
   /** Adds an agent to a room (offered after a Grok Bot is allowed). */
@@ -67,7 +70,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
     try {
       await props.onDelete(agent.id);
       setDeletingId(null);
-      setNotice(`${agent.name} was deleted.`);
+      setNotice(`${isolateName(agent.name)} was deleted.`);
     } catch (err) {
       setDeleteError(toFieldError(err).message);
     } finally {
@@ -142,7 +145,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
                 <span className={`ag-tile ag-tile-${a.provider}`} aria-hidden="true" />
                 <div className="ag-card-titles">
                   <h3 className="ag-name" id={`ag-name-${a.id}`}>
-                    {a.name}
+                    <SafeName text={a.name} />
                   </h3>
                   <code className="ag-id" title="Type this after @ to mention the agent. It never changes.">
                     @{a.id}
@@ -163,7 +166,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
                 <GrokBotCardConnect controller={props.grokConnect} botName={a.name} />
               ) : null}
               {a.status === 'busy' && busyRooms.length ? (
-                <p className="ag-meta">Working in: {busyRooms.join(', ')}</p>
+                <p className="ag-meta">Working in: {busyRooms.map((n) => isolateName(n)).join(', ')}</p>
               ) : null}
 
               <dl className="ag-details">
@@ -205,13 +208,13 @@ export function AgentsScreen(props: AgentsScreenProps) {
                     }}
                     onSaved={() => {
                       setEditingId(null);
-                      setNotice(`${a.name} saved.`);
+                      setNotice(`${isolateName(a.name)} saved.`);
                     }}
                   />
                 </div>
               ) : deletingId === a.id ? (
                 <ConfirmDelete
-                  title={`Delete ${a.name}?`}
+                  title={`Delete ${isolateName(a.name)}?`}
                   confirmLabel="Delete"
                   busy={deleteBusy}
                   error={deleteError}
@@ -222,7 +225,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
                   }}
                   onConfirm={() => void confirmDelete(a)}
                 >
-                  <DeleteDetails agent={a} agents={props.agents} rooms={props.rooms ?? []} approvals={props.approvals ?? []} roomNames={props.roomNames} />
+                  <DeleteDetails agent={a} agents={props.agents} rooms={props.rooms ?? []} approvals={props.approvals ?? []} roomNames={props.roomNames} afk={props.afk} />
                 </ConfirmDelete>
               ) : (
                 <div className="tf-actions ag-actions">
@@ -230,7 +233,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
                     type="button"
                     id={`ag-edit-${a.id}`}
                     className="tf-btn tf-btn-small"
-                    aria-label={`Customize ${a.name}`}
+                    aria-label={`Customize ${isolateName(a.name)}`}
                     onClick={() => {
                       setEditingId(a.id);
                       setDeletingId(null);
@@ -242,7 +245,7 @@ export function AgentsScreen(props: AgentsScreenProps) {
                     type="button"
                     id={`ag-del-${a.id}`}
                     className="tf-btn tf-btn-small tf-btn-danger"
-                    aria-label={`Delete ${a.name}`}
+                    aria-label={`Delete ${isolateName(a.name)}`}
                     onClick={() => {
                       setDeletingId(a.id);
                       setEditingId(null);
@@ -267,14 +270,16 @@ function DeleteDetails({
   rooms,
   approvals,
   roomNames,
+  afk,
 }: {
   agent: Agent;
   agents: Agent[];
   rooms: Room[];
   approvals: Approval[];
   roomNames?: Record<string, string>;
+  afk?: AfkSession[];
 }) {
-  const d = deleteConsequences(agent, { agents, rooms, approvals, roomNames });
+  const d = deleteConsequences(agent, { agents, rooms, approvals, roomNames, afk });
   return (
     <>
       <p>This happens at once:</p>

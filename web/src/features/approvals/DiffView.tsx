@@ -1,4 +1,5 @@
 import type { ApprovalDiff } from '../../api/types';
+import { Safe } from '../../lib/safeText';
 
 const STATUS: Record<ApprovalDiff['files'][number]['status'], string> = {
   added: 'added',
@@ -60,7 +61,15 @@ export function DiffView({ diff }: { diff: ApprovalDiff }) {
           {diff.files.map((f) => (
             <tr key={f.path}>
               <td>
-                <code>{f.oldPath && f.oldPath !== f.path ? `${f.oldPath} → ${f.path}` : f.path}</code>
+                <code>
+                  {f.oldPath && f.oldPath !== f.path ? (
+                    <>
+                      <Safe text={f.oldPath} /> → <Safe text={f.path} />
+                    </>
+                  ) : (
+                    <Safe text={f.path} />
+                  )}
+                </code>
               </td>
               <td>{STATUS[f.status]}</td>
               <td className="num">
@@ -80,7 +89,8 @@ export function DiffView({ diff }: { diff: ApprovalDiff }) {
         <pre className="diff-patch" tabIndex={0} aria-label="Changes">
           {lines.map((l, i) => (
             <span key={i} className={lineClass(l)}>
-              {l + '\n'}
+              {/* v1.25: hidden and direction characters in file contents are shown as [U+XXXX]. */}
+              <Safe text={l + '\n'} multiline />
             </span>
           ))}
           {cut && <span className="diff-cut">… cut off here: the rest of the changes are not shown …</span>}

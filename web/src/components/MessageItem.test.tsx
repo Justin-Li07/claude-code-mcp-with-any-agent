@@ -22,6 +22,15 @@ describe('MessageItem', () => {
     expect(screen.getByText('half an ans')).toBeInTheDocument();
   });
 
+  it('a turn the hub ended for a merge (contract v1.30) reads as stopped, not failed', () => {
+    const { container } = wrap(<MessageItem message={msg({ status: 'stopped', text: '' })} agent={agent({ id: 'mock-a' })} />);
+    expect(screen.getByText('Stopped')).toBeInTheDocument();
+    expect(screen.getByText('Stopped before replying.')).toBeInTheDocument();
+    expect(screen.queryByText('Failed')).toBeNull();
+    expect(screen.queryByRole('note')).toBeNull();
+    expect(container.querySelector('[data-status="failed"]')).toBeNull();
+  });
+
   it('shows the author id people type after @', () => {
     wrap(<MessageItem message={msg({ author: { kind: 'agent', id: 'code-reviewer', name: 'Reviewer' }, text: 'ok' })} />);
     expect(screen.getByText('@code-reviewer')).toBeInTheDocument();

@@ -3,6 +3,7 @@ import type { Agent, Task } from '../../api/types';
 import { toFieldError } from '../agents/errors';
 import '../agents/forms.css';
 import './tasks.css';
+import { isolateName } from '../../lib/safeText';
 
 export interface TaskListProps {
   tasks: Task[];
@@ -67,7 +68,8 @@ export function TaskList(props: TaskListProps) {
 
   function nameOf(id: string | null) {
     if (!id) return 'Unassigned';
-    return byId.get(id)?.name ?? `@${id} (removed)`;
+    const name = byId.get(id)?.name;
+    return name !== undefined ? isolateName(name) : `@${id} (removed)`;
   }
 
   const titleId = `${uid}-title`;

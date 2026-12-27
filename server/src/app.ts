@@ -20,6 +20,7 @@ import { createMcpHttpHandler } from './mcp/http.js';
 import { KeyringStore, type SecretStore } from './secrets.js';
 import type { Provider } from './types.js';
 import { attachWebSocket } from './ws.js';
+import { noKeepAwake, systemKeepAwake, type KeepAwake } from './awake.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const SERVER_ROOT = path.resolve(here, '..');
@@ -83,6 +84,8 @@ export interface AppOptions {
   };
   /** Built web app to serve. Default: ../web/dist next to server/, if it exists. null turns it off. */
   webDist?: string | null;
+  /** Keeps the computer awake during AFK sessions. Default: the system's own way with real agents, nothing otherwise. */
+  keepAwake?: KeepAwake;
 }
 
 export interface App {
@@ -96,6 +99,8 @@ export interface App {
   connection: GrokBotConnectionManager;
   pairing: GrokBotPairing;
   tokens: TurnTokens;
+  /** The mock driver when mock agents are on (tests read the turn inputs it saw). */
+  mock: MockDriver | null;
   close(): Promise<void>;
 }
 
@@ -160,6 +165,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     allowUnsafeWebhooks,
     maxActiveTeams: opts.maxActiveTeams ?? (Number(env.MAX_ACTIVE_TEAMS) > 0 ? Math.floor(Number(env.MAX_ACTIVE_TEAMS)) : undefined),
     allowNonGitHubRemotes: opts.allowNonGitHubRemotes,
+    keepAwake: opts.keepAwake ?? (real ? systemKeepAwake : noKeepAwake),
   });
   await hub.init();
   hub.watchNotices(opts.noticePollMs);
@@ -232,6 +238,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     connection,
     pairing,
     tokens,
+    mock: (drivers.mock as MockDriver | undefined) ?? null,
     async close() {
       pairing.close();
       clearInterval(expiry);

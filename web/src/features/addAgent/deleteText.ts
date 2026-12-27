@@ -1,5 +1,5 @@
-import type { Agent, Approval, Room } from '../../api/types';
-import { plainText } from '../grokbot/help';
+import type { AfkSession, Agent, Approval, Room } from '../../api/types';
+import { isolateName } from '../../lib/safeText';
 
 export interface DeleteContext {
   rooms: Room[];
@@ -8,6 +8,8 @@ export interface DeleteContext {
   agents: Agent[];
   /** Names for room ids the rooms list may not hold. */
   roomNames?: Record<string, string>;
+  /** Away mode sessions the app knows of; only running ones led by this agent count. */
+  afk?: AfkSession[];
 }
 
 export interface DeleteText {
@@ -18,7 +20,7 @@ export interface DeleteText {
 }
 
 function list(names: string[]): string {
-  const n = names.map((x) => `“${plainText(x, 60)}”`);
+  const n = names.map((x) => `“${isolateName(x)}”`);
   if (n.length <= 1) return n.join('');
   return `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`;
 }
@@ -45,6 +47,11 @@ export function deleteConsequences(a: Agent, ctx: DeleteContext): DeleteText {
   for (const r of teams)
     if (r.team!.leadId === null && ACTIVE_TEAM.includes(r.team!.status))
       items.push(`Tessera does not know who leads the team ${list([r.name])}, so it cannot say whether deleting this agent stops that team.`);
+  // Contract: deleting the lead of a running AFK session ends it as if the owner had stopped it.
+  for (const s of (ctx.afk ?? []).filter((x) => x.status === 'running' && x.leadId === a.id))
+    items.push(
+      `It leads away mode in ${list([roomName(s.roomId)])}, so that session stops as if you had pressed Stop: its turns are cancelled and the teams it started stop. Files already changed stay in its worktree.`,
+    );
   const waiting = ctx.approvals.filter((x) => x.status === 'pending' && x.agentId === a.id).length;
   if (waiting) items.push(`${waiting === 1 ? 'Its waiting approval request expires' : `Its ${waiting} waiting approval requests expire`}.`);
   if (a.provider === 'grokbot') items.push('Its stored webhook key is deleted here, and the app never calls its webhook again.');

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, createApi } from '../src/api/client';
 import { AppController } from '../src/state/appController';
 import { EXPIRED_SIGN_IN_CODE } from '../fake-server/seed2';
@@ -9,6 +9,7 @@ import { codeOf, rawSocketWith, startHarness, startSignedIn, waitFor, WS, type H
 let h: Harness | null = null;
 let app: AppController | null = null;
 afterEach(async () => {
+  vi.restoreAllMocks();
   app?.dispose();
   app = null;
   await h?.close();
@@ -89,12 +90,15 @@ describe('sign-in (owner session)', () => {
   });
 
   it('gives the same error for an unknown, a used and an expired code', async () => {
-    h = await startHarness({ requireSignIn: true, signInCodeMs: 30 });
+    h = await startHarness({ requireSignIn: true, signInCodeMs: 60_000 });
     const api = createApi({ baseUrl: h.server.url });
     const used = codeOf(h.server.signInLink());
     await api.signIn(used);
     const expiring = codeOf(h.server.signInLink());
-    await new Promise((r) => setTimeout(r, 60));
+    // Move the hub's clock past the code's lifetime instead of waiting: a short real lifetime could
+    // also run out before the first sign-in above on a busy computer.
+    const later = Date.now() + 60_001;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
     const errors = await Promise.all([
       errorOf(api.signIn('never-issued')),
       errorOf(api.signIn(used)),

@@ -5,6 +5,8 @@ import { AgentForm } from '../agents/AgentForm';
 import { Field } from '../agents/formParts';
 import { copyText, plainText } from '../grokbot';
 import { requestErrorText, type AgentOptionsController } from './optionsController';
+import { toFieldError } from '../agents/errors';
+import { isolateName } from '../../lib/safeText';
 import './addAgent.css';
 
 export const OPTION_LABEL: Record<OptionProvider, string> = { claude: 'Claude', gpt: 'GPT', gemini: 'Gemini' };
@@ -222,6 +224,8 @@ function OptionRow(props: {
   // A ref as well as state: a double click arrives before React re-renders the disabled button.
   const inFlight = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  // v1.24: a refused name, in the hub's words (it names the character), shown beside the Name field.
+  const [nameError, setNameError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [customizing, setCustomizing] = useState(false);
   const [name, setName] = useState(o.defaults.name);
@@ -243,6 +247,7 @@ function OptionRow(props: {
     inFlight.current = true;
     setBusy(kind);
     setError(null);
+    setNameError(null);
     setDone(null);
     try {
       await call();
@@ -253,7 +258,9 @@ function OptionRow(props: {
         setInstructions('');
       }
     } catch (err) {
-      setError(requestErrorText(err));
+      const fe = toFieldError(err);
+      if (kind === 'custom' && fe.field === 'name') setNameError(fe.message);
+      else setError(requestErrorText(err));
     } finally {
       inFlight.current = false;
       setBusy(null);
@@ -333,17 +340,17 @@ function OptionRow(props: {
             e.preventDefault();
             const n = name.trim();
             if (!n || n.length > 80) {
-              setError('Enter a name of 1 to 80 characters.');
+              setNameError('Enter a name of 1 to 80 characters.');
               return;
             }
             const body: AgentCreate = { provider: o.provider, name: n };
             if (model.trim()) body.model = model.trim();
             if (instructions.trim()) body.instructions = instructions;
-            void run('custom', () => props.onCreate(body), `${n} added.`);
+            void run('custom', () => props.onCreate(body), `${isolateName(n)} added.`);
           }}
         >
           <p className="tf-hint">Optional. The defaults are already filled in.</p>
-          <Field id={`${uid}-n`} label="Name">
+          <Field id={`${uid}-n`} label="Name" error={nameError ?? undefined}>
             {(a) => <input {...a} className="tf-input" value={name} maxLength={200} autoComplete="off" onChange={(e) => setName(e.target.value)} />}
           </Field>
           <Field id={`${uid}-m`} label="Model" hint="Leave blank to use the default model.">

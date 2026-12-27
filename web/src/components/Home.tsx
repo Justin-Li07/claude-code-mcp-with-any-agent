@@ -2,6 +2,7 @@ import type { AppState } from '../state/appController';
 import { go } from '../state/hooks';
 import { LogoMark } from './Logo';
 import { Avatar, StatusDot, statusText } from './AgentAvatar';
+import { SafeName } from '../lib/safeText';
 
 export function Home({ app, onNewRoom }: { app: AppState; onNewRoom: () => void }) {
   const agents = app.agents.filter((a) => !a.teamRoomId);
@@ -28,7 +29,7 @@ export function Home({ app, onNewRoom }: { app: AppState; onNewRoom: () => void 
               <li key={a.id}>
                 <Avatar name={a.name} provider={a.provider} size={28} />
                 <span className="home-agent-name">
-                  {a.name} <code>@{a.id}</code>
+                  <SafeName text={a.name} /> <code>@{a.id}</code>
                 </span>
                 <StatusDot agent={a} />
                 <span className="muted home-agent-status">{statusText(a)}</span>

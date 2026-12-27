@@ -1,5 +1,5 @@
 import { authHeader, isValidToken, memorySession, type SessionStore } from './session';
-import type { Agent, AgentOption, Approval, ApprovalDiff, GrokBotConnection, GrokBotInvite, Message, Note, Notice, PendingGrokBot, Provider, Room, Task, Usage } from './types';
+import type { AfkPublish, AfkSession, Agent, AgentOption, Approval, ApprovalDiff, GrokBotConnection, GrokBotInvite, Message, Note, Notice, PendingGrokBot, Provider, Room, Task, Usage } from './types';
 
 export interface AgentCreate {
   name: string;
@@ -38,6 +38,14 @@ export interface RoomPatch {
   recall?: boolean;
   shareToGitHub?: boolean;
   webAccess?: boolean;
+}
+
+/** Phase 3: POST /api/rooms/:id/afk. Settings cannot change after the start. */
+export interface AfkStart {
+  goal: string;
+  allowedCommands?: string[];
+  publish?: AfkPublish;
+  leadId?: string;
 }
 
 export interface ApprovalDecision {
@@ -183,6 +191,18 @@ export function createApi(opts: ApiOptions = {}) {
     deleteNote: (id: string) => request<void>('DELETE', `/notes/${enc(id)}`),
     /** The last 50, newest first. */
     notices: () => request<Notice[]>('GET', '/notices'),
+
+    // Phase 3: AFK mode. Only the browser session can use these.
+    /** Newest first. */
+    afkSessions: (roomId: string) => request<AfkSession[]>('GET', `/rooms/${enc(roomId)}/afk`),
+    /** Sessions in every room, newest first; the sidebar asks for status 'running' after each (re)connect. */
+    allAfkSessions: (q: { status?: AfkSession['status'] } = {}) =>
+      request<AfkSession[]>('GET', '/afk' + (q.status ? `?status=${enc(q.status)}` : '')),
+    startAfk: (roomId: string, body: AfkStart) => request<AfkSession>('POST', `/rooms/${enc(roomId)}/afk`, body),
+    /** 409 afk_ended if it is not running. */
+    stopAfk: (id: string) => request<AfkSession>('POST', `/afk/${enc(id)}/stop`),
+    /** Deletes every lesson in the room. */
+    clearLessons: (roomId: string) => request<void>('DELETE', `/rooms/${enc(roomId)}/lessons`),
 
     // Contract v1.20: one-button agents
     agentOptions: () => request<AgentOption[]>('GET', '/agent-options'),

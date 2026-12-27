@@ -208,6 +208,8 @@ describe('hostile text stays text', () => {
       note: H,
       createdAt: new Date().toISOString(),
       decidedAt: null,
+      standing: false,
+      coveredBy: null,
     };
     const d: ApprovalDiff = {
       approvalId: 'apr_1',
