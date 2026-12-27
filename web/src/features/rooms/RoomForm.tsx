@@ -7,6 +7,8 @@ import { ConfirmDelete, Field, focusSoon, FormError } from '../agents/formParts'
 import '../agents/forms.css';
 import './rooms.css';
 import { SafeName, isolateName } from '../../lib/safeText';
+import { useCommandSupport } from '../commands/hooks';
+import { NoCardNotes } from '../commands/NoCardNotes';
 
 export interface RoomCreateBody {
   name: string;
@@ -16,6 +18,7 @@ export interface RoomCreateBody {
   recall?: boolean;
   shareToGitHub?: boolean;
   webAccess?: boolean;
+  commands?: Room['commands'];
 }
 export interface RoomPatchBody {
   name?: string;
@@ -24,6 +27,7 @@ export interface RoomPatchBody {
   recall?: boolean;
   shareToGitHub?: boolean;
   webAccess?: boolean;
+  commands?: Room['commands'];
 }
 
 /** Providers whose web search the hub cannot reliably turn off: they cannot reply while webAccess is off. */
@@ -71,6 +75,9 @@ export function RoomForm(props: RoomFormProps) {
   // Contract: shareToGitHub is off by default; webAccess is on by default.
   const [share, setShare] = useState(room?.shareToGitHub ?? false);
   const [webAccess, setWebAccess] = useState(room?.webAccess !== false);
+  // Commands that ask first: off for rooms that exist, offered already ticked for new rooms with edit access.
+  const [commandsChoice, setCommandsChoice] = useState<boolean | null>(null);
+  const commandSupport = useCommandSupport();
   const isTeamRoom = !!room?.team;
   const [errors, setErrors] = useState<Errors>({});
   const [busy, setBusy] = useState(false);
@@ -80,6 +87,8 @@ export function RoomForm(props: RoomFormProps) {
 
   const folder = room ? room.projectPath : projectPath.trim() || null;
   const choosable = props.agents.filter((a) => !isTeamHelper(a));
+  const showCommands = room ? commandSupport || room.commands === 'ask' : commandSupport && !!folder && access === 'edit';
+  const askCommands = commandsChoice ?? (room ? room.commands === 'ask' : true);
   const agentsChanged = room ? !sameList(agentIds, room.agentIds) : true;
   const isBot = (id: string) => props.agents.find((a) => a.id === id)?.provider === 'grokbot';
   const hasBot = agentIds.some(isBot);
@@ -118,6 +127,7 @@ export function RoomForm(props: RoomFormProps) {
         if (hasBot) body.recall = recall;
         if (share) body.shareToGitHub = true;
         if (!webAccess) body.webAccess = false;
+        if (showCommands && askCommands) body.commands = 'ask';
         result = await props.onSubmit(body);
       } else {
         const patch: RoomPatchBody = {};
@@ -127,6 +137,7 @@ export function RoomForm(props: RoomFormProps) {
         if (showRecall && recall !== props.room.recall) patch.recall = recall;
         if (share !== props.room.shareToGitHub) patch.shareToGitHub = share;
         if (!isTeamRoom && webAccess !== (props.room.webAccess !== false)) patch.webAccess = webAccess;
+        if (showCommands && askCommands !== (props.room.commands === 'ask')) patch.commands = askCommands ? 'ask' : 'off';
         result = await props.onSubmit(patch);
       }
       props.onSaved?.(result);
@@ -329,6 +340,26 @@ export function RoomForm(props: RoomFormProps) {
             <p className="tf-hint">Agents go back to read only from the next turn.</p>
           ) : null}
         </fieldset>
+
+        {showCommands ? (
+          <fieldset className="tf-fieldset rf-commands">
+            <legend className="tf-legend">Commands</legend>
+            <label className="tf-choice" htmlFor={`${uid}-commands`}>
+              <input id={`${uid}-commands`} type="checkbox" checked={askCommands} aria-describedby={`${uid}-commands-help`} onChange={(e) => setCommandsChoice(e.target.checked)} />
+              <span className="tf-choice-text">
+                <span>Let Claude ask me to run commands</span>
+              </span>
+            </label>
+            <div id={`${uid}-commands-help`} className="rf-access-help">
+              <p className="tf-hint">
+                When this is on and Claude wants to run a command, a card shows you the exact command, and Claude waits for your answer. When it is off, no
+                cards appear here.
+              </p>
+              <p className="tf-warn">A command you allow runs with your own account and can reach your whole computer, not only the project folder.</p>
+              <NoCardNotes className="tf-hint" />
+            </div>
+          </fieldset>
+        ) : null}
 
         <fieldset className="tf-fieldset rf-share">
           <legend className="tf-legend">Sharing to GitHub</legend>

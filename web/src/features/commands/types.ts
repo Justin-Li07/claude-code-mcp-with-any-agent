@@ -20,5 +20,19 @@ export interface CommandRequest {
   decidedAt: string | null;
 }
 
-/** On the room's socket and the app-wide one. The field name `request` is a guess until the contract says. */
+/** On the room's socket and the app-wide one. (contract, slice 1A). */
 export type CommandsEvent = { type: 'command-request.updated'; request: CommandRequest };
+
+export type Decision = 'allow_once' | 'allow_room' | 'deny';
+
+/** One exact command allowed in a room. The roadmap names the route but not this shape: a guess until the contract says. */
+export interface AllowedCommand {
+  id: string;
+  roomId: string;
+  agentId: string;
+  kind: 'command' | 'app';
+  /** Untrusted, complete. */
+  command: string;
+  cwd: string;
+  createdAt: string;
+}

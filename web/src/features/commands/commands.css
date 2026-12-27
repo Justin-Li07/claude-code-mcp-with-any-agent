@@ -1,0 +1,278 @@
+/* Cards for commands that wait for the owner. Theme tokens only. */
+
+/* A card needs more room than the slot gives by default; its buttons stay in view at the bottom. */
+.slot-above:has(.cmd-card) {
+  max-height: 72vh;
+}
+.cmd {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+.cmd-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  padding: var(--t-space-3) var(--t-space-3) 0;
+  border: 2px solid var(--t-warn);
+  border-radius: var(--t-radius);
+  background: var(--t-surface);
+  font-size: var(--t-text-sm);
+  min-width: 0;
+}
+.cmd-card p,
+.cmd-panel p {
+  margin: 0;
+}
+.cmd-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--t-space-3);
+}
+.cmd-title {
+  margin: 0;
+  font-size: var(--t-text-base);
+  overflow-wrap: anywhere;
+}
+.cmd-left {
+  margin-left: auto;
+  color: var(--t-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.cmd-left-soon {
+  color: var(--t-text);
+  font-weight: 600;
+}
+.cmd-label {
+  font-weight: 600;
+}
+.cmd-label .muted {
+  font-weight: 400;
+}
+
+/* Every blank takes its place and wraps, so nothing can be pushed out of sight; always left to right, in the order it is written. */
+.cmd-text {
+  margin: 0;
+  flex: none;
+  max-height: min(28vh, 15rem);
+  overflow-y: auto;
+  padding: var(--t-space-2) var(--t-space-3);
+  border: 1px dashed var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-sunken);
+  color: var(--t-text);
+  font-family: var(--t-font-mono);
+  font-size: var(--t-text-sm);
+  font-variant-ligatures: none;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  direction: ltr;
+  unicode-bidi: isolate-override;
+}
+.cmd-text code {
+  font: inherit;
+  unicode-bidi: inherit;
+}
+.cmd-text-small {
+  max-height: 4.5rem;
+}
+.cmd-note {
+  font-size: var(--t-text-sm);
+  color: var(--t-text-muted);
+  overflow-wrap: anywhere;
+}
+.cmd-note-warn {
+  color: var(--t-text);
+  background: var(--t-warn-soft);
+  border-left: 3px solid var(--t-warn);
+  padding: 2px var(--t-space-2);
+}
+.cmd-facts {
+  margin: 0;
+  display: grid;
+  gap: 2px;
+}
+.cmd-facts > div {
+  display: flex;
+  gap: var(--t-space-2);
+}
+.cmd-facts dt {
+  flex: none;
+  width: 4.5rem;
+  color: var(--t-text-muted);
+}
+.cmd-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cmd-warnings {
+  margin: 0;
+  padding: var(--t-space-2) var(--t-space-3) var(--t-space-2) 1.75rem;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-warn-soft);
+  border-left: 3px solid var(--t-warn);
+  overflow-wrap: anywhere;
+}
+
+/* The agent's own words: the same dashed, sunken box as elsewhere in the app. */
+.cmd-why {
+  border: 1px dashed var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-sunken);
+  padding: var(--t-space-2) var(--t-space-3);
+}
+.cmd-why-label {
+  color: var(--t-text-muted);
+  overflow-wrap: anywhere;
+}
+.cmd-why-text {
+  max-height: 8rem;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--t-font-mono);
+}
+.cmd-note-box {
+  flex: none;
+  min-height: 2.25rem;
+}
+
+.cmd-footer {
+  position: sticky;
+  bottom: 0;
+  margin: 0 calc(-1 * var(--t-space-3));
+  padding: var(--t-space-2) var(--t-space-3) var(--t-space-3);
+  border-top: 1px solid var(--t-border);
+  border-radius: 0 0 var(--t-radius) var(--t-radius);
+  background: var(--t-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+.cmd-footer > div:empty {
+  display: none;
+}
+.cmd-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-2);
+  padding: var(--t-space-1) var(--t-space-2);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-warn-soft);
+  border-left: 3px solid var(--t-warn);
+}
+.cmd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+}
+.cmd-btn {
+  white-space: normal;
+}
+.cmd-btn[aria-disabled='true'] {
+  opacity: 0.55;
+}
+
+.cmd-line,
+.cmd-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-2);
+  padding: var(--t-space-2) var(--t-space-3);
+  border-radius: var(--t-radius);
+  background: var(--t-info-soft);
+  font-size: var(--t-text-sm);
+  min-width: 0;
+}
+.cmd-line > span:first-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cmd-pager {
+  display: flex;
+  gap: var(--t-space-1);
+}
+.cmd-result {
+  background: var(--t-surface);
+  border: 1px solid var(--t-border);
+  border-left: 3px solid var(--t-border-strong);
+}
+.cmd-result-ok {
+  border-left-color: var(--t-ok);
+}
+.cmd-result-unsure {
+  border-left-color: var(--t-warn);
+}
+.cmd-result p {
+  margin: 0;
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.cmd-result .cmd-text {
+  flex: 1 1 100%;
+  order: 3;
+}
+
+.cmd-panel section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+.cmd-allowed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-4);
+}
+.cmd-allowed li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--t-space-1);
+}
+.cmd-allowed .cmd-text {
+  width: 100%;
+  max-height: 12rem;
+}
+
+/* An agent that waits is not working: its busy signs give way to this one. */
+.cmd-chip,
+.cmd-under {
+  color: var(--t-text);
+  font-weight: 600;
+}
+.agent-chip:has(.cmd-chip) .status-dot {
+  background: var(--t-accent);
+  animation: none;
+}
+.agent-chip:has(.cmd-chip) > .sr-only {
+  display: none;
+}
+.msg-main:has(.cmd-under) .typing {
+  display: none;
+}
+.cmd-under {
+  margin: var(--t-space-1) 0 0;
+  font-size: var(--t-text-sm);
+}
+.cmd-mark {
+  flex: none;
+  min-width: 1.25rem;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--t-accent);
+  color: var(--t-text-on-accent);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-align: center;
+}
+.room-link:has(.cmd-mark-own) .room-busy {
+  display: none;
+}
