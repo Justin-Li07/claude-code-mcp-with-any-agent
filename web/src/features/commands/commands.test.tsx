@@ -468,6 +468,18 @@ describe('contract v1.36', () => {
     expect(timer).toHaveTextContent('59m 30s left');
   });
 
+  it('scrolls the note clear of the buttons that lie over it', async () => {
+    await mount(server({ list: [request()] }));
+    const note = within(card()).getByRole('textbox');
+    const slot = card().closest('.slot-above')!;
+    const rect = (top: number, bottom: number) => () => ({ top, bottom, left: 0, right: 100, x: 0, y: top, width: 100, height: bottom - top, toJSON: () => '' });
+    note.getBoundingClientRect = rect(300, 336);
+    card().querySelector('.cmd-footer')!.getBoundingClientRect = rect(280, 400);
+    note.focus();
+    await wait(50);
+    expect(slot.scrollTop).toBeGreaterThanOrEqual(60);
+  });
+
   it('limits the note to 1,000 characters and counts near the end', async () => {
     await mount(server({ list: [request()] }));
     const note = within(card()).getByRole('textbox');

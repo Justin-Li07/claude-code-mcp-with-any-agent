@@ -12,6 +12,8 @@
   min-height: 0;
 }
 .cmd {
+  /* Holds the text for screen readers, which would otherwise make the whole page scroll. */
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
@@ -141,7 +143,7 @@
   overflow-wrap: anywhere;
   font-family: var(--t-font-mono);
 }
-.cmd-note-box {
+.cmd .cmd-note-box {
   flex: none;
   min-height: 2.25rem;
 }
@@ -176,10 +178,10 @@
   flex-wrap: wrap;
   gap: var(--t-space-2);
 }
-.cmd-btn {
+.cmd .cmd-btn {
   white-space: normal;
 }
-.cmd-btn[aria-disabled='true'] {
+.cmd .cmd-btn[aria-disabled='true'] {
   opacity: 0.55;
 }
 
@@ -276,6 +278,7 @@
   font-size: var(--t-text-sm);
 }
 .cmd-mark {
+  position: relative;
   flex: none;
   min-width: 1.25rem;
   padding: 0 6px;
@@ -320,12 +323,16 @@
   .cmd-actions {
     gap: 6px;
   }
-  .cmd-btn {
-    padding: 6px 10px;
+  .cmd .cmd-btn {
+    padding: 4px 10px;
     font-size: var(--t-text-sm);
   }
   .cmd-more {
-    gap: var(--t-space-1) var(--t-space-2);
+    flex-wrap: nowrap;
+  }
+  .cmd-more > span {
+    flex: 1 1 0;
+    min-width: 0;
   }
   .cmd-line-pager {
     padding: var(--t-space-1) var(--t-space-2);
@@ -333,5 +340,17 @@
   /* One more button in the header has to fit in 320 px. */
   .room-header-actions {
     flex-wrap: wrap;
+  }
+}
+@media (max-width: 340px) {
+  .room-header-actions .btn-sm {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+}
+/* In a short window the command needs the height. The same words stand in the warnings and beside the room's rule. */
+@media (max-height: 600px) {
+  .cmd-footer .cmd-note-warn {
+    display: none;
   }
 }

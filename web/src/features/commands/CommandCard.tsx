@@ -39,6 +39,7 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
   const box = useRef<HTMLPreElement>(null);
   const footer = useRef<HTMLDivElement>(null);
   const buttons = useRef<HTMLDivElement>(null);
+  const noteBox = useRef<HTMLTextAreaElement>(null);
   const guard = useGuard(buttons, `${shown}|${entry.sending ?? ''}|${entry.error ?? ''}`);
   const view = useOutOfView(box, footer, shown);
   const [note, setNote] = useState(() => hub.drafts.get(r.id) ?? '');
@@ -148,6 +149,19 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
     </button>
   );
 
+  /** The buttons lie over the bottom of the card, and the browser takes a field behind them for visible: scroll the note clear of them. */
+  const uncover = useCallback(() => {
+    requestAnimationFrame(() => {
+      const el = noteBox.current;
+      const slot = el?.closest('.slot-above');
+      if (!el || !slot || !footer.current || document.activeElement !== el) return;
+      const covered = el.getBoundingClientRect().bottom - footer.current.getBoundingClientRect().top;
+      if (covered > -4) slot.scrollTop += covered + 4;
+    });
+  }, []);
+  // The line about the rest of the command makes the buttons' part taller.
+  useEffect(uncover, [uncover, view]);
+
   const showMore = () => {
     const el = box.current;
     if (!el) return;
@@ -255,7 +269,9 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
         Note to the agent <span className="muted">(optional, sent with your answer)</span>
       </label>
       <textarea
+        ref={noteBox}
         id={`${uid}-note`}
+        onFocus={uncover}
         className="textarea cmd-note-box"
         rows={1}
         maxLength={NOTE_MAX}
@@ -265,6 +281,7 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
         onChange={(e) => {
           setNote(e.target.value);
           hub.drafts.set(r.id, e.target.value);
+          uncover();
         }}
       />
 
@@ -300,8 +317,8 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
         </p>
         <div className="cmd-actions" ref={buttons}>
           {button('allow_once', 'Allow once', `${moreId} ${reachId}${runsFiles ? ` ${filesId}` : ''}`)}
-          {button('allow_room', 'Allow this exact command in this room', `${moreId} ${reachId} ${roomId}${runsFiles ? ` ${filesId}` : ''}`)}
           {button('deny', 'No', moreId)}
+          {button('allow_room', 'Allow this exact command in this room', `${moreId} ${reachId} ${roomId}${runsFiles ? ` ${filesId}` : ''}`)}
         </div>
       </div>
     </section>
