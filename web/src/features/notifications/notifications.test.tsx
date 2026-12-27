@@ -7,7 +7,7 @@ import { forgetClaims } from './claims';
 import { compose } from './content';
 import { NotificationSettings } from './NotificationSettings';
 import { SETTING_KEY, notificationState, turnOff, turnOn } from './setting';
-import { BURST_MS, NotificationWatcher, type TurnEnded } from './watcher';
+import { BURST_MS, NotificationWatcher } from './watcher';
 
 class FakeNotification {
   static permission: NotificationPermission = 'granted';
@@ -85,8 +85,8 @@ async function start(hub = hubWith()) {
     await vi.advanceTimersByTimeAsync(BURST_MS);
   };
   /** The hub says a turn ended (contract v1.35). */
-  const turn = (status: TurnEnded['status'], messageId: string | null = 'm-turn', roomId = 'r1') =>
-    emit({ type: 'turn.ended', roomId, agentId: 'a', messageId, status } as unknown as HubEvent);
+  const turn = (status: Extract<HubEvent, { type: 'turn.ended' }>['status'], messageId: string | null = 'm-turn', roomId = 'r1') =>
+    emit({ type: 'turn.ended', roomId, agentId: 'a', messageId, status });
   return { hub, app, watcher, ws, emit, settle, turn };
 }
 
@@ -127,6 +127,14 @@ describe('what raises a notice', () => {
     await t.turn('failed');
     await t.settle();
     expect(bodies()).toEqual([`${ADA} could not finish a turn in ${KITCHEN}.`]);
+  });
+
+  it('the very event the real hub sends for an unavailable agent, the only one that arrives', async () => {
+    const hub = hubWith({ agents: [agent({ id: 'claude', name: 'Claude', status: 'unavailable' })], rooms: [room({ id: 'room_11e7b7327c9347b4826b', name: 'Kitchen' })] });
+    const t = await start(hub);
+    await t.emit({ type: 'turn.ended', roomId: 'room_11e7b7327c9347b4826b', agentId: 'claude', messageId: 'msg_a67a29e536884b10b4b5', status: 'failed' });
+    await t.settle();
+    expect(bodies()).toEqual([`${iso('Claude')} could not finish a turn in ${KITCHEN}.`]);
   });
 
   it('a failed turn in a team room names the room the team works for, not the team', async () => {
@@ -211,7 +219,7 @@ describe('what raises nothing', () => {
     await vi.advanceTimersByTimeAsync(20);
     t.ws().open();
     // Held while the lists load, then once more when live.
-    t.ws().emit({ type: 'turn.ended', roomId: 'r1', agentId: 'a', messageId: 'm-turn', status: 'failed' } as unknown as HubEvent);
+    t.ws().emit({ type: 'turn.ended', roomId: 'r1', agentId: 'a', messageId: 'm-turn', status: 'failed' });
     await flush(30);
     await t.turn('failed');
     await t.settle();

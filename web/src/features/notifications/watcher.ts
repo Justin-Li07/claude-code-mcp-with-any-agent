@@ -12,18 +12,6 @@ import { claim } from './claims';
 import { compose, type Item } from './content';
 import { notificationState, subscribeSetting } from './setting';
 
-/**
- * Contract v1.35: once for each turn the hub began, on the app-wide socket too. An older hub never
- * sends it, and then there is no notice for a failed turn. Declared here until api/types.ts has it.
- */
-export interface TurnEnded {
-  type: 'turn.ended';
-  roomId: string;
-  agentId: string;
-  messageId: string | null;
-  status: 'complete' | 'failed' | 'stopped';
-}
-
 /** Things that happen within this long of each other share one notice. */
 export const BURST_MS = 1500;
 
@@ -45,7 +33,7 @@ export class NotificationWatcher {
     const onPageHide = () => this.closeAll();
     window.addEventListener('pagehide', onPageHide);
     this.stops = [
-      this.app.subscribeEvents((e) => this.onEvent(e as HubEvent | TurnEnded)),
+      this.app.subscribeEvents((e) => this.onEvent(e)),
       this.app.store.subscribe(() => this.onState(this.app.store.get())),
       subscribeSetting(() => {
         if (notificationState() !== 'on') this.closeAll();
@@ -91,7 +79,7 @@ export class NotificationWatcher {
     for (const x of Object.values(s.afk)) if (!this.away.has(x.id)) this.away.set(x.id, x.status);
   }
 
-  private onEvent(e: HubEvent | TurnEnded) {
+  private onEvent(e: HubEvent) {
     const live = this.isLive(this.app.store.get());
     switch (e.type) {
       case 'approval.updated': {
@@ -120,6 +108,7 @@ export class NotificationWatcher {
         if (live && before === 'running' && x.status !== 'running') this.raise({ key: `away:${x.id}`, kind: 'away-ended', roomId: x.roomId, status: x.status });
         return;
       }
+      // Contract v1.35. An older hub never sends it, and then a failed turn raises nothing.
       case 'turn.ended':
         // Only `failed` counts: a turn the owner stopped, or one ended for a merge, is `stopped`.
         if (live && e.status === 'failed')
