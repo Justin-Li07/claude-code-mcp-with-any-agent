@@ -8,6 +8,7 @@ import { NoticesButton } from '../features/notices';
 import { isTeamActive, isTeamEnded, TEAM_STATUS_LABEL, TEAM_STATUS_SHORT } from '../state/teams';
 import { go, type Route } from '../state/hooks';
 import { Wordmark } from './Logo';
+import { SidebarMarks } from '../features/slots';
 import { SafeName } from '../lib/safeText';
 
 interface Props {
@@ -55,6 +56,7 @@ export function Sidebar({ app, route, onNewRoom, onNavigate, onSignOut }: Props)
           <span className={`team-status team-status-${status}`} title={TEAM_STATUS_LABEL[status]}>
             {TEAM_STATUS_SHORT[status]}
           </span>
+          <SidebarMarks room={t} />
           {busyRooms.has(t.id) && <span className="room-busy" title="Agents working" aria-label="agents working" />}
         </a>
       </li>
@@ -92,6 +94,7 @@ export function Sidebar({ app, route, onNewRoom, onNavigate, onSignOut }: Props)
             </span>
           )}
           {n.room.paused && <span className="room-flag" title="Paused">paused</span>}
+          <SidebarMarks room={n.room} />
           {busyRooms.has(n.room.id) && <span className="room-busy" title="Agents working" aria-label="agents working" />}
         </a>
         {teams.length > 0 && (

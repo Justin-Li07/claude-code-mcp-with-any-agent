@@ -510,15 +510,15 @@ kbd {
 .room {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
-  grid-template-areas: 'header' 'banners' 'msgs' 'paused' 'composer';
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto auto;
+  grid-template-areas: 'header' 'banners' 'msgs' 'paused' 'above' 'composer';
   height: 100%;
   min-height: 0;
   position: relative;
 }
 .room.with-panel {
   grid-template-columns: minmax(0, 1fr) 360px;
-  grid-template-areas: 'header panel' 'banners panel' 'msgs panel' 'paused panel' 'composer panel';
+  grid-template-areas: 'header panel' 'banners panel' 'msgs panel' 'paused panel' 'above panel' 'composer panel';
 }
 .room-banners {
   grid-area: banners;
@@ -641,6 +641,20 @@ kbd {
 .paused-banner {
   grid-area: paused;
   margin: 0 20px 6px;
+}
+
+/* What features show above the composer (src/features). It scrolls by itself, so the chat keeps room. */
+.slot-above {
+  grid-area: above;
+  width: 100%;
+  max-width: 900px;
+  max-height: 45vh;
+  overflow-y: auto;
+  margin: 0 auto;
+  padding: 6px 20px 0;
+}
+.slot-above:empty {
+  display: none;
 }
 
 /* ---------- Messages ---------- */
@@ -1157,7 +1171,7 @@ kbd {
 @media (max-width: 1100px) {
   .room.with-panel {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: 'header' 'banners' 'msgs' 'paused' 'composer';
+    grid-template-areas: 'header' 'banners' 'msgs' 'paused' 'above' 'composer';
   }
   .room-panel {
     position: absolute;
@@ -1228,6 +1242,7 @@ kbd {
     padding: 56px 16px 24px;
   }
   .msg-list,
+  .slot-above,
   .composer-wrap {
     padding-left: 12px;
     padding-right: 12px;

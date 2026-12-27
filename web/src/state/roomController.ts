@@ -1,5 +1,6 @@
 import { ApiError, isSignedOutError, type AfkStart, type Api } from '../api/client';
 import type { HubEvent, Task } from '../api/types';
+import type { MessageExtras } from '../features/feature';
 import { LiveSocket, type WebSocketCtor } from './liveSocket';
 import { applyEvent, applySnapshot, applySnapshotAfk, upsertNote, initialRoomState, prependOlder, upsertMessage, type RoomState } from './roomState';
 import { Store } from './store';
@@ -20,6 +21,14 @@ export interface RoomControllerDeps {
   onSignedOut?: () => void;
 }
 
+/** A part of the room with its own state (src/features). */
+export interface RoomListener {
+  /** Every event on the room's socket, after the room has applied it. */
+  onEvent: (e: HubEvent) => void;
+  /** The room has just synced after a (re)connect; events that arrived meanwhile follow. */
+  onSync: () => void;
+}
+
 let tempSeq = 0;
 
 /** Owns one room's live state: socket, sync, sending and paging. */
@@ -27,6 +36,9 @@ export class RoomController {
   readonly store: Store<RoomState>;
   private socket: LiveSocket;
   private readonly pageSize: number;
+  private readonly listeners = new Set<RoomListener>();
+  /** The room has synced on the socket that is open now. */
+  private synced = false;
 
   constructor(
     readonly roomId: string,
@@ -43,6 +55,7 @@ export class RoomController {
       onEvent: (e) => this.onEvent(e),
       onSignedOut: () => deps.onSignedOut?.(),
       onStatus: (conn, detail) => {
+        if (conn !== 'live') this.synced = false;
         this.store.update((s) => {
           if (s.deleted) return { ...s, conn: 'gone' };
           if (conn === 'gone') return { ...s, conn, deleted: true };
@@ -63,11 +76,20 @@ export class RoomController {
 
   dispose() {
     this.socket.dispose();
+    this.synced = false;
+  }
+
+  /** Returns the function that stops listening. If the room has synced already, onSync runs at once. */
+  listen(l: RoomListener): () => void {
+    this.listeners.add(l);
+    if (this.synced) l.onSync();
+    return () => this.listeners.delete(l);
   }
 
   private onEvent(e: HubEvent): boolean {
     const { state, refetch } = applyEvent(this.store.get(), e);
     this.store.set(state);
+    for (const l of this.listeners) l.onEvent(e);
     return refetch;
   }
 
@@ -91,6 +113,8 @@ export class RoomController {
       return;
     }
     this.store.update((s) => applySnapshot(s, { room, agents, messages, tasks, usage, notes, afk, pageSize: this.pageSize }));
+    this.synced = true;
+    for (const l of this.listeners) l.onSync();
   }
 
   async loadOlder() {
@@ -108,13 +132,13 @@ export class RoomController {
   }
 
   /** Send a user message. Shows a local bubble until the hub confirms it. */
-  async send(text: string, replyTo?: string) {
+  async send(text: string, replyTo?: string, extras?: MessageExtras) {
     const tempId = `local-${++tempSeq}`;
     this.store.update((s) => ({
       ...s,
-      pending: [...s.pending, { tempId, text, state: 'sending', error: null, createdAt: new Date().toISOString() }],
+      pending: [...s.pending, { tempId, text, state: 'sending', error: null, createdAt: new Date().toISOString(), ...(extras ? { extras } : {}) }],
     }));
-    await this.deliver(tempId, text, replyTo);
+    await this.deliver(tempId, text, replyTo, extras);
   }
 
   async retry(tempId: string) {
@@ -124,16 +148,16 @@ export class RoomController {
       ...s,
       pending: s.pending.map((x) => (x.tempId === tempId ? { ...x, state: 'sending', error: null } : x)),
     }));
-    await this.deliver(tempId, p.text);
+    await this.deliver(tempId, p.text, undefined, p.extras);
   }
 
   discard(tempId: string) {
     this.store.update((s) => ({ ...s, pending: s.pending.filter((x) => x.tempId !== tempId) }));
   }
 
-  private async deliver(tempId: string, text: string, replyTo?: string) {
+  private async deliver(tempId: string, text: string, replyTo?: string, extras?: MessageExtras) {
     try {
-      const msg = await this.deps.api.sendMessage(this.roomId, replyTo ? { text, replyTo } : { text });
+      const msg = await this.deps.api.sendMessage(this.roomId, { text, ...(replyTo ? { replyTo } : {}), ...extras });
       this.store.update((s) => ({
         ...s,
         pending: s.pending.filter((x) => x.tempId !== tempId),

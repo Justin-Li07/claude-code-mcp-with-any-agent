@@ -1,4 +1,5 @@
 import type { AfkSession, Agent, HubEvent, Message, Note, Room, Task, Usage } from '../api/types';
+import type { MessageExtras } from '../features/feature';
 import { upsertSession } from './afk';
 
 /** A message the user typed that the hub has not confirmed yet. */
@@ -8,6 +9,8 @@ export interface PendingSend {
   state: 'sending' | 'error';
   error: string | null;
   createdAt: string;
+  /** What features added to it, kept for a retry. */
+  extras?: MessageExtras;
 }
 
 export type ConnStatus = 'connecting' | 'syncing' | 'live' | 'reconnecting' | 'gone' | 'closed';

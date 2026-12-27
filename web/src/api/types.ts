@@ -1,5 +1,15 @@
 // Mirrors docs/PROTOCOL.md v1.20: phase 1 (frozen at v1.6 plus fixes), phase 2 (Teams, approvals,
 // sign-in, notes) and phase 3 (AFK mode). Keep in sync with the contract.
+// The types of activity, commands, files and changes are in src/features/<name>/types.ts.
+
+import type { ActivityEvent } from '../features/activity/types';
+import type { ChangesEvent } from '../features/changes/types';
+import type { CommandsEvent } from '../features/commands/types';
+import type { FilesEvent, RoomFile } from '../features/files/types';
+
+export type { Activity } from '../features/activity/types';
+export type { CommandRequest } from '../features/commands/types';
+export type { RoomFile } from '../features/files/types';
 
 export type Provider = 'claude' | 'gemini' | 'grok' | 'grokbot' | 'gpt' | 'mock';
 
@@ -41,6 +51,8 @@ export interface Room {
    * Always sent by a phase 2 hub; optional here only so phase 1 fixtures stay valid. Test with `!== false`.
    */
   webAccess?: boolean;
+  /** Whether agents may ask to run a command. A hub that does not send it yet means 'off': test with `=== 'ask'`. */
+  commands?: 'off' | 'ask';
   /** null for an ordinary room; set for a team's room (phase 2). */
   team: Team | null;
 }
@@ -69,6 +81,8 @@ export interface Message {
   error: string | null;
   replyTo: string | null;
   createdAt: string;
+  /** Files sent with the message. A hub that does not send it yet means none: use `m.files ?? []`. */
+  files?: RoomFile[];
 }
 
 export interface Task {
@@ -111,7 +125,12 @@ export type HubEvent =
   // Contract v1.22: adding a Grok Bot by one message (app-wide socket)
   | { type: 'grokbot.invite'; invite: GrokBotInvite } // message is always null in events
   | { type: 'grokbot.pending'; pending: PendingGrokBot }
-  | { type: 'grokbot.pending.deleted'; id: string };
+  | { type: 'grokbot.pending.deleted'; id: string }
+  // Each of these is handled by its own feature, not by the room's state
+  | ActivityEvent
+  | CommandsEvent
+  | FilesEvent
+  | ChangesEvent;
 
 /** WebSocket close code: room is missing or deleted. Never reconnect after it. */
 export const CLOSE_ROOM_GONE = 4404;

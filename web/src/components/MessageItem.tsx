@@ -5,6 +5,7 @@ import { Avatar } from './AgentAvatar';
 import { GrokBotWaiting } from './GrokBotWaiting';
 import { Markdown } from './Markdown';
 import { SystemText } from './SystemText';
+import { UnderMessage } from '../features/slots';
 import { SafeName, isolateName } from '../lib/safeText';
 
 export const MessageItem = memo(function MessageItem({ message, agent }: { message: Message; agent?: Agent }) {
@@ -53,6 +54,7 @@ export const MessageItem = memo(function MessageItem({ message, agent }: { messa
           )}
           {m.status === 'stopped' && !m.text && <p className="msg-note">Stopped before replying.</p>}
         </div>
+        <UnderMessage message={m} agent={agent} />
       </div>
     </li>
   );

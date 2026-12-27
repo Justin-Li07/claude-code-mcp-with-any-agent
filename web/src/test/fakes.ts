@@ -1,5 +1,5 @@
 import { memorySession, type SessionStore } from '../api/session';
-import type { Api } from '../api/client';
+import { ApiError, type Api } from '../api/client';
 import type { AfkSession, Agent, HubEvent, Message, Room, Task, Usage } from '../api/types';
 
 /** Minimal WebSocket stand-in that tests drive by hand. */
@@ -98,6 +98,8 @@ export interface FakeHub {
   fail: boolean;
   /** Phase 3: sessions returned for every room, newest first. */
   afk?: AfkSession[];
+  /** Answers the routes that features call themselves. */
+  request?: (method: string, path: string, body?: unknown) => Promise<unknown>;
 }
 
 /** An in-memory Api whose responses tests can change between calls. */
@@ -115,6 +117,9 @@ export function fakeApi(hub: FakeHub, session: SessionStore = memorySession(TEST
   const notImpl = () => Promise.reject(new Error('not used in this test'));
   return {
     session,
+    // A hub without the features' routes, unless a test sets hub.request.
+    request: (method: string, path: string, body?: unknown) =>
+      hub.request ? hub.request(method, path, body) : Promise.reject(new ApiError(404, 'not_found', 'Not found')),
     health: () => call('health', () => ({ ok: true as const, version: 'test' })),
     agents: () => call('agents', () => hub.agents),
     createAgent: notImpl,

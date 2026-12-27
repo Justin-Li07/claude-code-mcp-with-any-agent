@@ -85,6 +85,9 @@ export function MessageList({ messages, pending, agents, hasMore, loadingOlder, 
                 </div>
                 <div className="msg-body">
                   <Markdown text={p.text} />
+                  {!!p.extras?.fileIds?.length && (
+                    <p className="msg-note">{p.extras.fileIds.length === 1 ? 'With 1 file' : `With ${p.extras.fileIds.length} files`}</p>
+                  )}
                   {p.state === 'error' && (
                     <div className="msg-error" role="alert">
                       <span>{p.error}</span>

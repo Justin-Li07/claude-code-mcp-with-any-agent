@@ -11,6 +11,7 @@ import { DEFAULT_NAMES, FakeAgentOptions, OPTION_PROVIDERS } from './agentOption
 import type { OptionProvider } from '../src/api/types';
 import { FakeGrokConnection, type ConnectionStart } from './grokbotConnection';
 import { FakeGrokPairing } from './grokbotPairing';
+import type { FakeFeature, FakeTurn, MakeFakeFeature } from './features/feature';
 import { chunkText, parseMentions, slugifyAgentId, validProjectPath, webhookHostOf } from './util';
 
 export interface HubOptions {
@@ -145,6 +146,8 @@ export class FakeHub {
   private afk = new Map<string, AfkInternal>();
   private notRepositories = new Set<string>();
   readonly startedAt = new Date().toISOString();
+  /** Activity, commands, files and changes: see features/feature.ts. */
+  readonly features: FakeFeature[] = [];
 
   constructor(options: HubOptions = {}) {
     this.opts = {
@@ -190,6 +193,10 @@ export class FakeHub {
     });
   }
 
+  addFeature(make: MakeFakeFeature) {
+    this.features.push(make(this));
+  }
+
   /** Contract v1.22: adding a Grok Bot by one message (REST under /api/grokbot/invite and /pending). */
   readonly pairing: FakeGrokPairing;
 
@@ -224,10 +231,12 @@ export class FakeHub {
     return () => this.listeners.delete(l);
   }
 
-  private emit(e: HubEvent, scope: EventScope) {
+  /** For features too: an event to every app-wide socket, and with roomId that room's. */
+  emit(e: HubEvent, scope: EventScope) {
     for (const l of this.listeners) l(structuredClone(e), scope);
   }
-  private emitRoom(roomId: string, e: HubEvent) {
+  /** For features too: an event on one room's sockets. */
+  emitRoom(roomId: string, e: HubEvent) {
     this.emit(e, { kind: 'room', roomId });
   }
   private emitAgent(id: string) {
@@ -480,7 +489,8 @@ export class FakeHub {
     return this.rooms.has(id);
   }
 
-  private room(id: string): Room {
+  /** The live room, or 404. */
+  room(id: string): Room {
     const r = this.rooms.get(id);
     if (!r) throw new HubError(404, 'not_found', `No room with id ${id}`);
     return r;
@@ -504,6 +514,11 @@ export class FakeHub {
   private checkRecall(v: unknown): boolean {
     if (typeof v === 'boolean') return v;
     throw new HubError(400, 'invalid_recall', 'recall must be true or false');
+  }
+
+  private checkCommands(v: unknown): 'off' | 'ask' {
+    if (v !== 'off' && v !== 'ask') throw new HubError(400, 'invalid_request', 'commands must be off or ask');
+    return v;
   }
 
   createRoom(body: Record<string, unknown>): Room {
@@ -530,6 +545,7 @@ export class FakeHub {
       recall,
       shareToGitHub: body.shareToGitHub === undefined ? false : this.checkBool(body.shareToGitHub, 'shareToGitHub'),
       webAccess: body.webAccess === undefined ? true : this.checkBool(body.webAccess, 'webAccess'),
+      commands: body.commands === undefined ? 'off' : this.checkCommands(body.commands),
       team: null,
     };
     this.rooms.set(id, room);
@@ -554,6 +570,7 @@ export class FakeHub {
     if (body.recall !== undefined) next.recall = this.checkRecall(body.recall);
     if (body.shareToGitHub !== undefined) next.shareToGitHub = this.checkBool(body.shareToGitHub, 'shareToGitHub');
     if (body.webAccess !== undefined) next.webAccess = this.checkBool(body.webAccess, 'webAccess');
+    if (body.commands !== undefined) next.commands = this.checkCommands(body.commands);
     const removed = room.agentIds.filter((a) => !next.agentIds.includes(a));
     const rt = this.runtime.get(id)!;
     if (removed.length) {
@@ -589,6 +606,7 @@ export class FakeHub {
     this.messages.delete(id);
     this.usage.delete(id);
     this.notes.delete(id);
+    for (const f of this.features) f.roomDeleted?.(id);
     for (const [tid, t] of this.tasks) if (t.roomId === id) this.tasks.delete(tid);
     this.opts.log(`room deleted: ${id}`);
     this.emit({ type: 'room.deleted', roomId: id }, { kind: 'app', roomId: id });
@@ -620,7 +638,8 @@ export class FakeHub {
     return structuredClone(list.slice(Math.max(0, end - limit), end));
   }
 
-  private findMessage(roomId: string, id: string) {
+  /** The live message. */
+  findMessage(roomId: string, id: string) {
     return this.messages.get(roomId)?.find((m) => m.id === id);
   }
 
@@ -640,6 +659,7 @@ export class FakeHub {
       error: null,
       replyTo: null,
       createdAt: new Date().toISOString(),
+      files: [],
       ...extra,
     };
     this.messages.get(roomId)!.push(m);
@@ -658,7 +678,8 @@ export class FakeHub {
   postUserMessage(roomId: string, body: Record<string, unknown>): Message {
     const room = this.room(roomId);
     const text = typeof body.text === 'string' ? body.text : '';
-    if (!text.trim()) throw new HubError(400, 'invalid_text', 'A message needs some text');
+    const files = this.features.flatMap((f) => f.messageFiles?.(roomId, body) ?? []);
+    if (!text.trim() && files.length === 0) throw new HubError(400, 'invalid_text', 'A message needs some text');
     let replyTo: string | null = null;
     if (body.replyTo !== undefined && body.replyTo !== null) {
       if (typeof body.replyTo !== 'string' || !this.findMessage(roomId, body.replyTo))
@@ -676,7 +697,7 @@ export class FakeHub {
       room.paused = false;
       this.emitRoomUpdated(room);
     }
-    const m = this.addMessage(roomId, { kind: 'user', id: null, name: 'You' }, text, 'complete', { replyTo });
+    const m = this.addMessage(roomId, { kind: 'user', id: null, name: 'You' }, text, 'complete', { replyTo, files });
     this.route(roomId, m, null);
     return { ...m };
   }
@@ -768,9 +789,14 @@ export class FakeHub {
     if (agent.provider === 'grokbot') this.grokbotBusy.add(agent.id);
     this.emitAgent(agent.id);
     const source = this.findMessage(roomId, sourceId)?.text ?? '';
+    const turn: FakeTurn = { roomId, agent, message: msg, source, signal: ac.signal, wait: (ms) => wait(ms, ac.signal) };
     try {
-      if (agent.provider === 'grokbot') await this.grokbotTurn(roomId, agent, msg, source, rt.running);
-      else await this.streamTurn(roomId, agent, msg, source, ac.signal);
+      let reply: string | undefined;
+      for (const f of this.features) reply = (await f.beforeReply?.(turn)) || reply;
+      if (ac.signal.aborted) {
+        // Stopped while a feature was at work.
+      } else if (agent.provider === 'grokbot') await this.grokbotTurn(roomId, agent, msg, source, rt.running, reply);
+      else await this.streamTurn(roomId, agent, msg, source, ac.signal, reply);
     } catch (err) {
       if (!ac.signal.aborted && msg.status === 'streaming') {
         msg.status = 'failed';
@@ -778,6 +804,7 @@ export class FakeHub {
         this.updated(msg);
       }
     }
+    for (const f of this.features) f.afterTurn?.(turn);
     if (rt.running?.messageId === msg.id) rt.running = null;
     if (agent.provider === 'grokbot') {
       this.grokbotBusy.delete(agent.id);
@@ -903,8 +930,8 @@ export class FakeHub {
     };
   }
 
-  private async streamTurn(roomId: string, agent: Agent, msg: Message, source: string, signal: AbortSignal) {
-    const { text, mode } = this.replyFor(roomId, agent, source);
+  private async streamTurn(roomId: string, agent: Agent, msg: Message, source: string, signal: AbortSignal, reply?: string) {
+    const { text, mode } = reply === undefined ? this.replyFor(roomId, agent, source) : { text: reply, mode: 'normal' as const };
     const pieces = mode === 'slow' ? chunkText(text, 30) : chunkText(text, this.opts.chunks);
     const gap = mode === 'slow' ? Math.max(1, Math.floor(this.opts.slowMs / Math.max(1, pieces.length))) : this.opts.chunkMs;
     for (let i = 0; i < pieces.length; i++) {
@@ -940,7 +967,7 @@ export class FakeHub {
    * A Grok Bot turn: the hub "calls the webhook", then waits for one `submit_reply` with the turn token.
    * The fake bot submits after `grokbotDelayMs`. The whole reply arrives as one delta.
    */
-  private grokbotTurn(roomId: string, agent: Agent, msg: Message, source: string, turn: RunningTurn): Promise<void> {
+  private grokbotTurn(roomId: string, agent: Agent, msg: Message, source: string, turn: RunningTurn, text?: string): Promise<void> {
     const token = randomBytes(24).toString('base64url');
     turn.token = token;
     const d = DIRECTIVE.exec(source);
@@ -951,7 +978,7 @@ export class FakeHub {
       this.updated(msg);
       return Promise.resolve();
     }
-    const reply = d?.[1] === 'say' ? d[2] ?? '' : this.grokbotText(roomId, agent, source);
+    const reply = text ?? (d?.[1] === 'say' ? d[2] ?? '' : this.grokbotText(roomId, agent, source));
     this.opts.log(`grokbot ${agent.id}: webhook accepted`);
     return new Promise<void>((resolve) => {
       const done = () => {
@@ -2102,6 +2129,7 @@ export class FakeHub {
 
   /** Stop every turn and timer. */
   shutdown() {
+    for (const f of this.features) f.shutdown?.();
     for (const s of this.afk.values()) if (s.status === 'running') this.endAfk(s, 'stopped', 'The hub stopped.', { quiet: true });
     this.grokbot.shutdown();
     this.pairing.shutdown();
