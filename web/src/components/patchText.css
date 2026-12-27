@@ -36,6 +36,11 @@
   max-height: none;
 }
 .diff-patch-wrap > span {
-  white-space: pre-wrap;
+  /* break-spaces: a long run of spaces wraps too, instead of hanging past the edge. */
+  white-space: break-spaces;
   overflow-wrap: anywhere;
+}
+/* Right-to-left letters in a line may not move its + or - to the other side. */
+.diff-patch-wrap bdi {
+  direction: ltr;
 }

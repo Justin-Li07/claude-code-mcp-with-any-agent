@@ -1,5 +1,7 @@
 /* Grok Bot code before it is merged. Colours come from theme.css. */
 .br {
+  /* Holds the screen reader texts inside, so they do not stretch the page. */
+  position: relative;
   max-height: 44vh;
   overflow-y: auto;
   border: 1px solid var(--t-border);
@@ -7,6 +9,11 @@
   background: var(--t-surface);
   padding: var(--t-space-2) var(--t-space-3);
   font-size: var(--t-text-sm);
+}
+/* Paths, branches and hashes read left to right, whatever letters they start with. */
+.br code bdi,
+.br-dialog code bdi {
+  direction: ltr;
 }
 .br-blocked {
   border-color: var(--t-danger);
@@ -264,4 +271,17 @@
 .br-key {
   flex-basis: 100%;
   font-size: 0.75rem;
+}
+
+/* Narrow windows: the room's own bars leave little height. Who and which branch is in the dialog. */
+@media (max-width: 760px) {
+  .br {
+    max-height: 22vh;
+  }
+  .br .br-facts {
+    display: none;
+  }
+  .br-top .btn {
+    margin-left: 0;
+  }
 }
