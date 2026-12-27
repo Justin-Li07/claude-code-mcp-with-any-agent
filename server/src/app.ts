@@ -7,6 +7,7 @@ import { MockDriver } from './adapters/mock.js';
 import type { Detection, Driver } from './adapters/types.js';
 import { ClaudeAdapter, GeminiAdapter, GptAdapter, GrokAdapter } from './adapters/vendors.js';
 import { Store } from './db.js';
+import type { FeatureFactory } from './features/feature.js';
 import { GrokBotConnectionManager } from './grokbot/connection.js';
 import { GrokBotPairing } from './grokbot/pairing.js';
 import type { GatewayHandle } from './grokbot/gateway.js';
@@ -86,6 +87,8 @@ export interface AppOptions {
   webDist?: string | null;
   /** Keeps the computer awake during AFK sessions. Default: the system's own way with real agents, nothing otherwise. */
   keepAwake?: KeepAwake;
+  /** Tests only: features instead of the built-in ones (src/features). */
+  features?: FeatureFactory[];
 }
 
 export interface App {
@@ -165,6 +168,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     allowUnsafeWebhooks,
     maxActiveTeams: opts.maxActiveTeams ?? (Number(env.MAX_ACTIVE_TEAMS) > 0 ? Math.floor(Number(env.MAX_ACTIVE_TEAMS)) : undefined),
     allowNonGitHubRemotes: opts.allowNonGitHubRemotes,
+    features: opts.features,
     keepAwake: opts.keepAwake ?? (real ? systemKeepAwake : noKeepAwake),
   });
   await hub.init();
@@ -249,6 +253,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
       await connection.close();
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
+      await hub.closeFeatures();
       store.close();
     },
   };

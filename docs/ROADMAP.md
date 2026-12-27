@@ -21,7 +21,7 @@ From `docs/PROTOCOL.md`, the READMEs, and the main files of `server/` and `web/`
 | Chat | Rooms, `@mentions`, `@all`, hand-offs between agents, streaming text, stop, an 8-turn pause | Text only: no files, pictures or video |
 | Teams | An agent starts helpers in their own room and Git worktree; up to 4 run at once | Only agents can start one; the owner has no "new task" button |
 | Away mode | Works on a goal alone in its own worktree, with exact allowed commands and a report | Allowed commands exist only here |
-| Commands | Claude can run none in an ordinary room. Codex can run commands in its own sandbox in `edit` rooms, and nobody is asked | Nothing asks the owner |
+| Commands | Claude can run only commands it counts as harmless, such as `node --version`, in an ordinary room; anything else is refused. Codex can run commands in its own sandbox in `edit` rooms, and nobody is asked | Nothing asks the owner |
 | Changes | A diff exists only for a push that an agent asked for with `share_branch`, in a team or an away session | No view of an ordinary room's changes; no commit button; no pull request |
 | Seeing work | Three dots, then text. `vendors.ts` reads the CLIs' event streams but keeps only the words | Tool calls and changed files are thrown away |
 | Results | Agents name files in their message. Markdown pictures appear only as links | Nothing opens in the chat |
@@ -85,7 +85,7 @@ Items 1 to 5 are specified in section 5. Short notes on 6 to 10 are in section 6
 
 ### Step 0: the base, before anything else
 
-Make one integration branch from this one plus `origin/phase-3`. `git merge-tree` reported no text conflicts on 27 December 2026; run both test suites anyway, because a clean merge can still break behaviour. All slices branch from it, and the contract continues at v1.34.
+Make one integration branch from this one plus `origin/phase-3`. `git merge-tree` reported no text conflicts on 27 December 2026; run both test suites anyway, because a clean merge can still break behaviour. All slices branch from it, and the contract continues at v1.35.
 
 Without it:
 
@@ -97,7 +97,7 @@ Without it:
 `server/src/hub.ts` has 2,914 lines and almost everything touches it. Slices 1A and 1B therefore first add small extension points, plus an empty, already registered module for each feature. After that a slice edits only its own folder.
 
 ```ts
-// server/src/features/feature.ts (slice 1A)
+// Sketch. Built in slice 1A: server/src/features/feature.ts, explained in the README.md beside it.
 interface Feature {
   name: string;
   migrate?(db: Database): void;                      // its own tables, CREATE TABLE IF NOT EXISTS
@@ -179,7 +179,7 @@ interface CommandRequest {
 - `Room` gains `commands: 'off' | 'ask'`, default `off` for rooms that exist. New rooms with `edit` access offer it, already ticked.
 - `GET /api/command-requests?status=pending`. `POST /api/command-requests/:id` with `{ decision: 'allow_once' | 'allow_room' | 'deny', note? }`; 409 `already_decided`.
 - `GET /api/rooms/:id/allowed-commands`, and `DELETE /api/rooms/:id/allowed-commands/:commandId` to take one back.
-- Event `command-request.updated`, on the room's socket and the app-wide one.
+- Event `{ type: 'command-request.updated'; request: CommandRequest }`, on the room's socket and the app-wide one.
 
 **How it works**
 
@@ -229,7 +229,7 @@ interface RoomFile {
 - `GET /api/files/:id/content` with the bearer token, always as a download. `DELETE /api/files/:id`.
 - `POST /api/files/:id/ticket` returns `{ url: '/media/<ticket>', expiresAt }`, for pictures, video and sound only. `/media` supports `Range`, so video can be scrubbed.
 - `POST /api/files/:id/preview` returns `{ url, scripts: boolean, expiresAt }`, for a page (slice 3D).
-- Event `file.updated`; new files also arrive in `message.updated`.
+- Event `{ type: 'file.updated'; file: RoomFile }`, on the room's socket; new files also arrive in `message.updated`.
 - MCP tools for a local agent during its turn: `share_file { path, caption? }` and `share_page { folder, entry }`. Both copy what is there at that moment into the hub.
 
 **Limits.** 2 GB a file, 20 GB a room, and at least 5 GB left free on the disk; `file_too_large`, `room_full` and `disk_full` say so in plain words. A page: 300 files, 100 MB.

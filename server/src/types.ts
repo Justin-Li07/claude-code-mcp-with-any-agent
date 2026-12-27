@@ -97,6 +97,16 @@ export interface Usage {
   outputTokens: number | null;
 }
 
+/** One per turn the hub began, however it ended. Also on the app-wide socket. */
+export interface TurnEnded {
+  type: 'turn.ended';
+  roomId: string;
+  agentId: string;
+  /** Null when the turn was cancelled before it had a message. */
+  messageId: string | null;
+  status: 'complete' | 'failed' | 'stopped';
+}
+
 export type HubEvent =
   | { type: 'message.created'; message: Message }
   | { type: 'message.delta'; messageId: string; offset: number; text: string }
@@ -117,6 +127,7 @@ export type HubEvent =
   | { type: 'note.updated'; note: Note }
   | { type: 'note.deleted'; roomId: string; noteId: string }
   | { type: 'afk.updated'; session: AfkSession }
+  | TurnEnded
   | FeatureEvent;
 
 export interface Note {

@@ -1,4 +1,4 @@
-# Live activity (v1.34)
+# Live activity (v1.35)
 
 What an agent is doing during its turn, step by step: "Reading a file", "Changed a file", "Ran a command". Part of the contract in [`PROTOCOL.md`](../PROTOCOL.md).
 
@@ -49,7 +49,7 @@ interface Activity {
 
 ## Fields added for later slices
 
-Both are in the types from v1.34, so later slices do not change them.
+Both are in the types from v1.35, so later slices do not change them.
 
 - `Message.files: RoomFile[]`, always `[]` until files in the chat exist (slice 3A).
 - `Room.commands: 'off' | 'ask'`, always `'off'` until commands with approval exist (slice 2A). Until then, `POST` and `PATCH` rooms accept `commands: 'off'` and refuse `'ask'` with 400 `not_available`.
@@ -64,6 +64,13 @@ interface RoomFile {
   reviewed: boolean; grokBots: boolean; createdAt: string;
 }
 ```
+
+## Events fixed for later slices
+
+Nothing sends these yet. Their names and payloads are fixed so that the server and the interface can be built at the same time.
+
+- `{ type: 'command-request.updated'; request: CommandRequest }`, on the room's socket and the app-wide one, when a request is made, decided or expires (slice 2A). `CommandRequest` is in [`server/src/features/commands/types.ts`](../../server/src/features/commands/types.ts).
+- `{ type: 'file.updated'; file: RoomFile }`, on the room's socket only, when a file changes, such as being reviewed or shared with Grok Bots (slice 3A). New files on a message also arrive in its `message.updated`.
 
 ## Mock agents
 

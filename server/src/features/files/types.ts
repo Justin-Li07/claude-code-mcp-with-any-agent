@@ -18,5 +18,5 @@ export interface RoomFile {
   createdAt: string;
 }
 
-/** Events of this feature. Slice 3A replaces never. */
-export type FilesEvent = never;
+/** On the room's socket only. */
+export type FilesEvent = { type: 'file.updated'; file: RoomFile };

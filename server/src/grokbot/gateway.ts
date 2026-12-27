@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import type { Hub } from '../hub.js';
-import { HubError } from '../types.js';
+import { HubError, type Message } from '../types.js';
 import type { TurnTokens } from './tokens.js';
 
 export interface GatewayOptions {
@@ -126,6 +126,11 @@ function turnTokensIn(body: unknown): string[] {
   return [...out];
 }
 
+/** A message as Grok Bots get it: without its files, which stay on this computer. */
+function forCloud({ files: _files, ...m }: Message): Omit<Message, 'files'> {
+  return m;
+}
+
 function toolError(text: string) {
   return { content: [{ type: 'text' as const, text }], isError: true };
 }
@@ -175,7 +180,8 @@ function buildServer(hub: Hub, tokens: TurnTokens, recallLimit: Window, join?: G
       } catch {
         return toolError(INVALID_TURN);
       }
-      const out = msgs.filter((m) => m.id !== entry.messageId).slice(-n);
+      const out = msgs.filter((m) => m.id !== entry.messageId).slice(-n).map(forCloud);
+      tokens.noteRead(turnToken);
       return { content: [{ type: 'text' as const, text: JSON.stringify(out) }] };
     },
   );
@@ -252,7 +258,7 @@ function buildServer(hub: Hub, tokens: TurnTokens, recallLimit: Window, join?: G
       const n = limit ?? 50;
       if (!Number.isInteger(n) || n < 1 || n > 50) return toolError('limit must be a whole number from 1 to 50');
       try {
-        return { content: [{ type: 'text' as const, text: JSON.stringify(hub.recallMessages(room, n)) }] };
+        return { content: [{ type: 'text' as const, text: JSON.stringify(hub.recallMessages(room, n).map(forCloud)) }] };
       } catch (err) {
         if (err instanceof HubError) return toolError(`${err.code}: ${err.message}`);
         throw err;

@@ -9,6 +9,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AppOptions } from '../src/app.js';
+import { activity } from '../src/features/activity/index.js';
+import type { Activity } from '../src/features/activity/types.js';
 import { getRepoInfo, cleanGitHubUrl } from '../src/grokbot/repo.js';
 import { PUBLISH_RULE } from '../src/prompt.js';
 import type { Agent, HubEvent, Message } from '../src/types.js';
@@ -170,6 +172,38 @@ function toolText(r: RawResponse): { isError?: boolean; text: string } {
 }
 
 describe('Grok Bot turns', () => {
+  it('shows the cloud steps, and never sends the files on messages to the cloud', async () => {
+    const read: string[] = [];
+    const file = { id: 'f1', name: 'private-photo.png' };
+    const s = await setup({ features: [activity, () => ({ name: 'files', filesOf: () => [file as never] })] }, (hook, res) => {
+      res.writeHead(200).end('{}');
+      void withBot(async (call) => {
+        for (const [tool, args] of [['read_turn', { turnToken: hook.body.turnToken }], ['recall', { room: 'Shared' }], ['recall', { query: 'plan' }]] as const) {
+          const r = await call(tool, args);
+          expect(r.isError).toBeFalsy();
+          read.push(r.content[0]!.text);
+        }
+        await call('submit_reply', { turnToken: hook.body.turnToken, text: 'ok' });
+      });
+    });
+    const bot = await addBot(s, 'Bot A', KEY_A, '/hook-a');
+    const room = await createRoom(t!, { name: 'Shared', agentIds: [bot.id] });
+    await post(room.id, 'the plan');
+    await idle(t!, room.id);
+    const msgs = await messages(t!, room.id);
+    expect(msgs[0]!.files).toEqual([file]);
+    expect(read).toHaveLength(3);
+    for (const text of [...read, JSON.stringify(s.hooks[0]!.body)]) {
+      expect(text).toContain('the plan');
+      expect(text).not.toMatch(/private-photo|"files"/);
+    }
+    const steps = (await t!.api<Activity[]>('GET', `/api/rooms/${room.id}/activity`)).body;
+    expect(steps.map((a) => [a.kind, a.label, a.status, a.messageId])).toEqual(
+      ['Sent to Grok’s cloud', 'Read the conversation', 'Replied'].map((l) => ['cloud', l, 'done', botMessages(msgs)[0]!.id]),
+    );
+    expect(JSON.stringify(steps)).not.toContain(KEY_A);
+  });
+
   it('runs a full turn: webhook call, read_turn, submit_reply', async () => {
     const s = await setup();
     const bot = await addBot(s, 'Bot A', KEY_A, '/hook-a');

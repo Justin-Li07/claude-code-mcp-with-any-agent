@@ -20,6 +20,7 @@ import type { Launch } from '../spawn.js';
 import { runQuick } from '../spawn.js';
 import { isRemovedVar, subscriptionEnv } from './billing.js';
 import { json, locate, runCliTurn, TextJoiner, type Env } from './cli.js';
+import { ClaudeSteps, CodexSteps } from './steps.js';
 import type { Detection, Driver, TurnInput, TurnResult } from './types.js';
 import { AdapterError, isAbort } from './types.js';
 
@@ -161,6 +162,7 @@ export class ClaudeAdapter extends VendorDriver {
       for (const c of input.allowedCommands ?? []) args.push('--allowedTools', `Bash(${c})`);
     if (model) args.push('--model', model);
     const out = new TextJoiner(input.onDelta);
+    const steps = new ClaudeSteps(input.onActivity);
     let partial = false;
     let result: TurnResult = { inputTokens: null, outputTokens: null };
     let failure: string | null = null;
@@ -175,6 +177,7 @@ export class ClaudeAdapter extends VendorDriver {
         onLine: (line) => {
           const ev = json(line);
           if (!ev) return;
+          steps.line(ev);
           if (ev.type === 'stream_event') {
             const e = ev.event as { type?: string; delta?: { type?: string; text?: string }; content_block?: { type?: string } };
             if (e?.type === 'content_block_start' && e.content_block?.type === 'text') out.block();
@@ -619,6 +622,7 @@ export class GptAdapter extends VendorDriver {
     if (model) args.push('--model', model);
     args.push('-');
     const out = new TextJoiner(input.onDelta);
+    const steps = new CodexSteps(input.onActivity);
     let result: TurnResult = { inputTokens: null, outputTokens: null };
     let failure: string | null = null;
     try {
@@ -632,6 +636,7 @@ export class GptAdapter extends VendorDriver {
         onLine: (line) => {
           const ev = json(line);
           if (!ev) return;
+          steps.line(ev);
           const item = ev.item as { type?: string; text?: string } | undefined;
           if (ev.type === 'item.completed' && item?.type === 'agent_message' && item.text) {
             out.block();

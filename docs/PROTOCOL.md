@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.34)
+# Backend/frontend contract (v1.35)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -19,7 +19,7 @@ The second test is an example of what the app is for: one agent researches a top
 
 ## Contract files
 
-From v1.34, each new feature has its own file in `docs/contract/`, which is part of this contract:
+From v1.35, each new feature has its own file in `docs/contract/`, which is part of this contract:
 
 - [`activity.md`](contract/activity.md): what an agent is doing during its turn, step by step.
 
@@ -58,7 +58,7 @@ interface Room {
   access: 'read' | 'edit'; // what agents may do in projectPath; default 'read'
   recall: boolean; // Grok Bots may look this room up later; default true
   webAccess: boolean; // phase 2, default true: agents may research on the web
-  commands: 'off' | 'ask'; // v1.34; always 'off' until commands with approval exist (docs/contract/activity.md)
+  commands: 'off' | 'ask'; // v1.35; always 'off' until commands with approval exist (docs/contract/activity.md)
   shareToGitHub: boolean; // always false in phase 1; phase 2 adds it to POST and PATCH rooms
   team: Team | null; // null for an ordinary room
 }
@@ -74,7 +74,7 @@ interface Message {
   text: string; // Markdown; treat as untrusted when rendering
   status: 'streaming' | 'complete' | 'failed' | 'stopped';
   error: string | null; replyTo: string | null; createdAt: string;
-  files: RoomFile[]; // v1.34; always [] until files in the chat exist (docs/contract/activity.md)
+  files: RoomFile[]; // v1.35; always [] until files in the chat exist (docs/contract/activity.md)
 }
 interface Task {
   id: string; roomId: string; title: string;
@@ -108,11 +108,11 @@ JSON under `/api`. Errors: `{ "error": { "code": string, "message": string } }` 
 | `POST /api/rooms/:id/tasks` | `{ title, assigneeId? }` | `Task` |
 | `PATCH /api/tasks/:id` | `{ title?, assigneeId?, status? }` | `Task` |
 | `GET /api/rooms/:id/usage` | | `Usage[]` |
-| `GET /api/rooms/:id/activity?messageId=<id>` | | `Activity[]`, oldest first (v1.34, [`contract/activity.md`](contract/activity.md)) |
+| `GET /api/rooms/:id/activity?messageId=<id>` | | `Activity[]`, oldest first (v1.35, [`contract/activity.md`](contract/activity.md)) |
 
 ## Live events
 
-WebSocket at `/ws?roomId=<id>`, server to client only. `/ws` without `roomId` sends only `agent.*` and `room.*` events, for the whole app; after reconnecting, refetch agents and rooms. `message.created` is also sent for the user's own messages, so match by `id`.
+WebSocket at `/ws?roomId=<id>`, server to client only. `/ws` without `roomId` is the app-wide socket. It sends, for the whole app: `agent.*`, `room.*`, `approval.*`, `afk.*`, `grokbot.*`, `agent-options.updated`, `notice`, `turn.ended` (v1.35) and, once commands with approval exist, `command-request.updated`. It never sends messages, tasks, notes, usage, steps or files. A room's socket sends that room's events, plus `agent.*` for every agent. Ignore event types you do not know. After reconnecting, refetch what you show: agents, rooms, and pending approvals, sessions and so on. `message.created` is also sent for the user's own messages, so match by `id`.
 
 ```ts
 type Event =
@@ -125,8 +125,19 @@ type Event =
   | { type: 'room.deleted'; roomId: string }
   | { type: 'usage.updated'; usage: Usage }
   | { type: 'task.updated'; task: Task } // created or changed
-  | { type: 'activity.updated'; activity: Activity }; // v1.34, see docs/contract/activity.md
+  | { type: 'turn.ended'; roomId: string; agentId: string; messageId: string | null; status: 'complete' | 'failed' | 'stopped' } // v1.35, see below
+  | { type: 'activity.updated'; activity: Activity }; // v1.35, see docs/contract/activity.md
 ```
+
+The other events are listed with their features: approvals, AFK sessions, notes, notices, Grok Bots and agent options.
+
+**`turn.ended`** (v1.35) goes to the room's socket and the app-wide one, once for each turn the hub began.
+
+- It comes after the message's final `message.updated`, when the agent is no longer busy in that room.
+- A turn that fails before the agent starts, for example because the agent is unavailable, sends it too: `status` is `failed`, and `messageId` is the failed message, which holds the reason.
+- `messageId` is `null` only when the turn was cancelled before it had a message, for example stopped while waiting for the project folder. `status` is then `stopped`.
+- A turn dropped while still queued behind another never began, and sends none. Neither does a turn cut off by deleting its room or by closing the hub.
+- It carries no text. It is not stored: after reconnecting, read the messages.
 
 ### Reconnecting
 
