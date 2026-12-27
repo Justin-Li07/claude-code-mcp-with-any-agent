@@ -261,7 +261,7 @@ describe('WebSocket streaming', () => {
     sock.close();
   });
 
-  it('app-wide socket gets only agent and room events', async () => {
+  it('app-wide socket gets agent and room events and turn.ended, never the conversation', async () => {
     t = await startTestApp();
     const sock = await openSocket(t);
     const room = await createRoom(t, { agentIds: ['mock-a'] });
@@ -269,7 +269,7 @@ describe('WebSocket streaming', () => {
     await idle(t, room.id);
     await sock.waitFor((e) => e.type === 'agent.updated' && e.agent.status === 'ready');
     expect(sock.events.some((e) => e.type === 'room.updated' && e.room.id === room.id)).toBe(true);
-    expect(sock.events.every((e) => e.type.startsWith('agent.') || e.type.startsWith('room.'))).toBe(true);
+    expect(sock.events.every((e) => e.type.startsWith('agent.') || e.type.startsWith('room.') || e.type === 'turn.ended')).toBe(true);
     sock.close();
   });
 
