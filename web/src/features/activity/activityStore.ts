@@ -154,7 +154,10 @@ export class ActivityPart implements RoomPart {
   }
 }
 
-/** Insert or replace by id. A step that has ended never goes back to running, whatever order events come in. */
+/**
+ * Replace by id, or add at the end: steps keep the order they first arrived in (contract v1.35).
+ * A step that has ended never goes back to running, whatever order events come in.
+ */
 export function upsertStep(list: Steps, a: Activity): Steps {
   const i = list.findIndex((x) => x.id === a.id);
   if (i !== -1) {
@@ -164,35 +167,27 @@ export function upsertStep(list: Steps, a: Activity): Steps {
     next[i] = a;
     return next;
   }
-  // Usually the newest; otherwise find its place by time.
-  let at = list.length;
-  while (at > 0 && list[at - 1].startedAt > a.startedAt) at--;
-  return [...list.slice(0, at), a, ...list.slice(at)];
+  return [...list, a];
 }
 
 /** The hub's list, plus what events told us while it was on its way. */
 export function mergeSteps(held: Steps, fetched: Steps, touched: ReadonlySet<string>): Steps {
-  let out: Steps = [];
-  const seen = new Set<string>();
-  for (const a of fetched) {
-    if (seen.has(a.id)) continue;
-    seen.add(a.id);
-    (out as Activity[]).push(a);
-  }
   const heldById = new Map(held.map((a) => [a.id, a]));
-  out = out.map((a) => {
+  const out = new Map<string, Activity>();
+  for (const a of fetched) {
     const h = heldById.get(a.id);
-    return h && ((h.status !== 'running' && a.status === 'running') || (touched.has(a.id) && a.status === 'running')) ? h : a;
-  });
-  for (const h of held) if (touched.has(h.id) && !seen.has(h.id)) out = upsertStep(out, h);
-  return out;
+    // Ours is newer if an event brought it, or if it has ended and the hub's copy had not.
+    out.set(a.id, h && (touched.has(a.id) || (h.status !== 'running' && a.status === 'running')) ? h : a);
+  }
+  for (const h of held) if (touched.has(h.id) && !out.has(h.id)) out.set(h.id, h);
+  return [...out.values()];
 }
 
 function same(a: Activity, b: Activity) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-const STATUSES: string[] = ['running', 'done', 'failed', 'refused'];
+const STATUSES: string[] = ['running', 'done', 'failed', 'refused', 'stopped'];
 const CHANGES: string[] = ['added', 'changed', 'deleted'];
 
 /** Takes only what the app understands, so a newer or broken hub cannot break the chat. */

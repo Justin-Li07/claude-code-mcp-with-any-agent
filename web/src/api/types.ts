@@ -126,6 +126,8 @@ export type HubEvent =
   | { type: 'grokbot.invite'; invite: GrokBotInvite } // message is always null in events
   | { type: 'grokbot.pending'; pending: PendingGrokBot }
   | { type: 'grokbot.pending.deleted'; id: string }
+  // Contract v1.35: a turn is over; room socket and app-wide socket
+  | { type: 'turn.ended'; roomId: string; agentId: string; messageId: string | null; status: 'complete' | 'failed' | 'stopped' }
   // Each of these is handled by its own feature, not by the room's state
   | ActivityEvent
   | CommandsEvent

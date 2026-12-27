@@ -148,6 +148,8 @@ export class FakeHub {
   readonly startedAt = new Date().toISOString();
   /** Activity, commands, files and changes: see features/feature.ts. */
   readonly features: FakeFeature[] = [];
+  /** Running turns, by the id of their message. */
+  private turns = new Map<string, FakeTurn>();
 
   constructor(options: HubOptions = {}) {
     this.opts = {
@@ -672,6 +674,12 @@ export class FakeHub {
   }
 
   private updated(m: Message) {
+    // Features close what is still open before the message's final state is sent (contract v1.35).
+    const turn = this.turns.get(m.id);
+    if (turn && m.status !== 'streaming') {
+      this.turns.delete(m.id);
+      for (const f of this.features) f.afterTurn?.(turn);
+    }
     this.emitRoom(m.roomId, { type: 'message.updated', message: { ...m } });
   }
 
@@ -779,7 +787,8 @@ export class FakeHub {
     const rt = this.runtime.get(roomId)!;
     const author = { kind: 'agent' as const, id: agent.id, name: agent.name };
     if (agent.status === 'unavailable') {
-      this.addMessage(roomId, author, '', 'failed', { error: agent.statusReason ?? 'This agent is unavailable', replyTo: sourceId });
+      const failed = this.addMessage(roomId, author, '', 'failed', { error: agent.statusReason ?? 'This agent is unavailable', replyTo: sourceId });
+      this.emit({ type: 'turn.ended', roomId, agentId: agent.id, messageId: failed.id, status: 'failed' }, { kind: 'app', roomId });
       this.finishTurn(roomId, agent.id, null);
       return;
     }
@@ -790,6 +799,7 @@ export class FakeHub {
     this.emitAgent(agent.id);
     const source = this.findMessage(roomId, sourceId)?.text ?? '';
     const turn: FakeTurn = { roomId, agent, message: msg, source, signal: ac.signal, wait: (ms) => wait(ms, ac.signal) };
+    this.turns.set(msg.id, turn);
     try {
       let reply: string | undefined;
       for (const f of this.features) reply = (await f.beforeReply?.(turn)) || reply;
@@ -804,7 +814,6 @@ export class FakeHub {
         this.updated(msg);
       }
     }
-    for (const f of this.features) f.afterTurn?.(turn);
     if (rt.running?.messageId === msg.id) rt.running = null;
     if (agent.provider === 'grokbot') {
       this.grokbotBusy.delete(agent.id);
@@ -812,6 +821,7 @@ export class FakeHub {
     }
     if (this.agents.has(agent.id)) this.emitAgent(agent.id);
     if (!this.rooms.has(roomId)) return;
+    if (msg.status !== 'streaming') this.emit({ type: 'turn.ended', roomId, agentId: agent.id, messageId: msg.id, status: msg.status }, { kind: 'app', roomId });
     this.finishTurn(roomId, agent.id, msg.status === 'complete' ? msg : null);
   }
 

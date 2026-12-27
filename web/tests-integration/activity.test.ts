@@ -44,7 +44,7 @@ it('steps arrive one by one, with a failed and a refused one, and match the hubâ
   await finished();
   const steps = part.steps(m.id).get();
   expect(steps).toEqual(await asked(m.id));
-  expect(steps.map((a) => a.status)).toEqual(['done', 'done', 'done', 'refused', 'done', 'done', 'failed', 'done']);
+  expect(steps.map((a) => a.status)).toEqual(['done', 'done', 'done', 'refused', 'done', 'done', 'failed', 'done', 'done']);
 });
 
 it('a connection lost in the middle leaves no gap and no double', async () => {
@@ -54,7 +54,7 @@ it('a connection lost in the middle leaves no gap and no double', async () => {
   await waitFor(() => events.length >= 3);
   h.server.dropSockets(roomId);
   await finished();
-  await waitFor(() => part.steps(m.id).get().length === 8 && part.steps(m.id).get().every((a) => a.status !== 'running'));
+  await waitFor(() => part.steps(m.id).get().length === 9 && part.steps(m.id).get().every((a) => a.status !== 'running'));
   expect(part.steps(m.id).get()).toEqual(await asked(m.id));
 });
 
@@ -62,17 +62,17 @@ it('events out of order, repeated and for unknown messages come out right', asyn
   await c.send('[mock:steps messy]');
   const m = await finished();
   const steps = part.steps(m.id).get();
-  expect(steps.map((a) => a.status)).toEqual(['done', 'done', 'done', 'refused']);
+  expect(steps.map((a) => a.status)).toEqual(['done', 'done', 'refused', 'done']);
   expect(steps).toEqual(await asked(m.id));
   expect(part.steps('msg-nobody-has').get()).toHaveLength(1);
 });
 
 it('keeps 300 steps and one last entry', async () => {
-  await c.send('[mock:steps many]');
+  await c.send('[mock:steps 320]');
   const m = await finished();
   const list = await asked(m.id);
   expect(list).toHaveLength(301);
-  expect(list.at(-1)).toMatchObject({ label: 'More steps were not kept.', files: [] });
+  expect(list.at(-1)).toMatchObject({ kind: 'more', files: [] });
   expect(part.steps(m.id).get()).toEqual(list);
 });
 
@@ -82,14 +82,15 @@ it('stop leaves nothing running', async () => {
   await c.stop();
   const m = await finished();
   expect(m.status).toBe('stopped');
-  await waitFor(() => part.steps(m.id).get().every((a) => a.status !== 'running'));
+  // The hub closes the open step before it sends the message's final state.
+  expect(part.steps(m.id).get().at(-1)!.status).toBe('stopped');
 });
 
 it('a Grok Bot shows only what the hub sees', async () => {
   await c.send('@grok-bot hello');
   const m = await finished();
   await waitFor(() => part.steps(m.id).get().length === 3);
-  expect(part.steps(m.id).get().map((a) => a.label)).toEqual(['Sent to Grok', 'Read the conversation', 'Replied']);
+  expect(part.steps(m.id).get().map((a) => a.label)).toEqual(['Sent to Grokâ€™s cloud', 'Read the conversation', 'Replied']);
 });
 
 it('an older hub without the route gives no steps and is not asked again and again', async () => {

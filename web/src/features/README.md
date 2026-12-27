@@ -11,6 +11,8 @@ Activity, commands, files and changes each live in one folder here. The room, th
 
 `index.ts` exports `defineFeature({ name, open, … })`. Leave a place out and it takes no space.
 
+The shapes and events are in `docs/contract/`, which wins over anything here.
+
 | Place | Where it shows |
 | --- | --- |
 | `UnderMessage` | Under each message from the owner or an agent |

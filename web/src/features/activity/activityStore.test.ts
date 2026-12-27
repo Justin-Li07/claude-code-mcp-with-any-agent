@@ -1,7 +1,7 @@
 import { ApiError } from '../../api/client';
 import type { Activity } from './types';
 import { ActivityPart, mergeSteps, readActivity, upsertStep } from './activityStore';
-import { summary } from './summary';
+import { stepWords, summary } from './summary';
 
 const at = (n: number) => new Date(Date.UTC(2026, 11, 27, 10, 0, n)).toISOString();
 export const step = (n: number, p: Partial<Activity> = {}): Activity => ({
@@ -33,11 +33,12 @@ function hub() {
 }
 
 describe('steps in any order', () => {
-  it('places late steps by time, replaces by id, and never reopens a finished step', () => {
+  it('keeps the order of arrival, replaces by id, and never reopens a finished step', () => {
     let l: readonly Activity[] = [];
     for (const a of [step(3), running(1), step(1), running(1), step(3), step(2)]) l = upsertStep(l, a);
-    expect(ids(l)).toBe('a1 a2 a3');
+    expect(ids(l)).toBe('a3 a1 a2');
     expect(l.every((a) => a.status === 'done')).toBe(true);
+    expect(upsertStep(l, step(1, { status: 'refused' }))[1].status).toBe('refused'); // a refusal can come late
     expect(upsertStep(l, step(2))).toBe(l); // a repeat changes nothing, so nothing renders
   });
 
@@ -158,7 +159,19 @@ describe('the folded line', () => {
     expect(summary([change(1, 'a'), change(2, 'b', { status: 'failed' }), step(3, { status: 'refused' })])).toBe('3 steps, 1 file changed, 1 failed, 1 refused');
   });
   it('says when the hub stopped keeping them', () => {
-    expect(summary(Array.from({ length: 300 }, (_, i) => step(i)))).toBe('300 steps');
-    expect(summary(Array.from({ length: 301 }, (_, i) => step(i)))).toBe('More than 300 steps');
+    const kept = Array.from({ length: 300 }, (_, i) => step(i));
+    expect(summary(kept)).toBe('300 steps');
+    expect(summary([...kept, step(300, { kind: 'more' })])).toBe('More than 300 steps');
+  });
+});
+
+describe('the words of a step', () => {
+  it('read on into what the step was about, and never claim that a refused step happened', () => {
+    expect(stepWords(running(1))).toBe('Reading');
+    expect(stepWords(step(1))).toBe('Read');
+    expect(stepWords(step(1, { kind: 'command', status: 'refused' }))).toBe('Tried to run');
+    expect(stepWords(step(1, { label: 'Read a file', detail: null }))).toBe('Read a file');
+    expect(stepWords(step(1, { kind: 'tool', label: 'Used a tool' }))).toBe('Used a tool:');
+    expect(stepWords(step(1, { kind: 'new' as never, label: 'Did something new' }))).toBe('Did something new:');
   });
 });

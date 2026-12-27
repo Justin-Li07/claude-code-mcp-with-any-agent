@@ -440,8 +440,8 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
         if (c.roomId === scope.roomId) deliver(ws, e);
         continue;
       }
-      // Room, approval, AFK and command events go to the app-wide sockets and that room's; notices only app-wide.
-      const isRoomEvent = e.type === 'room.updated' || e.type === 'room.deleted' || e.type === 'approval.updated' || e.type === 'afk.updated' || e.type === 'command-request.updated';
+      // Room, approval, AFK, command and turn events go to the app-wide sockets and that room's; notices only app-wide.
+      const isRoomEvent = e.type === 'room.updated' || e.type === 'room.deleted' || e.type === 'approval.updated' || e.type === 'afk.updated' || e.type === 'command-request.updated' || e.type === 'turn.ended';
       if (e.type === 'notice') {
         if (c.roomId === null) deliver(ws, e);
       } else if (!isRoomEvent || c.roomId === null || c.roomId === scope.roomId) deliver(ws, e);

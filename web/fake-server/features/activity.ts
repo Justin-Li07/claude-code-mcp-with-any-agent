@@ -3,19 +3,22 @@ import { HubError } from '../hub';
 import type { FakeTurn, MakeFakeFeature } from './feature';
 
 const LIMIT = 300;
-const LABEL: Record<Activity['kind'], string> = {
-  read: 'Reading',
-  change: 'Changing',
-  command: 'Running',
-  search: 'Searching for',
-  web: 'Looking on the web',
-  tool: 'Using a tool',
-  plan: 'Planning',
-  subagent: 'Asking a helper agent',
+/** The hub's words: while it runs, and after. */
+const LABEL: Record<Activity['kind'], [string, string]> = {
+  read: ['Reading a file', 'Read a file'],
+  change: ['Changing files', 'Changed files'],
+  command: ['Running a command', 'Ran a command'],
+  search: ['Searching the project', 'Searched the project'],
+  web: ['Using the web', 'Used the web'],
+  tool: ['Using a tool', 'Used a tool'],
+  plan: ['Updating its plan', 'Updated its plan'],
+  subagent: ['Working with a helper of its own', 'Worked with a helper of its own'],
+  cloud: ['Working in Grok’s cloud', 'Worked in Grok’s cloud'],
+  more: ['More steps were not kept', 'More steps were not kept'],
 };
 
 type Script = Pick<Activity, 'kind' | 'detail'> & { files?: Activity['files']; end?: 'done' | 'failed' | 'refused'; label?: string };
-const change = (path: string, how: Activity['files'][number]['change'] = 'changed'): Script => ({ kind: 'change', detail: path, files: [{ path, change: how }] });
+const change = (path: string, how: Activity['files'][number]['change'] = 'changed'): Script => ({ kind: 'change', detail: null, files: [{ path, change: how }] });
 
 /** What `[mock:steps]` does. */
 const NORMAL: Script[] = [
@@ -26,10 +29,11 @@ const NORMAL: Script[] = [
   { kind: 'web', detail: 'css focus ring contrast' },
   change('css/style.css'),
   { kind: 'read', detail: 'old/menu.js', end: 'failed' },
+  { kind: 'read', detail: 'a file outside this project' },
   { kind: 'change', detail: null, files: [{ path: 'index.html', change: 'changed' }, { path: 'img/logo.svg', change: 'added' }, { path: 'img/old-logo.png', change: 'deleted' }] },
 ];
 
-/** Names that try to look like the app, reorder text, run as code or break the layout. */
+/** Worse than the real hub would send, as it cleans these. Names that try to look like the app, reorder text, run as code or break the layout. */
 const HOSTILE: Script[] = [
   { kind: 'read', detail: 'invoice\u202Egnp.exe' },
   { kind: 'read', detail: '<img src=x onerror="window.__pwn=1">.html' },
@@ -41,8 +45,8 @@ const HOSTILE: Script[] = [
 ];
 
 /**
- * Activity (docs/ROADMAP.md, feature 1). Every seeded reply has a few finished steps. Directives:
- * `[mock:steps]`, `[mock:steps hostile]`, `[mock:steps many]` (over 300) and `[mock:steps messy]`
+ * Activity (docs/contract/activity.md). Every seeded reply has a few finished steps. Directives:
+ * `[mock:steps]`, `[mock:steps hostile]`, `[mock:steps 400]` (that many reads) and `[mock:steps messy]`
  * (events out of order, repeated, and for a message nobody has).
  */
 export const activity: MakeFakeFeature = (hub) => {
@@ -61,8 +65,8 @@ export const activity: MakeFakeFeature = (hub) => {
       roomId: m.roomId,
       messageId: m.id,
       agentId,
-      kind: over ? 'tool' : s.kind,
-      label: over ? 'More steps were not kept.' : (s.label ?? LABEL[s.kind]),
+      kind: over ? 'more' : s.kind,
+      label: over ? LABEL.more[0] : (s.label ?? LABEL[s.kind][0]),
       detail: over ? null : s.detail,
       files: over ? [] : (s.files ?? []),
       status: over ? 'done' : 'running',
@@ -75,6 +79,7 @@ export const activity: MakeFakeFeature = (hub) => {
   const send = (a: Activity) => void (off || hub.emitRoom(a.roomId, { type: 'activity.updated', activity: structuredClone(a) }));
   const finish = (a: Activity, status: Activity['status'] = 'done', at = new Date()) => {
     a.status = status;
+    if (a.kind !== 'cloud') a.label = LABEL[a.kind][1];
     a.endedAt = at.toISOString();
   };
 
@@ -95,9 +100,11 @@ export const activity: MakeFakeFeature = (hub) => {
   async function messy(t: FakeTurn, gap: number) {
     const steps = NORMAL.slice(0, 4).map((s, i) => add(t.message, t.agent.id, s, new Date(Date.now() + i))!);
     const begun = steps.map((a) => structuredClone(a));
+    const order = [2, 0, 3, 1];
+    byMessage.set(t.message.id, order.map((i) => steps[i])); // the order they arrive in
     for (const [i, a] of steps.entries()) finish(a, NORMAL[i].end);
     send({ ...begun[0], id: 'act-elsewhere', messageId: 'msg-nobody-has' });
-    for (const i of [2, 0, 3, 1]) {
+    for (const i of order) {
       send(steps[i]); // the end comes first,
       await t.wait(gap);
       send(begun[i]); // then the late start,
@@ -126,7 +133,7 @@ export const activity: MakeFakeFeature = (hub) => {
           const roomId = decodeURIComponent(m[1]);
           hub.room(roomId);
           const id = q.get('messageId');
-          if (!id) throw new HubError(400, 'invalid_request', 'messageId is required');
+          if (id === null) return [200, hub.listMessages(roomId, { limit: '50' }).flatMap((x) => structuredClone(byMessage.get(x.id) ?? [])).slice(-2000)];
           if (!hub.findMessage(roomId, id)) throw new HubError(404, 'not_found', 'No such message in this room');
           return [200, structuredClone(byMessage.get(id) ?? [])];
         },
@@ -147,8 +154,7 @@ export const activity: MakeFakeFeature = (hub) => {
       if (!d) return;
       if (d[1] === 'hostile') await run(t, HOSTILE, gap);
       else if (d[1] === 'messy') await messy(t, gap);
-      else if (d[1] === 'many')
-        await run(t, Array.from({ length: LIMIT + 20 }, (_, i): Script => (i % 9 === 8 ? change(`src/part-${i % 40}.ts`) : { kind: 'read', detail: `src/file-${i + 1}.ts` })), hub.opts.chunkMs / 4);
+      else if (Number(d[1]) > 0) await run(t, Array.from({ length: Math.min(9999, Number(d[1])) }, (_, i): Script => ({ kind: 'read', detail: `file-${i}.txt` })), hub.opts.chunkMs / 4);
       else await run(t, NORMAL, gap);
       return 'I updated the button and the logo. The old menu script is gone, so there was nothing to change there.';
     },
@@ -161,10 +167,10 @@ export const activity: MakeFakeFeature = (hub) => {
           send(a);
         }
       }
-      // A stopped or failed turn leaves nothing running.
+      // Nothing stays running after its turn.
       for (const a of list) {
         if (a.status !== 'running') continue;
-        finish(a, 'failed');
+        finish(a, t.message.status === 'complete' ? 'done' : 'stopped');
         send(a);
       }
     },
@@ -175,7 +181,7 @@ export const activity: MakeFakeFeature = (hub) => {
 };
 
 const GROK: Script[] = [
-  { kind: 'tool', detail: null, label: 'Sent to Grok' },
-  { kind: 'read', detail: null, label: 'Read the conversation' },
-  { kind: 'tool', detail: null, label: 'Replied' },
+  { kind: 'cloud', detail: null, label: 'Sent to Grok’s cloud' },
+  { kind: 'cloud', detail: null, label: 'Read the conversation' },
+  { kind: 'cloud', detail: null, label: 'Replied' },
 ];

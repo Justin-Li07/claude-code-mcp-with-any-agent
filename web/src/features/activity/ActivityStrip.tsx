@@ -3,7 +3,7 @@ import type { Agent, Message } from '../../api/types';
 import { Safe, SafeName } from '../../lib/safeText';
 import { useStore } from '../../state/hooks';
 import type { ActivityPart, Steps } from './activityStore';
-import { isEndNote, STEP_LIMIT, summary } from './summary';
+import { stepWords, summary } from './summary';
 import type { Activity } from './types';
 
 /** Steps shown while the agent works; the rest are behind the button, so the chat grows by a few lines at most. */
@@ -48,8 +48,8 @@ function Strip({ part, message, agent }: { part: ActivityPart; message: Message;
           ) : (
             live && (
               <ul className="activity-steps activity-latest" aria-label="Latest steps">
-                {steps.slice(-LATEST).map((a, i, last) => (
-                  <Step key={a.id} step={a} live note={isEndNote(steps.length - last.length + i)} />
+                {steps.slice(-LATEST).map((a) => (
+                  <Step key={a.id} step={a} live />
                 ))}
               </ul>
             )
@@ -90,8 +90,8 @@ function AllSteps({ id, steps, live, message, agent }: { id: string; steps: Step
         }}
       >
         <ol className="activity-steps">
-          {steps.map((a, i) => (
-            <Step key={a.id} step={a} live={live} full note={isEndNote(i)} />
+          {steps.map((a) => (
+            <Step key={a.id} step={a} live={live} full />
           ))}
         </ol>
       </div>
@@ -99,13 +99,13 @@ function AllSteps({ id, steps, live, message, agent }: { id: string; steps: Step
   );
 }
 
-const MARK: Record<Activity['status'], string> = { running: '•', done: '✓', failed: '✕', refused: '–' };
+const MARK: Record<Activity['status'], string> = { running: '•', done: '✓', failed: '✕', refused: '–', stopped: '–' };
 
-/** One step: the hub's words, then the agent's, always apart. `full` shows everything; otherwise it keeps to one line. */
-const Step = memo(function Step({ step: a, live, full, note }: { step: Activity; live: boolean; full?: boolean; note?: boolean }) {
+/** One step: the app's words, then the agent's, always apart. `full` shows everything; otherwise it keeps to one line. */
+const Step = memo(function Step({ step: a, live, full }: { step: Activity; live: boolean; full?: boolean }) {
   // Still "running" after the reply ended: nobody reported how it went.
-  const status = a.status === 'running' && !live ? 'unknown' : a.status;
-  if (note)
+  const status = a.status === 'running' && !live ? 'stopped' : a.status;
+  if (a.kind === 'more')
     return (
       <li className="activity-step activity-end">
         <Safe text={a.label} />
@@ -118,11 +118,11 @@ const Step = memo(function Step({ step: a, live, full, note }: { step: Activity;
   return (
     <li className={`activity-step ${full ? '' : 'activity-line'}`} data-status={status}>
       <span className="activity-mark" aria-hidden="true">
-        {status === 'unknown' ? '?' : MARK[status]}
+        {MARK[status]}
       </span>
       <span className="activity-text">
         <span className="activity-label">
-          <Safe text={a.label} />
+          <Safe text={stepWords(a, status)} />
         </span>
         {showDetail && (
           <>
@@ -147,7 +147,7 @@ const Step = memo(function Step({ step: a, live, full, note }: { step: Activity;
       {status === 'running' && <span className="sr-only">, running</span>}
       {status === 'failed' && <span className="badge badge-danger">Failed</span>}
       {status === 'refused' && <span className="badge badge-warn">Refused</span>}
-      {status === 'unknown' && full && <span className="badge badge-muted">Not finished</span>}
+      {status === 'stopped' && full && <span className="badge badge-muted">Not finished</span>}
     </li>
   );
 });
@@ -160,7 +160,7 @@ export function WorkingOn({ part, message }: { part: ActivityPart; message: Mess
 function WorkingOnNow({ part, messageId }: { part: ActivityPart; messageId: string }) {
   const steps = useStore(part.steps(messageId));
   useEffect(() => part.watch(messageId), [part, messageId]);
-  const shown = steps.slice(0, STEP_LIMIT);
+  const shown = steps.filter((a) => a.kind !== 'more');
   // The newest step still running; between steps, the last one, so the line does not blink.
   let now: Activity | undefined = shown[shown.length - 1];
   for (let i = shown.length - 1; i >= 0; i--)
@@ -172,7 +172,7 @@ function WorkingOnNow({ part, messageId }: { part: ActivityPart; messageId: stri
   const about = now.files[0]?.path ?? now.detail;
   return (
     <span className="activity-now">
-      <Safe text={now.label} />
+      <Safe text={stepWords(now)} />
       {about && (
         <>
           {' '}

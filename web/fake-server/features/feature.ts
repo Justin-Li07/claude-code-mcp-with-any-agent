@@ -39,7 +39,7 @@ export interface FakeFeature {
   messageFiles?(roomId: string, body: Record<string, unknown>): RoomFile[];
   /** Runs before the reply is written, and may take its time. A returned text replaces the reply. */
   beforeReply?(turn: FakeTurn): Promise<string | void>;
-  /** The turn has ended, however it ended. */
+  /** The turn has ended, however it ended. Runs just before the message's final state is sent. */
   afterTurn?(turn: FakeTurn): void;
   roomDeleted?(roomId: string): void;
   shutdown?(): void;

@@ -1,4 +1,4 @@
-/** A file in a room (docs/ROADMAP.md, feature 3). */
+/** A file in a room (docs/contract/activity.md, fields for later slices). */
 export interface RoomFile {
   id: string;
   roomId: string;
@@ -17,5 +17,5 @@ export interface RoomFile {
   createdAt: string;
 }
 
-/** On the room's socket. The field name `file` is a guess until the contract says. */
+/** On the room's socket only. */
 export type FilesEvent = { type: 'file.updated'; file: RoomFile };

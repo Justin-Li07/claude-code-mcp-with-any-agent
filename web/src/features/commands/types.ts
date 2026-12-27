@@ -1,4 +1,4 @@
-/** A command an agent wants to run, waiting for the owner (docs/ROADMAP.md, feature 2). */
+/** A command an agent wants to run, waiting for the owner (docs/contract/activity.md, events for later slices). */
 export interface CommandRequest {
   id: string;
   roomId: string;
@@ -20,5 +20,5 @@ export interface CommandRequest {
   decidedAt: string | null;
 }
 
-/** On the room's socket and the app-wide one. The field name `request` is a guess until the contract says. */
+/** On the room's socket and the app-wide one. */
 export type CommandsEvent = { type: 'command-request.updated'; request: CommandRequest };

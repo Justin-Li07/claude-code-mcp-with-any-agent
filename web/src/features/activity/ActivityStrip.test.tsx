@@ -13,7 +13,7 @@ const step = (n: number, p: Partial<Activity> = {}): Activity => ({
   messageId: 'm1',
   agentId: 'mock-a',
   kind: 'read',
-  label: 'Reading',
+  label: 'Read a file',
   detail: `file-${n}.ts`,
   files: [],
   status: 'done',
@@ -22,7 +22,7 @@ const step = (n: number, p: Partial<Activity> = {}): Activity => ({
   ...p,
 });
 const running = (n: number, p: Partial<Activity> = {}) => step(n, { status: 'running', endedAt: null, ...p });
-const change = (n: number, path: string, p: Partial<Activity> = {}) => step(n, { kind: 'change', label: 'Changed', detail: path, files: [{ path, change: 'changed' }], ...p });
+const change = (n: number, path: string, p: Partial<Activity> = {}) => step(n, { kind: 'change', label: 'Changed files', detail: null, files: [{ path, change: 'changed' }], ...p });
 
 async function mount(opts: { steps?: Record<string, Activity[]>; status?: 'streaming' | 'complete'; provider?: 'mock' | 'grokbot'; name?: string; noRoute?: boolean } = {}) {
   FakeWebSocket.reset();
@@ -95,18 +95,19 @@ describe('the activity strip', () => {
   });
 
   it('shows failed, refused and unfinished steps in words', async () => {
-    const v = await mount({ steps: { m1: [step(1, { status: 'failed' }), step(2, { status: 'refused', label: 'Running', detail: 'npm test' }), running(3)] } });
-    expect(v.toggle()).toHaveTextContent('3 steps, 1 failed, 1 refused');
+    const v = await mount({ steps: { m1: [step(1, { status: 'failed' }), step(2, { status: 'refused', kind: 'command', label: 'Ran a command', detail: 'npm test' }), running(3), step(4, { status: 'stopped' })] } });
+    expect(v.toggle()).toHaveTextContent('4 steps, 1 failed, 1 refused');
     await userEvent.click(v.toggle());
     const rows = screen.getAllByRole('listitem').filter((l) => l.className.includes('activity-step'));
     expect(rows[0]).toHaveTextContent('Failed');
-    expect(rows[1]).toHaveTextContent('Running npm testRefused');
+    expect(rows[1]).toHaveTextContent('Tried to run npm testRefused');
     // The reply is over, so nothing can still be running.
     expect(rows[2]).toHaveTextContent('Not finished');
+    expect(rows[3]).toHaveTextContent('Tried to read file-4.tsNot finished');
   });
 
   it('lists every file of a change with what happened to it', async () => {
-    const v = await mount({ steps: { m1: [change(1, 'a.css', { detail: null, files: [{ path: 'a.css', change: 'changed' }, { path: 'b.svg', change: 'added' }, { path: 'c.js', change: 'deleted' }] })] } });
+    const v = await mount({ steps: { m1: [change(1, 'a.css', { files: [{ path: 'a.css', change: 'changed' }, { path: 'b.svg', change: 'added' }, { path: 'c.js', change: 'deleted' }] })] } });
     expect(v.toggle()).toHaveTextContent('1 step, 3 files changed');
     await userEvent.click(v.toggle());
     expect(screen.getByRole('group', { name: 'All steps' })).toHaveTextContent('Changed a.css changed b.svg added c.js deleted');
@@ -147,13 +148,13 @@ describe('the activity strip', () => {
   });
 
   it('keeps 300 steps and says that the rest were not kept', async () => {
-    const many = [...Array.from({ length: 300 }, (_, i) => step(i)), step(301, { kind: 'tool', label: 'More steps were not kept.', detail: null })];
+    const many = [...Array.from({ length: 300 }, (_, i) => step(i)), step(301, { kind: 'more', label: 'More steps were not kept', detail: null })];
     const v = await mount({ steps: { m1: many } });
     expect(v.toggle()).toHaveTextContent('More than 300 steps');
     expect(v.container.querySelectorAll('.activity-step')).toHaveLength(0); // nothing is built until it is opened
     await userEvent.click(v.toggle());
     expect(v.container.querySelectorAll('.activity-step')).toHaveLength(301);
-    expect(v.container.querySelector('.activity-end')).toHaveTextContent('More steps were not kept.');
+    expect(v.container.querySelector('.activity-end')).toHaveTextContent('More steps were not kept');
   });
 
   it('names what the agent is working on in its chip, only while it works', async () => {
@@ -164,13 +165,13 @@ describe('the activity strip', () => {
     v.event(step(2, { detail: 'style.css' }));
     expect(chip).toHaveTextContent('Reading index.html');
     v.event(step(1, { detail: 'index.html' }));
-    expect(chip).toHaveTextContent('Reading style.css'); // between steps, the last one
+    expect(chip).toHaveTextContent('Read style.css'); // between steps, the last one
     await v.end();
-    expect(chip).not.toHaveTextContent('Reading');
+    expect(chip).not.toHaveTextContent('style.css');
   });
 
   it('says that a Grok Bot’s other steps happen in Grok’s cloud', async () => {
-    const v = await mount({ provider: 'grokbot', steps: { m1: [step(1, { label: 'Sent to Grok', detail: null })] } });
+    const v = await mount({ provider: 'grokbot', steps: { m1: [step(1, { kind: 'cloud', label: 'Sent to Grok’s cloud', detail: null })] } });
     await userEvent.click(v.toggle());
     expect(screen.getByText(/other steps happen in Grok.s cloud, where this app cannot see them/)).toBeInTheDocument();
     expect(screen.queryByText(/not proof/)).toBeNull();
@@ -188,14 +189,14 @@ describe('the activity strip', () => {
     const v = await mount({
       status: 'streaming',
       name: 'Eve\u202E',
-      steps: { m1: [running(1, { detail: bad }), change(2, bad, { detail: null }), step(3, { label: 'Reading\u202E' })] },
+      steps: { m1: [running(1, { detail: bad }), change(2, bad), step(3, { label: 'Read\u202E', detail: null })] },
     });
     const shown = 'invoice[U+202E]gnp.exe<img src=x onerror="window.__pwn=1">[U+200B]';
     expect(screen.getByRole('list', { name: 'Agents in this room' })).toHaveTextContent(shown);
     await userEvent.click(v.toggle());
     const strip = v.container.querySelector<HTMLElement>('.activity')!;
     expect(strip.textContent!.split(shown)).toHaveLength(3);
-    expect(strip).toHaveTextContent('Reading[U+202E]');
+    expect(strip).toHaveTextContent('Read[U+202E]');
     expect(strip).toHaveTextContent('Eve[U+202E]’s own report');
     for (const root of [strip, v.container.querySelector('.activity-now')!]) {
       expect(root.querySelector('img')).toBeNull();
