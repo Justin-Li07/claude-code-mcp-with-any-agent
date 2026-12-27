@@ -52,7 +52,7 @@ interface Activity {
 Both are in the types from v1.35, so later slices do not change them.
 
 - `Message.files: RoomFile[]`, always `[]` until files in the chat exist (slice 3A).
-- `Room.commands: 'off' | 'ask'`, always `'off'` until commands with approval exist (slice 2A). Until then, `POST` and `PATCH` rooms accept `commands: 'off'` and refuse `'ask'` with 400 `not_available`.
+- `Room.commands: 'off' | 'ask'`, `'off'` by default. `'ask'` works from v1.36: see [`commands.md`](commands.md).
 
 ```ts
 interface RoomFile {
@@ -67,9 +67,8 @@ interface RoomFile {
 
 ## Events fixed for later slices
 
-Nothing sends these yet. Their names and payloads are fixed so that the server and the interface can be built at the same time.
+Nothing sends this yet. Its name and payload are fixed so that the server and the interface can be built at the same time.
 
-- `{ type: 'command-request.updated'; request: CommandRequest }`, on the room's socket and the app-wide one, when a request is made, decided or expires (slice 2A). `CommandRequest` is in [`server/src/features/commands/types.ts`](../../server/src/features/commands/types.ts).
 - `{ type: 'file.updated'; file: RoomFile }`, on the room's socket only, when a file changes, such as being reviewed or shared with Grok Bots (slice 3A). New files on a message also arrive in its `message.updated`.
 
 ## Mock agents

@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.35)
+# Backend/frontend contract (v1.36)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -22,6 +22,7 @@ The second test is an example of what the app is for: one agent researches a top
 From v1.35, each new feature has its own file in `docs/contract/`, which is part of this contract:
 
 - [`activity.md`](contract/activity.md): what an agent is doing during its turn, step by step.
+- [`commands.md`](contract/commands.md): commands that ask the owner first (v1.36).
 
 ## Backend parts
 
@@ -58,7 +59,7 @@ interface Room {
   access: 'read' | 'edit'; // what agents may do in projectPath; default 'read'
   recall: boolean; // Grok Bots may look this room up later; default true
   webAccess: boolean; // phase 2, default true: agents may research on the web
-  commands: 'off' | 'ask'; // v1.35; always 'off' until commands with approval exist (docs/contract/activity.md)
+  commands: 'off' | 'ask'; // v1.35; 'ask' from v1.36 (docs/contract/commands.md)
   shareToGitHub: boolean; // always false in phase 1; phase 2 adds it to POST and PATCH rooms
   team: Team | null; // null for an ordinary room
 }
@@ -112,7 +113,7 @@ JSON under `/api`. Errors: `{ "error": { "code": string, "message": string } }` 
 
 ## Live events
 
-WebSocket at `/ws?roomId=<id>`, server to client only. `/ws` without `roomId` is the app-wide socket. It sends, for the whole app: `agent.*`, `room.*`, `approval.*`, `afk.*`, `grokbot.*`, `agent-options.updated`, `notice`, `turn.ended` (v1.35) and, once commands with approval exist, `command-request.updated`. It never sends messages, tasks, notes, usage, steps or files. A room's socket sends that room's events, plus `agent.*` for every agent. Ignore event types you do not know. After reconnecting, refetch what you show: agents, rooms, and pending approvals, sessions and so on. `message.created` is also sent for the user's own messages, so match by `id`.
+WebSocket at `/ws?roomId=<id>`, server to client only. `/ws` without `roomId` is the app-wide socket. It sends, for the whole app: `agent.*`, `room.*`, `approval.*`, `afk.*`, `grokbot.*`, `agent-options.updated`, `notice`, `turn.ended` (v1.35) and `command-request.updated` (v1.36). It never sends messages, tasks, notes, usage, steps or files. A room's socket sends that room's events, plus `agent.*` for every agent. Ignore event types you do not know. After reconnecting, refetch what you show: agents, rooms, and pending approvals, sessions and so on. `message.created` is also sent for the user's own messages, so match by `id`.
 
 ```ts
 type Event =
