@@ -9,7 +9,7 @@ import {
   type CopyResult,
   type GrokConnectionController,
 } from './connectionController';
-import { errorHelp, looksLikeServerUrl, NGROK_LINKS, offerNgrokInstall, plainText } from './help';
+import { errorHelp, looksLikeServerUrl, NGROK_LINKS, asksForTokenAgain, offerNgrokInstall, plainText } from './help';
 import './grokbot.css';
 
 /** The id of the part's heading, so other buttons (such as on a Grok Bot card) can bring it into view. */
@@ -267,6 +267,7 @@ function Failed({ conn, s, controller }: { conn: GrokBotConnection; s: Connectio
         </p>
         {offerNgrokInstall(code, conn.error?.message) && !env ? <NgrokInstall /> : null}
         {code === 'ngrok_signed_out' && !env ? <NgrokTokenBox s={s} controller={controller} refused={help.hubWords === true && s.busy === null} /> : null}
+        {asksForTokenAgain(code, conn.error?.message) && !env ? <NgrokTokenBox s={s} controller={controller} refused /> : null}
         {!env ? <AutoStart s={s} controller={controller} /> : null}
         <div className="tf-actions gc-actions-start">
           <button

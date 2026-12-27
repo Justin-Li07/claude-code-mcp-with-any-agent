@@ -236,8 +236,8 @@ describe('Delete: what happens', () => {
   const rooms: Room[] = [
     mkRoom({ id: 'r1', name: 'Website', agentIds: ['claude', 'gpt'] }),
     mkRoom({ id: 'r2', name: 'Docs', agentIds: ['gpt'] }),
-    mkRoom({ id: 't1', name: 'Search team', agentIds: ['claude'], team: { parentRoomId: 'r1', goal: 'g', startedBy: { id: 'claude', name: 'Claude' }, branch: null, turnLimit: 8, status: 'working', summary: null } }),
-    mkRoom({ id: 't2', name: 'Old team', agentIds: ['gpt'], team: { parentRoomId: 'r1', goal: 'g', startedBy: { id: 'gpt', name: 'GPT' }, branch: null, turnLimit: 8, status: 'finished', summary: null } }),
+    mkRoom({ id: 't1', name: 'Search team', agentIds: ['claude'], team: { parentRoomId: 'r1', goal: 'g', startedBy: { id: 'claude', name: 'Claude' }, leadId: 'claude', branch: null, turnLimit: 8, status: 'working', summary: null } }),
+    mkRoom({ id: 't2', name: 'Old team', agentIds: ['gpt'], team: { parentRoomId: 'r1', goal: 'g', startedBy: { id: 'gpt', name: 'GPT' }, leadId: 'gpt', branch: null, turnLimit: 8, status: 'finished', summary: null } }),
   ];
   const approval = (agentId: string, status: Approval['status']): Approval => ({
     id: `a-${agentId}-${status}`, roomId: 'r1', agentId, title: 't', details: '', push: null, status, note: null, createdAt: '2026-12-24T10:00:00Z', decidedAt: null,
@@ -264,6 +264,50 @@ describe('Delete: what happens', () => {
       'It leaves the team “Old team”.',
       'Its past messages stay, with its name, and any files it changed stay as they are.',
     ]);
+  });
+
+  describe('which agent leads (contract v1.27 leadId)', () => {
+    type Team = NonNullable<Room['team']>;
+    const team = (leadId: string | null, startedBy: string | null, status: Team['status'] = 'working') =>
+      mkRoom({
+        id: 't9', name: 'Crew', agentIds: ['lead', 'member'],
+        team: { parentRoomId: 'r1', goal: 'g', startedBy: { id: startedBy, name: startedBy ?? 'MCP client' }, leadId, branch: null, turnLimit: 8, status, summary: null },
+      });
+    const items = (id: string, room: Room) => {
+      const a = mkAgent({ id, provider: 'claude' });
+      return deleteConsequences(a, { rooms: [room], agents: [a], approvals: [] }).items.join('\n');
+    };
+    const STOPS = /so that team stops/;
+    const UNKNOWN = /Tessera does not know who leads the team “Crew”/;
+
+    it('a lead who did not start the team is told it stops', () => {
+      expect(items('lead', team('lead', 'starter'))).toMatch(STOPS);
+      expect(items('lead', team('lead', 'starter', 'waiting'))).toMatch(STOPS);
+      expect(items('lead', team('lead', 'starter', 'paused'))).toMatch(STOPS);
+    });
+
+    it('a starter who does not lead is not told the team stops', () => {
+      expect(items('member', team('lead', 'member'))).not.toMatch(STOPS);
+      expect(items('starter', team('lead', 'starter'))).not.toMatch(/team/);
+    });
+
+    it('startedBy null still warns the lead only', () => {
+      expect(items('lead', team('lead', null))).toMatch(STOPS);
+      expect(items('member', team('lead', null))).not.toMatch(STOPS);
+    });
+
+    it.each(['finished', 'stopped'] as const)('a %s team: no stop and no unknown-lead line', (status) => {
+      expect(items('lead', team('lead', 'starter', status))).not.toMatch(STOPS);
+      expect(items('member', team(null, 'member', status))).not.toMatch(UNKNOWN);
+    });
+
+    it('leadId null: an unfinished team\u2019s member is told the lead is not known, and no one else is', () => {
+      const d = items('member', team(null, 'member'));
+      expect(d).toMatch(UNKNOWN);
+      expect(d).toMatch(/It leaves the team “Crew”/);
+      expect(d).not.toMatch(STOPS);
+      expect(items('starter', team(null, 'starter'))).not.toMatch(/team/);
+    });
   });
 
   it('a Grok Bot: webhook key, still in Grok, and whether other bots remain', () => {

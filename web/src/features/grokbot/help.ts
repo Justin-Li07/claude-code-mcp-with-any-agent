@@ -116,6 +116,14 @@ export function errorHelp(code: string, hubMessage?: string | null, opts: { hasN
   return h;
 }
 
+/**
+ * ngrok_failed with no reason from ngrok: since contract v1.27 the hub's words say to paste the
+ * authtoken again, so the page has to offer the box.
+ */
+export function asksForTokenAgain(code: string, hubMessage?: string | null): boolean {
+  return code === 'ngrok_failed' && /paste your ngrok authtoken again/i.test(hubMessage ?? '');
+}
+
 /** Whether ngrok_missing should offer the Microsoft Store (not when NGROK_PATH is the problem). */
 export function offerNgrokInstall(code: string, hubMessage?: string | null): boolean {
   return code === 'ngrok_missing' && !errorHelp(code, hubMessage).hubWords;

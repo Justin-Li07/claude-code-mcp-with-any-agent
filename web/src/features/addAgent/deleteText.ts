@@ -35,11 +35,16 @@ export function deleteConsequences(a: Agent, ctx: DeleteContext): DeleteText {
   }
   const rooms = ctx.rooms.filter((r) => r.team === null && r.agentIds.includes(a.id));
   if (rooms.length) items.push(`It leaves ${rooms.length === 1 ? 'the room' : `${rooms.length} rooms:`} ${list(rooms.map((r) => r.name))}.`);
-  const led = ctx.rooms.filter((r) => r.team && r.team.startedBy.id === a.id && ACTIVE_TEAM.includes(r.team.status));
+  // Contract v1.27: leadId says who leads a team. It is not always startedBy.
+  const led = ctx.rooms.filter((r) => r.team && r.team.leadId === a.id && ACTIVE_TEAM.includes(r.team.status));
   const teams = ctx.rooms.filter((r) => r.team && r.agentIds.includes(a.id) && !led.includes(r));
   if (teams.length) items.push(`It leaves ${teams.length === 1 ? 'the team' : `${teams.length} teams:`} ${list(teams.map((r) => r.name))}.`);
   for (const r of led)
     items.push(`It leads the team ${list([r.name])}, so that team stops, because no one else can finish it. The team’s work so far is kept.`);
+  // leadId null: the hub has no record of the lead, so only a member of an unfinished team is told.
+  for (const r of teams)
+    if (r.team!.leadId === null && ACTIVE_TEAM.includes(r.team!.status))
+      items.push(`Tessera does not know who leads the team ${list([r.name])}, so it cannot say whether deleting this agent stops that team.`);
   const waiting = ctx.approvals.filter((x) => x.status === 'pending' && x.agentId === a.id).length;
   if (waiting) items.push(`${waiting === 1 ? 'Its waiting approval request expires' : `Its ${waiting} waiting approval requests expire`}.`);
   if (a.provider === 'grokbot') items.push('Its stored webhook key is deleted here, and the app never calls its webhook again.');

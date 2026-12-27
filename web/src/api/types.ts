@@ -50,6 +50,8 @@ export interface Team {
   goal: string;
   /** id is null when an MCP client with the owner key started it. */
   startedBy: { id: string | null; name: string };
+  /** v1.27: the team's lead (first member). Deleting it stops an unfinished team. null: not recorded. */
+  leadId: string | null;
   branch: string | null;
   turnLimit: number;
   status: 'waiting' | 'working' | 'paused' | 'finished' | 'stopped';
