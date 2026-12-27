@@ -1473,13 +1473,18 @@ export class Hub extends EventEmitter {
         `AFK session ${s.id} started. The agents work on branch ${s.branch} in a separate worktree in the hub's data folder, not in the project folder. It runs until the lead finishes, you stop it, it is stuck, or every agent is resting at its usage limit.`,
       );
       if (wt.uncommittedInParent) this.postSystem(roomId, "The project has uncommitted changes. They are not in the session's worktree, which starts from the last commit.");
-      if (now.agentIds.some((x) => this.record(x)?.provider === 'grokbot'))
-        this.postSystem(
-          roomId,
+      const here = now.agentIds.some((x) => this.record(x)?.provider === 'grokbot');
+      const words: string[] = [];
+      if (here)
+        words.push(
           s.publish === 'hold'
             ? "This room has a Grok Bot. With hold, no code is pushed and nothing else is published, but each Grok Bot turn still sends the room's recent conversation to Grok's cloud."
             : "This room has a Grok Bot. Each Grok Bot turn sends the room's recent conversation to Grok's cloud, and the hub cannot check what a Grok Bot pushes to its own branches.",
         );
+      // Teams may take in any agent of the hub, so a room without a Grok Bot is no protection.
+      if (this.store.listAgents().some((a) => a.provider === 'grokbot'))
+        words.push("The agents may bring any of your Grok Bots into the teams they start, whether or not it is in this room. That team's text, including its goal, then goes to Grok's cloud.");
+      if (words.length) this.postSystem(roomId, words.join(' '));
       const msg = this.insert(roomId, { kind: 'user', id: null, name: 'You' }, `AFK goal: ${goal}`, null);
       this.enqueue(roomId, [{ agentId: leadId, triggerId: msg.id }]);
       return publicAfk(s);

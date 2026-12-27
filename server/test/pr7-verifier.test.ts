@@ -261,12 +261,19 @@ describe('S6: hold and Grok Bots', () => {
     const room = await createRoom(t, { name: 'AFK', projectPath: project, access: 'edit', agentIds: ['mock-a', bot.id] });
     expect((await t.api('POST', `/api/rooms/${room.id}/afk`, { goal: '[mock:slow]' })).status).toBe(201);
     const sys = (await messages(t, room.id)).filter((m) => m.author.kind === 'system').map((m) => m.text);
-    expect(sys).toContain("This room has a Grok Bot. With hold, no code is pushed and nothing else is published, but each Grok Bot turn still sends the room's recent conversation to Grok's cloud.");
-    // A room without a Grok Bot gets no such message.
+    const teams = "The agents may bring any of your Grok Bots into the teams they start, whether or not it is in this room. That team's text, including its goal, then goes to Grok's cloud.";
+    expect(sys).toContain(`This room has a Grok Bot. With hold, no code is pushed and nothing else is published, but each Grok Bot turn still sends the room's recent conversation to Grok's cloud. ${teams}`);
+    // A room without a Grok Bot hears about the teams too, because a team can take in any agent.
     const { project: p2 } = repo();
     const plain = await createRoom(t, { name: 'Plain', projectPath: p2, access: 'edit', agentIds: ['mock-a'] });
     expect((await t.api('POST', `/api/rooms/${plain.id}/afk`, { goal: '[mock:slow]' })).status).toBe(201);
-    expect((await messages(t, plain.id)).some((m) => m.text.includes('Grok Bot'))).toBe(false);
+    expect((await messages(t, plain.id)).filter((m) => m.text.includes('Grok Bot')).map((m) => m.text)).toEqual([teams]);
+    // Without any Grok Bot there is nothing to say.
+    expect((await t.api('DELETE', `/api/agents/${bot.id}`)).status).toBe(204);
+    const { project: p3 } = repo();
+    const none = await createRoom(t, { name: 'None', projectPath: p3, access: 'edit', agentIds: ['mock-a'] });
+    expect((await t.api('POST', `/api/rooms/${none.id}/afk`, { goal: '[mock:slow]' })).status).toBe(201);
+    expect((await messages(t, none.id)).some((m) => m.text.includes('Grok Bot'))).toBe(false);
     void roomOf;
     void fs;
   });
