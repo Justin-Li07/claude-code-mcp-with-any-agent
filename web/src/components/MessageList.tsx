@@ -22,6 +22,8 @@ export function MessageList({ messages, pending, agents, hasMore, loadingOlder, 
   const [showJump, setShowJump] = useState(false);
   const prevFirst = useRef<string | undefined>(undefined);
   const prevHeight = useRef(0);
+  const prevTop = useRef<number | null>(null);
+  const list = useRef<HTMLOListElement>(null);
 
   const onScroll = () => {
     const el = ref.current;
@@ -50,6 +52,27 @@ export function MessageList({ messages, pending, agents, hasMore, loadingOlder, 
     stick.current = true;
   }, []);
 
+  const isEmpty = messages.length === 0 && pending.length === 0;
+
+  // Things inside a message (such as an agent's steps) and around the list (such as the header)
+  // change size without this component rendering. Stay at the newest message, or, when the owner is
+  // reading older ones, keep those lines where they are on the screen.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const settle = () => {
+      const top = el.getBoundingClientRect().top;
+      if (stick.current) el.scrollTop = el.scrollHeight;
+      else if (prevTop.current !== null && top !== prevTop.current) el.scrollTop += top - prevTop.current;
+      prevTop.current = top;
+      prevHeight.current = el.scrollHeight;
+    };
+    const ro = new ResizeObserver(settle);
+    ro.observe(el);
+    if (list.current) ro.observe(list.current);
+    return () => ro.disconnect();
+  }, [isEmpty]);
+
   const jump = () => {
     const el = ref.current;
     if (!el) return;
@@ -57,8 +80,6 @@ export function MessageList({ messages, pending, agents, hasMore, loadingOlder, 
     stick.current = true;
     setShowJump(false);
   };
-
-  const isEmpty = messages.length === 0 && pending.length === 0;
 
   return (
     <div className="msg-scroll" ref={ref} onScroll={onScroll}>
@@ -72,7 +93,7 @@ export function MessageList({ messages, pending, agents, hasMore, loadingOlder, 
       {isEmpty ? (
         <div className="msg-empty">{empty}</div>
       ) : (
-        <ol className="msg-list" aria-label="Messages" aria-live="polite" aria-relevant="additions">
+        <ol className="msg-list" ref={list} aria-label="Messages" aria-live="polite" aria-relevant="additions">
           {messages.map((m) => (
             <MessageItem key={m.id} message={m} agent={m.author.id ? agents[m.author.id] : undefined} />
           ))}

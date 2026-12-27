@@ -1,0 +1,115 @@
+/* The steps under a message, and "working on" in the agent's chip. */
+.activity {
+  font-size: var(--t-text-sm);
+  color: var(--t-text-muted);
+}
+.activity-toggle {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  margin: 4px 0 0 -6px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text-muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.activity-toggle:hover {
+  background: var(--t-surface-2);
+  color: var(--t-text);
+}
+.activity-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.activity-latest {
+  margin: 2px 0 0 2px;
+}
+.activity-step {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+  min-width: 0;
+}
+.activity-mark {
+  flex: none;
+  width: 1em;
+  text-align: center;
+}
+.activity-step[data-status='running'] .activity-mark {
+  color: var(--t-busy);
+  animation: breathe 1.6s infinite ease-in-out;
+}
+.activity-step[data-status='running'] .activity-label {
+  color: var(--t-text);
+}
+.activity-step[data-status='failed'] .activity-mark {
+  color: var(--t-danger);
+}
+.activity-step[data-status='refused'] .activity-mark {
+  color: var(--t-warn);
+}
+.activity-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.activity-step .badge {
+  flex: none;
+}
+/* While the agent works each step keeps to one line, so the chat does not jump about. */
+.activity-line .activity-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activity-detail {
+  font-size: 0.95em;
+  color: var(--t-text);
+}
+.activity-file {
+  display: block;
+}
+.activity-all {
+  margin-top: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius);
+  background: var(--t-surface);
+}
+.activity-about {
+  margin: 0;
+}
+.activity-scroll {
+  max-height: 320px;
+  overflow-y: auto;
+  margin: 6px -4px;
+  padding: 0 4px;
+  border-radius: var(--t-radius-sm);
+}
+/* Rows off the screen are not laid out, so a list of 300 stays light. */
+.activity-scroll .activity-step {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 24px;
+}
+.activity-end {
+  font-style: italic;
+}
+
+.agent-chip {
+  max-width: 100%;
+  min-width: 0;
+}
+.activity-now {
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--t-text-muted);
+}

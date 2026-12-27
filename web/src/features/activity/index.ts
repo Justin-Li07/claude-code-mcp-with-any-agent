@@ -1,4 +1,11 @@
 import { defineFeature } from '../feature';
+import { ActivityStrip, WorkingOn } from './ActivityStrip';
+import { ActivityPart } from './activityStore';
+import './activity.css';
 
-/** Registered, not built yet: see ../README.md. */
-export const activity = defineFeature({ name: 'activity', open: () => ({}) });
+export const activity = defineFeature<ActivityPart>({
+  name: 'activity',
+  open: (ctx) => new ActivityPart(ctx),
+  UnderMessage: ActivityStrip,
+  AgentNote: WorkingOn,
+});
