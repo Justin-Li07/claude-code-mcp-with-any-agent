@@ -1,4 +1,12 @@
 // Types from docs/PROTOCOL.md. Keep in step with the contract.
+import type { ActivityEvent } from './features/activity/types.js';
+import type { ChangesEvent } from './features/changes/types.js';
+import type { CommandsEvent } from './features/commands/types.js';
+import type { FilesEvent, RoomFile } from './features/files/types.js';
+import type { GrokFilesEvent } from './features/grokFiles/types.js';
+
+/** Events of the features in src/features. Each feature owns its own. */
+export type FeatureEvent = ActivityEvent | CommandsEvent | FilesEvent | ChangesEvent | GrokFilesEvent;
 
 export type Provider = 'claude' | 'gemini' | 'grok' | 'grokbot' | 'gpt' | 'mock';
 
@@ -45,6 +53,8 @@ export interface Room {
   shareToGitHub: boolean;
   /** Phase 2, default true: agents may research on the web. */
   webAccess: boolean;
+  /** Whether agents may ask the owner to run commands. Always 'off' until slice 2A. */
+  commands: 'off' | 'ask';
   team: Team | null;
 }
 
@@ -65,6 +75,8 @@ export interface Message {
   error: string | null;
   replyTo: string | null;
   createdAt: string;
+  /** Always empty until slice 3A. */
+  files: RoomFile[];
 }
 
 export type TaskStatus = 'todo' | 'doing' | 'done';
@@ -104,7 +116,8 @@ export type HubEvent =
   | { type: 'approval.updated'; approval: Approval }
   | { type: 'note.updated'; note: Note }
   | { type: 'note.deleted'; roomId: string; noteId: string }
-  | { type: 'afk.updated'; session: AfkSession };
+  | { type: 'afk.updated'; session: AfkSession }
+  | FeatureEvent;
 
 export interface Note {
   id: string;

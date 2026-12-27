@@ -67,6 +67,7 @@ interface RoomRow {
   team: string | null;
   share_to_github: number;
   web_access: number;
+  commands: string | null;
   created_at: string;
 }
 
@@ -141,6 +142,7 @@ function toRoom(r: RoomRow): Room {
     recall: r.recall === 1,
     shareToGitHub: r.share_to_github === 1,
     webAccess: r.web_access !== 0,
+    commands: r.commands === 'ask' ? 'ask' : 'off',
     team: r.team ? readTeam(r.team) : null,
   };
 }
@@ -155,6 +157,7 @@ function toMessage(r: MessageRow): Message {
     error: r.error,
     replyTo: r.reply_to,
     createdAt: r.created_at,
+    files: [],
   };
 }
 
@@ -379,6 +382,7 @@ export class Store {
     if (!cols.includes('had_grokbot')) this.db.exec('ALTER TABLE rooms ADD COLUMN had_grokbot INTEGER NOT NULL DEFAULT 0');
     if (!cols.includes('share_to_github')) this.db.exec('ALTER TABLE rooms ADD COLUMN share_to_github INTEGER NOT NULL DEFAULT 0');
     if (!cols.includes('web_access')) this.db.exec('ALTER TABLE rooms ADD COLUMN web_access INTEGER NOT NULL DEFAULT 1');
+    if (!cols.includes('commands')) this.db.exec("ALTER TABLE rooms ADD COLUMN commands TEXT NOT NULL DEFAULT 'off'");
     if (!cols.includes('teams_since_owner')) this.db.exec('ALTER TABLE rooms ADD COLUMN teams_since_owner INTEGER NOT NULL DEFAULT 0');
     const approvalCols = (this.db.prepare('PRAGMA table_info(approvals)').all() as { name: string }[]).map((c) => c.name);
     // The exact remote URL a push was requested for. Never returned by the API.
@@ -653,7 +657,7 @@ export class Store {
   insertRoom(room: Room): void {
     this.db
       .prepare(
-        'INSERT INTO rooms (id, name, project_path, agent_ids, paused, access, recall, team, share_to_github, web_access, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO rooms (id, name, project_path, agent_ids, paused, access, recall, team, share_to_github, web_access, commands, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .run(
         room.id,
@@ -666,6 +670,7 @@ export class Store {
         room.team ? JSON.stringify(room.team) : null,
         room.shareToGitHub ? 1 : 0,
         room.webAccess ? 1 : 0,
+        room.commands,
         room.createdAt,
       );
   }
@@ -693,8 +698,9 @@ export class Store {
 
   updateRoom(
     id: string,
-    fields: { name?: string; agentIds?: string[]; paused?: boolean; access?: Access; recall?: boolean; team?: Team | null; shareToGitHub?: boolean; webAccess?: boolean },
+    fields: { name?: string; agentIds?: string[]; paused?: boolean; access?: Access; recall?: boolean; team?: Team | null; shareToGitHub?: boolean; webAccess?: boolean; commands?: Room['commands'] },
   ): void {
+    if (fields.commands !== undefined) this.db.prepare('UPDATE rooms SET commands = ? WHERE id = ?').run(fields.commands, id);
     if (fields.webAccess !== undefined) this.db.prepare('UPDATE rooms SET web_access = ? WHERE id = ?').run(fields.webAccess ? 1 : 0, id);
     if (fields.shareToGitHub !== undefined) this.db.prepare('UPDATE rooms SET share_to_github = ? WHERE id = ?').run(fields.shareToGitHub ? 1 : 0, id);
     if (fields.recall !== undefined) this.db.prepare('UPDATE rooms SET recall = ? WHERE id = ?').run(fields.recall ? 1 : 0, id);

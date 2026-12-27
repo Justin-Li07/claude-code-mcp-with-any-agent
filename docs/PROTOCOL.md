@@ -1,4 +1,4 @@
-# Backend/frontend contract (v1.33)
+# Backend/frontend contract (v1.34)
 
 A local app where Claude, Gemini, Grok and GPT agents work together in shared chats, on as many projects as the owner likes. Agents can be added and removed at any time. The app sets no limit on the number of agents, rooms or projects.
 
@@ -16,6 +16,12 @@ The second test is an example of what the app is for: one agent researches a top
 - `server/`: backend, Node 20+ and TypeScript. Owned by the backend.
 - `web/`: chat interface. Owned by the frontend.
 - Each folder has its own `package.json`. Neither side edits the other's folder.
+
+## Contract files
+
+From v1.34, each new feature has its own file in `docs/contract/`, which is part of this contract:
+
+- [`activity.md`](contract/activity.md): what an agent is doing during its turn, step by step.
 
 ## Backend parts
 
@@ -52,6 +58,7 @@ interface Room {
   access: 'read' | 'edit'; // what agents may do in projectPath; default 'read'
   recall: boolean; // Grok Bots may look this room up later; default true
   webAccess: boolean; // phase 2, default true: agents may research on the web
+  commands: 'off' | 'ask'; // v1.34; always 'off' until commands with approval exist (docs/contract/activity.md)
   shareToGitHub: boolean; // always false in phase 1; phase 2 adds it to POST and PATCH rooms
   team: Team | null; // null for an ordinary room
 }
@@ -67,6 +74,7 @@ interface Message {
   text: string; // Markdown; treat as untrusted when rendering
   status: 'streaming' | 'complete' | 'failed' | 'stopped';
   error: string | null; replyTo: string | null; createdAt: string;
+  files: RoomFile[]; // v1.34; always [] until files in the chat exist (docs/contract/activity.md)
 }
 interface Task {
   id: string; roomId: string; title: string;
@@ -100,6 +108,7 @@ JSON under `/api`. Errors: `{ "error": { "code": string, "message": string } }` 
 | `POST /api/rooms/:id/tasks` | `{ title, assigneeId? }` | `Task` |
 | `PATCH /api/tasks/:id` | `{ title?, assigneeId?, status? }` | `Task` |
 | `GET /api/rooms/:id/usage` | | `Usage[]` |
+| `GET /api/rooms/:id/activity?messageId=<id>` | | `Activity[]`, oldest first (v1.34, [`contract/activity.md`](contract/activity.md)) |
 
 ## Live events
 
@@ -115,7 +124,8 @@ type Event =
   | { type: 'room.updated'; room: Room } // created or changed
   | { type: 'room.deleted'; roomId: string }
   | { type: 'usage.updated'; usage: Usage }
-  | { type: 'task.updated'; task: Task }; // created or changed
+  | { type: 'task.updated'; task: Task } // created or changed
+  | { type: 'activity.updated'; activity: Activity }; // v1.34, see docs/contract/activity.md
 ```
 
 ### Reconnecting
@@ -734,4 +744,5 @@ interface Notice {
 | `[mock:slow]` | Streams for about 30 seconds, for stop and reconnect |
 | `[mock:fail]` | Fails with the error `mock failure` |
 | `[mock:limit for=<agent id> until=<ISO time>]` | Fails with a usage-limit error (`mock usage limit reached`, with `, resets at <time>` when `until` is given). Both options are optional; with `for`, other agents ignore the directive and echo |
+| `[mock:steps]`, `[mock:steps N]` | Reports steps, then replies `steps done` (see [`contract/activity.md`](contract/activity.md)) |
 | none | Replies `echo: ` and the text, with every `@` removed |

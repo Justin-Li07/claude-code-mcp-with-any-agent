@@ -52,7 +52,7 @@ describe('webAccess', () => {
   });
 
   it('tells agents in the prompt whether they may research', () => {
-    const trigger: Message = { id: 'm', roomId: 'r', author: { kind: 'user', id: null, name: 'You' }, text: 'hi', status: 'complete', error: null, replyTo: null, createdAt: '' };
+    const trigger: Message = { id: 'm', roomId: 'r', author: { kind: 'user', id: null, name: 'You' }, text: 'hi', status: 'complete', error: null, replyTo: null, createdAt: '', files: [] };
     const base = { agent: { id: 'a', name: 'A', instructions: '' }, roomName: 'R', others: [], cwd: '.', canEdit: false, history: [trigger], trigger };
     expect(buildPrompt(base)).toContain(RESEARCH_RULE);
     const off = buildPrompt({ ...base, webAccess: false });

@@ -352,6 +352,8 @@ export class Hub extends EventEmitter {
     this.pushDiff = (a) => this.teamPushDiff(a);
   }
 
+  /** True once the commands feature can ask the owner. */
+  protected readonly commandsReady: boolean = false;
   private readonly maxActiveTeams: number;
   private readonly allowNonGitHubRemotes: boolean;
   private readonly keepAwake: KeepAwake;
@@ -749,6 +751,7 @@ export class Hub extends EventEmitter {
       recall: parent.recall,
       shareToGitHub: parent.shareToGitHub,
       webAccess: parent.webAccess,
+      commands: parent.commands,
       team: { parentRoomId: parentId, goal, startedBy, leadId: agentIds[0]!, branch: worktree?.branch ?? null, turnLimit, status: 'waiting', summary: null },
     };
     let finishKey: string | undefined;
@@ -2305,6 +2308,14 @@ export class Hub extends EventEmitter {
     return v;
   }
 
+  /** Whether agents may ask the owner to run commands. 'ask' needs that feature (slice 2A). */
+  private commandsField(v: unknown): Room['commands'] {
+    if (v === undefined || v === 'off') return 'off';
+    if (v !== 'ask') throw new HubError(400, 'invalid_request', "commands must be 'off' or 'ask'");
+    if (!this.commandsReady) throw new HubError(400, 'not_available', 'Commands with approval are not available in this version of the hub');
+    return 'ask';
+  }
+
   private recallField(v: unknown): boolean {
     if (typeof v !== 'boolean') throw new HubError(400, 'invalid_request', 'recall must be true or false');
     return v;
@@ -2372,6 +2383,7 @@ export class Hub extends EventEmitter {
       recall,
       shareToGitHub,
       webAccess,
+      commands: this.commandsField(body.commands),
       team: null,
     };
     if (!projectPath) mkdirSync(this.roomFolder(room), { recursive: true });
@@ -2383,11 +2395,12 @@ export class Hub extends EventEmitter {
 
   updateRoom(id: string, body: Record<string, unknown>): Room {
     const room = this.mustRoom(id);
-    const fields: { name?: string; agentIds?: string[]; access?: Access; recall?: boolean; shareToGitHub?: boolean; webAccess?: boolean } = {};
+    const fields: { name?: string; agentIds?: string[]; access?: Access; recall?: boolean; shareToGitHub?: boolean; webAccess?: boolean; commands?: Room['commands'] } = {};
     if (body.name !== undefined) fields.name = roomNameField(body.name);
     if (body.agentIds !== undefined) fields.agentIds = this.agentIdsField(body.agentIds, id);
     if (body.shareToGitHub !== undefined) fields.shareToGitHub = boolField(body.shareToGitHub, 'shareToGitHub');
     if (body.webAccess !== undefined) fields.webAccess = boolField(body.webAccess, 'webAccess');
+    if (body.commands !== undefined) fields.commands = this.commandsField(body.commands);
     if (body.access !== undefined) fields.access = this.accessField(body.access);
     if (body.recall !== undefined) fields.recall = this.recallField(body.recall);
     if (fields.agentIds) {
@@ -2456,7 +2469,7 @@ export class Hub extends EventEmitter {
   }
 
   private insert(roomId: string, author: Author, text: string, replyTo: string | null, status: Message['status'] = 'complete', error: string | null = null): Message {
-    const m: Message = { id: newId('msg'), roomId, author, text, status, error, replyTo, createdAt: nowIso() };
+    const m: Message = { id: newId('msg'), roomId, author, text, status, error, replyTo, createdAt: nowIso(), files: [] };
     this.store.insertMessage(m);
     this.emitEvent({ type: 'message.created', message: m }, roomId);
     return m;
