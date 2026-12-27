@@ -38,7 +38,10 @@ const AWAY: Record<AfkStatus, string> = {
 
 function sentence(item: Item, names: Names): string {
   const room = names.rooms.find((r) => r.id === item.roomId);
-  const where = room ? shortName(room.name) : 'a room';
+  // A team room's name is written by an agent, and notices can show on a locked screen: name the
+  // room the team works for instead.
+  const parent = room?.team && names.rooms.find((r) => r.id === room.team!.parentRoomId);
+  const where = !room ? 'a room' : !room.team ? shortName(room.name) : parent ? `a team in ${shortName(parent.name)}` : 'a team';
   const who = (id: string) => {
     const agent = names.agents.find((a) => a.id === id);
     return agent ? shortName(agent.name) : 'An agent';
@@ -49,7 +52,7 @@ function sentence(item: Item, names: Names): string {
     case 'turn-failed':
       return `${who(item.agentId)} could not finish a turn in ${where}.`;
     case 'team-ended':
-      return `${room ? `The team ${where}` : 'A team'} ${item.status === 'finished' ? 'finished' : 'stopped'}.`;
+      return `A team has ${item.status === 'finished' ? 'finished' : 'stopped'}${parent ? ` in ${shortName(parent.name)}` : ''}.`;
     case 'away-ended':
       return `Away mode ${AWAY[item.status] ?? 'ended'} in ${where}.`;
   }

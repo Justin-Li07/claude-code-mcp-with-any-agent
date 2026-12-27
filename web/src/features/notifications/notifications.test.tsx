@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import type { AfkSession, Approval, HubEvent, Message, Team } from '../../api/types';
+import type { AfkSession, Approval, HubEvent, Team } from '../../api/types';
 import { AppController } from '../../state/appController';
 import { FakeWebSocket, agent, afkSession, fakeApi, flush, iso, msg, newHub, room, type FakeHub } from '../../test/fakes';
 import { forgetClaims } from './claims';
 import { compose } from './content';
 import { NotificationSettings } from './NotificationSettings';
 import { SETTING_KEY, notificationState, turnOff, turnOn } from './setting';
-import { BURST_MS, NotificationWatcher } from './watcher';
+import { BURST_MS, NotificationWatcher, type TurnEnded } from './watcher';
 
 class FakeNotification {
   static permission: NotificationPermission = 'granted';
@@ -69,7 +69,7 @@ async function start(hub = hubWith()) {
   FakeWebSocket.reset();
   const api = fakeApi(hub);
   const app = new AppController(api, 'ws://hub/ws', FakeWebSocket as unknown as typeof WebSocket, [10], 0);
-  const watcher = new NotificationWatcher(app, api);
+  const watcher = new NotificationWatcher(app);
   watchers.push(watcher);
   apps.push(app);
   watcher.start();
@@ -84,12 +84,9 @@ async function start(hub = hubWith()) {
   const settle = async () => {
     await vi.advanceTimersByTimeAsync(BURST_MS);
   };
-  /** An agent's turn in a room runs and ends with this message. */
-  const turn = async (end: Partial<Message>, agentId = 'a') => {
-    await emit({ type: 'agent.updated', agent: agent({ id: agentId, name: 'Ada', status: 'busy', busyRoomIds: ['r1'] }) });
-    hub.messages.push(msg({ author: { kind: 'agent', id: agentId, name: 'Ada' }, text: 'SECRET text', error: 'SECRET error', ...end }));
-    await emit({ type: 'agent.updated', agent: agent({ id: agentId, name: 'Ada' }) });
-  };
+  /** The hub says a turn ended (contract v1.35). */
+  const turn = (status: TurnEnded['status'], messageId: string | null = 'm-turn', roomId = 'r1') =>
+    emit({ type: 'turn.ended', roomId, agentId: 'a', messageId, status } as unknown as HubEvent);
   return { hub, app, watcher, ws, emit, settle, turn };
 }
 
@@ -112,9 +109,10 @@ describe('what raises a notice', () => {
     focus.mockRestore();
   });
 
-  it('a turn that fails, and clicking opens the room', async () => {
+  it('a turn that fails, once, and clicking opens the room', async () => {
     const t = await start();
-    await t.turn({ status: 'failed' });
+    await t.turn('failed');
+    await t.turn('failed');
     await t.settle();
     expect(bodies()).toEqual([`${ADA} could not finish a turn in ${KITCHEN}.`]);
     vi.spyOn(window, 'focus').mockImplementation(() => undefined);
@@ -122,14 +120,20 @@ describe('what raises a notice', () => {
     expect(window.location.hash).toBe('#/room/r1');
   });
 
-  it('a turn that was already running at page load and then fails', async () => {
+  it('a turn of an unavailable agent, which fails without the agent ever being busy', async () => {
     const hub = hubWith();
-    hub.agents[0].busyRoomIds = ['r1'];
+    hub.agents[0].status = 'unavailable';
     const t = await start(hub);
-    hub.messages.push(msg({ author: { kind: 'agent', id: 'a', name: 'Ada' }, status: 'failed' }));
-    await t.emit({ type: 'agent.updated', agent: agent({ id: 'a', name: 'Ada' }) });
+    await t.turn('failed');
     await t.settle();
-    expect(bodies()).toHaveLength(1);
+    expect(bodies()).toEqual([`${ADA} could not finish a turn in ${KITCHEN}.`]);
+  });
+
+  it('a failed turn in a team room names the room the team works for, not the team', async () => {
+    const t = await start();
+    await t.turn('failed', 'm1', 't1');
+    await t.settle();
+    expect(bodies()).toEqual([`${ADA} could not finish a turn in a team in ${KITCHEN}.`]);
   });
 
   it.each(['finished', 'stopped'] as const)('a team that has %s, once', async (status) => {
@@ -137,7 +141,7 @@ describe('what raises a notice', () => {
     await t.emit({ type: 'room.updated', room: room({ id: 't1', name: 'Painters', team: team(status) }) });
     await t.emit({ type: 'room.updated', room: room({ id: 't1', name: 'Painters 2', team: team(status) }) });
     await t.settle();
-    expect(bodies()).toEqual([`The team ${iso('Painters 2')} ${status}.`]);
+    expect(bodies()).toEqual([`A team has ${status} in ${KITCHEN}.`]);
   });
 
   it('an away session that ends', async () => {
@@ -180,25 +184,48 @@ describe('what raises nothing', () => {
     expect(bodies()).toEqual([]);
   });
 
-  it('a turn the owner stopped or a merge ended, and a turn that completed, even after an earlier failure', async () => {
-    const hub = hubWith();
-    hub.messages.push(msg({ author: { kind: 'agent', id: 'a', name: 'Ada' }, status: 'failed' }));
-    const t = await start(hub);
-    await t.turn({ status: 'stopped' });
-    await t.turn({ status: 'complete' });
+  it('a turn that was stopped (by the owner or for a merge) or completed', async () => {
+    const t = await start();
+    await t.turn('stopped', 'm1');
+    await t.turn('stopped', null);
+    await t.turn('complete', 'm2');
     await t.settle();
     expect(bodies()).toEqual([]);
+  });
+
+  it('an agent going busy and idle with a failed message, as with an older hub that sends no turn.ended', async () => {
+    const hub = hubWith();
+    hub.agents[0].busyRoomIds = ['r1'];
+    const t = await start(hub);
+    hub.messages.push(msg({ author: { kind: 'agent', id: 'a', name: 'Ada' }, status: 'failed' }));
+    await t.emit({ type: 'agent.updated', agent: agent({ id: 'a', name: 'Ada' }) });
+    await t.settle();
+    expect(bodies()).toEqual([]);
+  });
+
+  it('a second time for the same failed turn after a reconnect', async () => {
+    const t = await start();
+    await t.turn('failed');
+    await t.settle();
+    t.ws().serverClose(1006);
+    await vi.advanceTimersByTimeAsync(20);
+    t.ws().open();
+    // Held while the lists load, then once more when live.
+    t.ws().emit({ type: 'turn.ended', roomId: 'r1', agentId: 'a', messageId: 'm-turn', status: 'failed' } as unknown as HubEvent);
+    await flush(30);
+    await t.turn('failed');
+    await t.settle();
+    expect(bodies()).toHaveLength(1);
   });
 
   it('things already there at page load, also when the hub sends them again unchanged', async () => {
     const hub = hubWith({ afk: [afkSession({ id: 's1', status: 'finished' })] });
     hub.rooms[1].team = team('finished');
-    hub.messages.push(msg({ author: { kind: 'agent', id: 'a', name: 'Ada' }, status: 'failed' }));
     const api = fakeApi(hub);
     const held = approval({ id: 'old' });
     FakeWebSocket.reset();
     const app = new AppController({ ...api, approvals: async (q) => (q?.status === 'pending' ? [held] : []) }, 'ws://hub/ws', FakeWebSocket as unknown as typeof WebSocket, [10], 0);
-    const watcher = new NotificationWatcher(app, api);
+    const watcher = new NotificationWatcher(app);
     watchers.push(watcher);
     apps.push(app);
     app.start();
@@ -208,7 +235,6 @@ describe('what raises nothing', () => {
     FakeWebSocket.last().emit({ type: 'approval.updated', approval: held });
     FakeWebSocket.last().emit({ type: 'room.updated', room: hub.rooms[1] });
     FakeWebSocket.last().emit({ type: 'afk.updated', session: hub.afk![0] });
-    FakeWebSocket.last().emit({ type: 'agent.updated', agent: hub.agents[0] });
     await flush(30);
     await vi.advanceTimersByTimeAsync(BURST_MS);
     expect(bodies()).toEqual([]);
@@ -216,13 +242,10 @@ describe('what raises nothing', () => {
 
   it('what happened while disconnected, and events held during the sync after a reconnect', async () => {
     const hub = hubWith();
-    hub.agents[0].busyRoomIds = ['r1'];
     const t = await start(hub);
     t.ws().serverClose(1006);
-    // While away: the team finished, and the turn failed.
+    // While away: the team finished.
     hub.rooms[1].team = team('finished');
-    hub.agents[0].busyRoomIds = [];
-    hub.messages.push(msg({ author: { kind: 'agent', id: 'a', name: 'Ada' }, status: 'failed' }));
     await vi.advanceTimersByTimeAsync(20);
     t.ws().open();
     // Arrives before the lists do.
@@ -344,7 +367,7 @@ describe('contents', () => {
 
   it('never carries message text, request titles, commands, branches or reports', async () => {
     const t = await start();
-    await t.turn({ status: 'failed' });
+    await t.turn('failed');
     await t.emit({ type: 'approval.updated', approval: approval({ id: '1', push: { remote: 'SECRET', branch: 'SECRET', commit: 'SECRET', files: ['SECRET'] } }) });
     await t.settle();
     expect(FakeNotification.shown).toHaveLength(1);

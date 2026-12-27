@@ -2,9 +2,8 @@
 //
 // Only live events raise notices: what the hub sends as lists (page load, reconnect) is noted as
 // already known. An event raises a notice only if it changes something known: a new pending
-// approval, a team or away session that was going and has ended, an agent that stopped being busy.
+// approval, a team or away session that was going and has ended, or a turn that ended as failed.
 
-import type { Api } from '../../api/client';
 import type { AfkStatus, HubEvent, TeamStatus } from '../../api/types';
 import type { AppController, AppState } from '../../state/appController';
 import { go } from '../../state/hooks';
@@ -13,6 +12,18 @@ import { claim } from './claims';
 import { compose, type Item } from './content';
 import { notificationState, subscribeSetting } from './setting';
 
+/**
+ * Contract v1.35: once for each turn the hub began, on the app-wide socket too. An older hub never
+ * sends it, and then there is no notice for a failed turn. Declared here until api/types.ts has it.
+ */
+export interface TurnEnded {
+  type: 'turn.ended';
+  roomId: string;
+  agentId: string;
+  messageId: string | null;
+  status: 'complete' | 'failed' | 'stopped';
+}
+
 /** Things that happen within this long of each other share one notice. */
 export const BURST_MS = 1500;
 
@@ -20,7 +31,6 @@ export class NotificationWatcher {
   private approvals = new Set<string>();
   private teams = new Map<string, TeamStatus>();
   private away = new Map<string, AfkStatus>();
-  private busy = new Map<string, string[]>();
   private queue: Item[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
   private open = new Set<Notification>();
@@ -29,16 +39,13 @@ export class NotificationWatcher {
   private generation = 0;
   private stops: (() => void)[] = [];
 
-  constructor(
-    private readonly app: AppController,
-    private readonly api: Pick<Api, 'messages'>,
-  ) {}
+  constructor(private readonly app: AppController) {}
 
   start() {
     const onPageHide = () => this.closeAll();
     window.addEventListener('pagehide', onPageHide);
     this.stops = [
-      this.app.subscribeEvents((e) => this.onEvent(e)),
+      this.app.subscribeEvents((e) => this.onEvent(e as HubEvent | TurnEnded)),
       this.app.store.subscribe(() => this.onState(this.app.store.get())),
       subscribeSetting(() => {
         if (notificationState() !== 'on') this.closeAll();
@@ -64,7 +71,6 @@ export class NotificationWatcher {
     this.approvals.clear();
     this.teams.clear();
     this.away.clear();
-    this.busy.clear();
     this.wasLive = false;
   }
 
@@ -83,10 +89,9 @@ export class NotificationWatcher {
     for (const a of s.approvals) this.approvals.add(a.id);
     for (const r of s.rooms) if (r.team && !this.teams.has(r.id)) this.teams.set(r.id, r.team.status);
     for (const x of Object.values(s.afk)) if (!this.away.has(x.id)) this.away.set(x.id, x.status);
-    for (const a of s.agents) if (!this.busy.has(a.id)) this.busy.set(a.id, a.busyRoomIds);
   }
 
-  private onEvent(e: HubEvent) {
+  private onEvent(e: HubEvent | TurnEnded) {
     const live = this.isLive(this.app.store.get());
     switch (e.type) {
       case 'approval.updated': {
@@ -115,33 +120,11 @@ export class NotificationWatcher {
         if (live && before === 'running' && x.status !== 'running') this.raise({ key: `away:${x.id}`, kind: 'away-ended', roomId: x.roomId, status: x.status });
         return;
       }
-      case 'agent.updated': {
-        const before = this.busy.get(e.agent.id) ?? [];
-        this.busy.set(e.agent.id, e.agent.busyRoomIds);
-        if (!live) return;
-        for (const roomId of before) if (!e.agent.busyRoomIds.includes(roomId)) void this.checkTurn(roomId, e.agent.id);
+      case 'turn.ended':
+        // Only `failed` counts: a turn the owner stopped, or one ended for a merge, is `stopped`.
+        if (live && e.status === 'failed')
+          this.raise({ key: `turn:${e.messageId ?? `${e.roomId}:${e.agentId}`}`, kind: 'turn-failed', roomId: e.roomId, agentId: e.agentId });
         return;
-      }
-      case 'agent.deleted':
-        this.busy.delete(e.agentId);
-        return;
-    }
-  }
-
-  /**
-   * The app-wide socket does not say how a turn ended, so read the room. Only `failed` counts: a turn
-   * the owner stopped, or one ended for a merge, is `stopped`.
-   */
-  private async checkTurn(roomId: string, agentId: string) {
-    if (notificationState() !== 'on') return;
-    const generation = this.generation;
-    try {
-      const messages = await this.api.messages(roomId, { limit: 50 });
-      if (generation !== this.generation) return;
-      const last = messages.filter((m) => m.author.kind === 'agent' && m.author.id === agentId && m.status !== 'streaming').pop();
-      if (last?.status === 'failed') this.raise({ key: `turn:${last.id}`, kind: 'turn-failed', roomId, agentId });
-    } catch {
-      /* the room is gone or the hub cannot be reached: nothing to tell */
     }
   }
 
@@ -151,6 +134,7 @@ export class NotificationWatcher {
       claim([item.key]);
       return;
     }
+    if (this.queue.some((i) => i.key === item.key)) return;
     this.queue.push(item);
     this.timer ??= setTimeout(() => this.flush(), BURST_MS);
   }

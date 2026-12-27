@@ -3,10 +3,10 @@ import { useServices } from '../../state/hooks';
 import { NotificationWatcher } from './watcher';
 
 export function useDesktopNotifications() {
-  const { app, api } = useServices();
+  const { app } = useServices();
   useEffect(() => {
-    const watcher = new NotificationWatcher(app, api);
+    const watcher = new NotificationWatcher(app);
     watcher.start();
     return () => watcher.dispose();
-  }, [app, api]);
+  }, [app]);
 }
