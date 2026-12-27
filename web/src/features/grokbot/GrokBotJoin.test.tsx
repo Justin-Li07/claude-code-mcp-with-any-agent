@@ -4,7 +4,7 @@ import { ApiError } from '../../api/client';
 import type { Agent, GrokBotConnection, GrokBotInvite, PendingGrokBot, Room } from '../../api/types';
 import { GrokBotJoin, timeLeft } from './GrokBotJoin';
 import { GrokConnectionController, type ClipboardLike, type GrokConnectionDeps } from './connectionController';
-import { GrokPairingController, localPairingMemory, type GrokPairingDeps, type PairingEvent } from './pairingController';
+import { GrokPairingController, localPairingMemory, pasteErrorText, type GrokPairingDeps, type PairingEvent } from './pairingController';
 
 const KEY = 'whk_SECRETkey0123456789abcdefXYZ';
 const URL_ = 'https://hooks.grok.example/routines/abc123';
@@ -37,7 +37,8 @@ function pend(p: Partial<PendingGrokBot> = {}): PendingGrokBot {
     has: { url: false, key: false },
     missing: ['url', 'key'],
     createdAt: new Date(T0 + 1000).toISOString(),
-    expiresAt: new Date(T0 + 86_400_000).toISOString(),
+    // In the future whenever the tests run: a bot past it counts as expired.
+    expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
     ...p,
   };
 }
@@ -355,6 +356,38 @@ describe('Add Grok Bot by one message (contract v1.22)', () => {
     await user.click(screen.getByRole('button', { name: 'No thanks' }));
     await waitFor(() => expect(screen.queryByRole('listitem')).toBeNull());
     expect(f.deps.refuse).toHaveBeenCalledTimes(2);
+  });
+
+  // Contract v1.34: 409 allow_in_progress while an Allow of the same bot is being carried out.
+  const beingAdded = () => new ApiError(409, 'allow_in_progress', 'x');
+
+  it.each(['No thanks', 'Allow'])('%s while the bot is being added: says so, fetches again and keeps the row', async (button) => {
+    const { f, pairing, user } = setup();
+    f.setPending([pend({ has: { url: true, key: true }, missing: [] })]);
+    await act(async () => pairing.refresh());
+    f.deps.refuse.mockRejectedValueOnce(beingAdded());
+    f.allowError = beingAdded();
+    const before = f.deps.listPending.mock.calls.length;
+    await user.click(await screen.findByRole('button', { name: button }));
+    expect(await screen.findByText(/This bot is being added right now/)).toBeInTheDocument();
+    await waitFor(() => expect(f.deps.listPending.mock.calls.length).toBe(before + 1));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'No thanks' })).toBeEnabled());
+  });
+
+  it('pasting while the bot is being added says so', async () => {
+    expect(pasteErrorText(beingAdded())).toMatch(/being added right now/);
+  });
+
+  it('No thanks too late, with the bot already added: the row goes and the page says it was not turned away', async () => {
+    const { f, pairing, user } = setup();
+    f.setPending([pend()]);
+    await act(async () => pairing.refresh());
+    await screen.findByRole('listitem');
+    f.setPending([]);
+    f.deps.refuse.mockRejectedValueOnce(beingAdded());
+    await user.click(screen.getByRole('button', { name: 'No thanks' }));
+    expect(await screen.findByText(/was not turned away: it was already being added/)).toBeInTheDocument();
+    expect(screen.queryByRole('listitem')).toBeNull();
   });
 
   it('No thanks on a bot that is really gone removes the row', async () => {

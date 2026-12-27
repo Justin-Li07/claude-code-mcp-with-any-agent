@@ -12,6 +12,7 @@ import { RoomTasks } from '../features/tasks';
 import { RoomUsage } from '../features/usage';
 import { RoomLessons, RoomNotes } from '../features/notes';
 import { AfkEndedCard, AfkHistory, AfkReportModal, AfkRunningBanner, AfkStartDialog } from '../features/afk';
+import { BotReview } from '../features/botReview';
 import { coveredPushes, runningSession, sessionRoomIds, standingApproval } from '../state/afk';
 import { Modal } from './Modal';
 import { RoomTeams, TeamPanel } from '../features/teams';
@@ -162,6 +163,7 @@ export const RoomView = memo(function RoomView({ roomId, onOpenSettings, renderS
       </header>
 
       <div className="room-banners">
+        <BotReview ctl={ctl} />
         {(running || ended) && <AfkBanners ctl={ctl} running={running} ended={ended} onOpen={setReportId} onDismiss={dismiss} />}
         <ConnectionBanner conn={s.conn} loaded={s.loaded} error={s.syncError} />
         <UnavailableNotice agents={agents} />

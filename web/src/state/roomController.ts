@@ -1,7 +1,8 @@
 import { ApiError, isSignedOutError, type AfkStart, type Api } from '../api/client';
 import type { HubEvent, Task } from '../api/types';
+import { ACCEPT_PHRASE, readBotCommits, type BotCommit, type BotCommitPage } from '../features/botReview/types';
 import { LiveSocket, type WebSocketCtor } from './liveSocket';
-import { applyEvent, applySnapshot, applySnapshotAfk, upsertNote, initialRoomState, prependOlder, upsertMessage, type RoomState } from './roomState';
+import { applyEvent, applySnapshot, applyBotCommits, applySnapshotAfk, upsertNote, initialRoomState, prependOlder, upsertMessage, type RoomState } from './roomState';
 import { Store } from './store';
 
 export interface RoomControllerDeps {
@@ -66,6 +67,7 @@ export class RoomController {
   }
 
   private onEvent(e: HubEvent): boolean {
+    if (e.type === 'bot-commits.updated') this.botCommitEvents++;
     const { state, refetch } = applyEvent(this.store.get(), e);
     this.store.set(state);
     return refetch;
@@ -74,7 +76,7 @@ export class RoomController {
   private async sync() {
     const { api } = this.deps;
     const id = this.roomId;
-    const [rooms, agents, messages, tasks, usage, notes, afk] = await Promise.all([
+    const [rooms, agents, messages, tasks, usage, notes, afk, botCommits] = await Promise.all([
       api.rooms(),
       api.agents(),
       api.messages(id, { limit: this.pageSize }),
@@ -84,13 +86,14 @@ export class RoomController {
       optional(() => api.notes(id)),
       // Phase 3: refetched after every reconnect, as the contract asks.
       optional(() => api.afkSessions(id)),
+      this.fetchBotCommits(),
     ]);
     const room = rooms.find((r) => r.id === id);
     if (!room) {
       this.store.update((s) => ({ ...s, deleted: true, conn: 'gone' }));
       return;
     }
-    this.store.update((s) => applySnapshot(s, { room, agents, messages, tasks, usage, notes, afk, pageSize: this.pageSize }));
+    this.store.update((s) => applySnapshot(s, { room, agents, messages, tasks, usage, notes, afk, botCommits, pageSize: this.pageSize }));
   }
 
   async loadOlder() {
@@ -206,6 +209,58 @@ export class RoomController {
     } catch {
       // The next sync tries again.
     }
+  }
+
+  // ---------------------------------------------------------------- contract v1.34: Grok Bot code
+
+  private botCommitEvents = 0;
+
+  /** The room's list; [] from an older hub without the route, null if it could not be loaded. */
+  private async fetchBotCommits(): Promise<BotCommit[] | null> {
+    try {
+      const list: unknown = await this.deps.api.botCommits(this.roomId);
+      return Array.isArray(list) ? readBotCommits(list) : null;
+    } catch (err) {
+      if (isSignedOutError(err)) throw err;
+      return err instanceof ApiError && (err.status === 404 || err.status === 405) ? [] : null;
+    }
+  }
+
+  /** Ask again, for example after the hub refused something because the list had changed. */
+  async refreshBotCommits() {
+    const before = this.botCommitEvents;
+    const list = await this.fetchBotCommits().catch(() => null);
+    // An event that arrived meanwhile is as new as this answer, or newer.
+    if (before === this.botCommitEvents) this.store.update((s) => ({ ...s, ...applyBotCommits(s, list) }));
+  }
+
+  /**
+   * The app-wide socket carries the same event. While the room's own socket is live, that one alone
+   * counts, so a copy that arrives late on the other cannot bring back an older list.
+   */
+  takeAppEvent(e: HubEvent) {
+    if (e.type === 'bot-commits.updated' && this.store.get().conn !== 'live') this.onEvent(e);
+  }
+
+  /** One page of a commit's file list, or with `file` of that file's diff. Never an answer about another commit or file. */
+  async botCommitPage(commit: string, q: { file?: string; page: number }): Promise<BotCommitPage> {
+    try {
+      const r = await this.deps.api.botCommitPage(this.roomId, commit, q);
+      const pages = typeof r?.pages === 'number' && r.pages >= 1 ? r.pages : 1;
+      if (r?.commit !== commit || (q.file !== undefined && r.file !== undefined && r.file !== q.file)) {
+        throw new ApiError(502, 'wrong_answer', 'the app answered about other code');
+      }
+      return { ...r, pages };
+    } catch (err) {
+      // Merged or replaced meanwhile: the list will say so.
+      if (err instanceof ApiError && err.status === 404) void this.refreshBotCommits();
+      throw err;
+    }
+  }
+
+  /** Only for the owner's confirmed choice about this exact commit (features/botReview/AcceptDialog). */
+  async acceptBotCommit(commit: string, confirm: typeof ACCEPT_PHRASE) {
+    await this.deps.api.acceptBotCommit(this.roomId, commit, confirm);
   }
 
   /** Delete every lesson in the room (DELETE /api/rooms/:id/lessons). */

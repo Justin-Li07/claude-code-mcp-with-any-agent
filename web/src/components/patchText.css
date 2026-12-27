@@ -1,0 +1,41 @@
+/* Lines of a diff (PatchText.tsx): approvals and Grok Bot code. */
+.diff-patch {
+  margin: 0;
+  max-height: 420px;
+  overflow: auto;
+  padding: var(--t-space-2);
+  background: var(--t-bg-sunken);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  font-family: var(--t-font-mono);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+.diff-patch > span {
+  display: block;
+  white-space: pre;
+}
+.diff-add {
+  background: rgba(95, 191, 127, 0.12);
+}
+.diff-del {
+  background: var(--t-danger-soft);
+}
+.diff-hunk {
+  color: var(--t-iris);
+}
+.diff-meta {
+  color: var(--t-text-faint);
+}
+.diff-cut {
+  color: var(--t-danger);
+  font-weight: 600;
+}
+/* Long lines wrap, and the page scrolls instead of a box in it. */
+.diff-patch-wrap {
+  max-height: none;
+}
+.diff-patch-wrap > span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

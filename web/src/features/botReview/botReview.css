@@ -1,0 +1,267 @@
+/* Grok Bot code before it is merged. Colours come from theme.css. */
+.br {
+  max-height: 44vh;
+  overflow-y: auto;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius);
+  background: var(--t-surface);
+  padding: var(--t-space-2) var(--t-space-3);
+  font-size: var(--t-text-sm);
+}
+.br-blocked {
+  border-color: var(--t-danger);
+}
+.br-title {
+  margin: 0;
+  font-size: var(--t-text-base);
+}
+.br-what,
+.br-problem,
+.br-why,
+.br-partial,
+.br-none,
+.br-more {
+  margin: var(--t-space-1) 0 0;
+}
+.br-problem {
+  overflow-wrap: anywhere;
+}
+.br-why {
+  color: var(--t-text-muted);
+}
+.br-partial {
+  font-weight: 600;
+}
+.br-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.br-item {
+  margin-top: var(--t-space-2);
+  padding: var(--t-space-2) 0 var(--t-space-1) var(--t-space-3);
+  border-left: 3px solid var(--t-iris);
+}
+.br-tone-ok {
+  border-left-color: var(--t-ok);
+}
+.br-tone-warn {
+  border-left-color: var(--t-warn);
+}
+.br-tone-danger {
+  border-left-color: var(--t-danger);
+}
+.br-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) var(--t-space-2);
+}
+.br-top .btn {
+  margin-left: auto;
+}
+.br-id {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.br-badge-info {
+  background: var(--t-info-soft);
+  color: var(--t-text);
+}
+.br-badge-ok {
+  background: var(--t-surface-2);
+  color: var(--t-text);
+  border-color: var(--t-ok);
+}
+.br-badge-warn {
+  background: var(--t-warn-soft);
+  color: var(--t-text);
+  border-color: var(--t-warn);
+}
+.br-badge-danger {
+  background: var(--t-danger-soft);
+  color: var(--t-text);
+  border-color: var(--t-danger);
+}
+.br-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px var(--t-space-3);
+  margin: var(--t-space-2) 0 0;
+}
+.br-facts dt {
+  color: var(--t-text-muted);
+}
+.br-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* A branch can be very long; it may not push the app's own words away. */
+.br .br-facts dd {
+  max-height: 4.5em;
+  overflow-y: auto;
+}
+.banner.br-block {
+  display: block;
+}
+.br-note {
+  justify-content: space-between;
+}
+.br-note > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Dialogs */
+.br-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-3);
+  font-size: var(--t-text-sm);
+}
+.br-dialog > * {
+  min-width: 0;
+}
+.br-dialog p {
+  margin: 0;
+}
+.br-dialog h3 {
+  margin: 0;
+  font-size: var(--t-text-base);
+}
+.br-dialog h4 {
+  margin: 0;
+  font-size: var(--t-text-sm);
+}
+.br-files-wrap,
+.br-files-panel,
+.br-diff,
+.br-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+.br-files-wrap {
+  outline: none;
+}
+.br-files-wrap[hidden] {
+  display: none;
+}
+.br-group {
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius);
+  padding: var(--t-space-2) var(--t-space-3);
+  min-width: 0;
+}
+.br-group-first {
+  border-left: 3px solid var(--t-warn);
+}
+.br-files {
+  list-style: none;
+  margin: var(--t-space-1) 0 0;
+  padding: 0;
+}
+.br-conflicts .br-files {
+  max-height: 220px;
+  overflow-y: auto;
+}
+.br-file {
+  display: block;
+  width: 100%;
+  padding: 4px 6px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.br-file-btn {
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  cursor: pointer;
+}
+.br-file-btn:hover {
+  background: var(--t-surface-2);
+}
+.br-file-btn .br-path {
+  text-decoration: underline;
+}
+.br-path {
+  overflow-wrap: anywhere;
+}
+.br-status {
+  color: var(--t-text-muted);
+  font-size: var(--t-text-sm);
+  font-weight: 400;
+}
+.br-status-added {
+  color: var(--t-ok);
+}
+.br-status-deleted {
+  color: var(--t-danger);
+}
+.br-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-2);
+}
+.br-diff > .btn {
+  align-self: flex-start;
+}
+.br-diff-file {
+  overflow-wrap: anywhere;
+}
+.br-choices {
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius);
+  padding: var(--t-space-2) var(--t-space-3);
+}
+.br-choices ul {
+  margin: var(--t-space-2) 0 0;
+  padding-left: 18px;
+}
+.br-accept .banner p + p {
+  margin-top: var(--t-space-1);
+}
+.br-accept-files {
+  max-height: 34vh;
+  overflow-y: auto;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius);
+  padding: var(--t-space-2);
+}
+.br-tick {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--t-space-2);
+  cursor: pointer;
+}
+.br-tick input {
+  margin-top: 3px;
+  flex: none;
+}
+/* Always in view, so moving the focus to the safe button does not scroll past the warning. */
+.br-accept-actions {
+  position: sticky;
+  bottom: -1px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  padding: var(--t-space-2) 0;
+  background: var(--t-surface);
+  border-top: 1px solid var(--t-border);
+}
+.br-accept-btn {
+  border-color: var(--t-danger);
+  color: var(--t-danger);
+}
+.br-accept-btn[aria-disabled='true'] {
+  opacity: 0.6;
+}
+.br-key {
+  flex-basis: 100%;
+  font-size: 0.75rem;
+}

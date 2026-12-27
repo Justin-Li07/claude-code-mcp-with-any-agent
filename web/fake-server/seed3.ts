@@ -168,7 +168,7 @@ export function buildPhase3Seed(h: Phase3SeedHelpers): Phase3Seed {
         e('A decision, recorded in room tessera-chat-ui at ' + iso(DAY + 6 * HOUR) + ':', q('claude', 'Claude', 'Kept Enter to send, since changing it would surprise people. Debate: 2 rounds with GPT.')),
       ],
       blocked: [e('A blocked command, recorded in room tessera-chat-ui at ' + iso(DAY + 7 * HOUR) + ':', q('gpt', 'GPT', 'npx playwright test (not in the allowed commands)'))],
-      reviews: [e('No Grok Bot code was merged during the session.')],
+      reviews: [e('No Grok Bot code was reviewed during the session.')],
       lessons: [e('Lesson note-lesson-1, added at ' + iso(DAY + 4 * HOUR) + ':', q('claude', 'Claude', 'Run the composer tests with fake timers, or they flake.'))],
       turns: [
         e('52 agent turns in total.'),
@@ -288,6 +288,11 @@ export function buildPhase3Seed(h: Phase3SeedHelpers): Phase3Seed {
 
   // --- A room whose folder is not a Git repository.
   h.room('scratch-not-repo', 'Scratch folder (not Git)', 'C:\\Users\\owner\\scratch\\not-a-repo', ['claude'], { access: 'edit' });
+
+  // --- Grok Bot code before it is merged (contract v1.34): every state, and folders that already hold unreviewed code.
+  h.room('bot-code-review', 'Grok Bot code waiting', 'C:\\Users\\owner\\code\\web-shop', ['claude', 'gpt', 'grok-bot'], { access: 'edit' });
+  h.room('bot-code-in-folder', 'Unreviewed code in the folder', 'C:\\Users\\owner\\code\\old-merge', ['claude', 'gpt', 'grok-bot'], { access: 'edit' });
+  h.room('bot-code-in-folder-2', 'Same code, another room', 'C:\\Users\\owner\\code\\old-merge', ['claude'], { access: 'edit' });
 
   return { sessions, approvals, notes, notRepositories: ['scratch-not-repo'] };
 }

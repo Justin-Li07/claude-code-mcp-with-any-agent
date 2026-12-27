@@ -1,4 +1,5 @@
 import type { AfkSession, Agent, HubEvent, Message, Note, Room, Task, Usage } from '../api/types';
+import { readBotCommits, type BotCommit } from '../features/botReview/types';
 import { upsertSession } from './afk';
 
 /** A message the user typed that the hub has not confirmed yet. */
@@ -38,6 +39,10 @@ export interface RoomState {
   afk: AfkSession[];
   /** False until sessions have loaded once; like notes, they cannot hold the room up. */
   afkLoaded: boolean;
+  /** Contract v1.34: Grok Bot code not merged yet, or in the folder unreviewed. Empty with an older hub. */
+  botCommits: BotCommit[];
+  /** The list could not be loaded (not: the hub has no such list). What is held may be out of date. */
+  botCommitsFailed: boolean;
 }
 
 export function initialRoomState(roomId: string): RoomState {
@@ -59,6 +64,8 @@ export function initialRoomState(roomId: string): RoomState {
     notesLoaded: false,
     afk: [],
     afkLoaded: false,
+    botCommits: [],
+    botCommitsFailed: false,
   };
 }
 
@@ -73,6 +80,8 @@ export interface Snapshot {
   notes?: Note[] | null;
   /** null: could not load this time; keep what we hold. */
   afk?: AfkSession[] | null;
+  /** null: could not load this time; keep what we hold, and say so. */
+  botCommits?: BotCommit[] | null;
 }
 
 /**
@@ -121,7 +130,14 @@ export function applySnapshot(s: RoomState, snap: Snapshot): RoomState {
     syncError: null,
     ...(snap.notes ? { notes: snap.notes, notesLoaded: true } : {}),
     ...(snap.afk ? { afk: snap.afk.reduce(upsertSession, [] as AfkSession[]), afkLoaded: true } : {}),
+    ...(snap.botCommits === undefined ? {} : applyBotCommits(s, snap.botCommits)),
   };
+}
+
+/** A fetched list; null if it could not be fetched. */
+export function applyBotCommits(s: RoomState, list: BotCommit[] | null): Pick<RoomState, 'botCommits' | 'botCommitsFailed'> {
+  if (!list) return { botCommits: s.botCommits, botCommitsFailed: true };
+  return { botCommits: list.filter((c) => c.roomId === s.roomId), botCommitsFailed: false };
 }
 
 export function applySnapshotAfk(s: RoomState, list: AfkSession[]): RoomState {
@@ -207,6 +223,9 @@ export function applyEvent(s: RoomState, e: HubEvent): EventResult {
     case 'afk.updated':
       if (e.session.roomId !== s.roomId) return { state: s, refetch: false };
       return { state: { ...s, afk: upsertSession(s.afk, e.session) }, refetch: false };
+    case 'bot-commits.updated':
+      if (e.roomId !== s.roomId) return { state: s, refetch: false };
+      return { state: { ...s, ...applyBotCommits(s, readBotCommits(e.commits)) }, refetch: false };
     default:
       return { state: s, refetch: false };
   }

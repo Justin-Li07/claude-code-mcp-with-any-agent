@@ -1,6 +1,8 @@
 // Mirrors docs/PROTOCOL.md v1.20: phase 1 (frozen at v1.6 plus fixes), phase 2 (Teams, approvals,
 // sign-in, notes) and phase 3 (AFK mode). Keep in sync with the contract.
 
+import type { BotCommit } from '../features/botReview/types';
+
 export type Provider = 'claude' | 'gemini' | 'grok' | 'grokbot' | 'gpt' | 'mock';
 
 export interface Agent {
@@ -104,6 +106,8 @@ export type HubEvent =
   | { type: 'notice'; notice: Notice } // app-wide socket only
   // Phase 3
   | { type: 'afk.updated'; session: AfkSession } // room socket and app-wide socket
+  // Contract v1.34: Grok Bot code waiting for review; room socket and app-wide socket
+  | { type: 'bot-commits.updated'; roomId: string; commits: BotCommit[] }
   // Contract v1.19
   | { type: 'grokbot.connection'; connection: GrokBotConnection } // app-wide socket, on every change
   // Contract v1.20
@@ -150,6 +154,11 @@ export type ApiErrorCode =
   | 'unsafe_git_config'
   | 'worktree_redirected'
   | 'afk_ended'
+  // Contract v1.34
+  | 'confirmation_needed'
+  | 'not_in_folder'
+  | 'diff_unavailable'
+  | 'allow_in_progress'
   | 'not_found';
 
 /** Agents that belong to a team (phase 2) are not offered in ordinary rooms. */

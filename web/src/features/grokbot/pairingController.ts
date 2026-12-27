@@ -85,8 +85,21 @@ export interface PairingViewState {
 
 const NOT_WAITING = 'This bot is no longer waiting: it was already allowed or turned away, its request expired after 24 hours, or the app restarted.';
 
+/** 409 allow_in_progress (contract v1.34): an Allow of the same bot is being carried out, perhaps from another tab. */
+const BEING_ADDED = 'This bot is being added right now, perhaps from another tab. Wait a moment: it then appears in your agents. If it is still here after that, try again.';
+
+function isBeingAdded(err: unknown): boolean {
+  return err instanceof ApiError && err.code === 'allow_in_progress';
+}
+
+/** The list may be out of date: the bot is gone, or another tab is adding it. */
+function listChanged(err: unknown): boolean {
+  return err instanceof ApiError && (err.code === 'not_found' || err.code === 'allow_in_progress');
+}
+
 /** Plain words for the one box. Never repeats what was pasted. */
 export function pasteErrorText(err: unknown): string {
+  if (isBeingAdded(err)) return BEING_ADDED;
   if (err instanceof ApiError) {
     if (err.code === 'nothing_recognised')
       return 'That was not recognised. In Grok, open the routine’s Webhook section and use its copy buttons: POST to, key, or header. Paste one or more of those here.';
@@ -98,6 +111,7 @@ export function pasteErrorText(err: unknown): string {
 }
 
 function allowErrorText(err: unknown, p: PendingGrokBot | undefined): string {
+  if (isBeingAdded(err)) return BEING_ADDED;
   if (err instanceof ApiError) {
     if (err.code === 'missing_webhook') return p ? `Paste ${missingText(p.missing)} first.` : 'Paste what is still missing first.';
     if (err.code === 'not_found') return NOT_WAITING;
@@ -401,7 +415,7 @@ export class GrokPairingController {
       return true;
     } catch (err) {
       this.setRow(id, null, pasteErrorText(err), null);
-      if (err instanceof ApiError && err.code === 'not_found') void this.refresh();
+      if (listChanged(err)) void this.refresh();
       return false;
     }
   }
@@ -419,7 +433,7 @@ export class GrokPairingController {
       return agent;
     } catch (err) {
       this.setRow(id, null, allowErrorText(err, p));
-      if (err instanceof ApiError && err.code === 'not_found') void this.refresh();
+      if (listChanged(err)) void this.refresh();
       return null;
     } finally {
       this.acting.delete(id);
@@ -435,6 +449,7 @@ export class GrokPairingController {
       this.store.update((s) => this.removeRow(id, s));
       return true;
     } catch (err) {
+      if (isBeingAdded(err)) return await this.afterRefuseBeingAdded(id);
       // 404 also answers while an Allow in another tab holds the bot, and that Allow may still fail.
       if (err instanceof ApiError && err.code === 'not_found') return await this.afterRefuseNotFound(id);
       this.setRow(id, null, actionErrorText(err));
@@ -460,6 +475,20 @@ export class GrokPairingController {
         ? 'Could not check whether this bot is still waiting. Try again.'
         : 'This bot was not turned away: it is still waiting, perhaps because it is being allowed in another tab. If it stays here, press No thanks again.',
     );
+    return false;
+  }
+
+  /** No thanks came too late: another Allow of this bot is running, and may still fail. */
+  private async afterRefuseBeingAdded(id: string): Promise<boolean> {
+    this.setRow(id, 'refuse', BEING_ADDED);
+    const name = this.store.get().pending.find((p) => p.id === id)?.name;
+    await this.refresh();
+    if (this.store.get().pending.some((p) => p.id === id)) this.setRow(id, null, BEING_ADDED);
+    else
+      this.store.update((s) => ({
+        ...this.removeRow(id, s),
+        dropped: `“${shortName(name ?? '')}” was not turned away: it was already being added. Look for it in your agents, where you can remove it.`,
+      }));
     return false;
   }
 

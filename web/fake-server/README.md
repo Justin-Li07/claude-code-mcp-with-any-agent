@@ -80,6 +80,14 @@ npm run dev:fake      # fake hub + Vite on http://127.0.0.1:5173
 - `POST /__fake/grokbot-join { "code": "current" | "ABCD-2345", "name", "webhookUrl"?, "webhookKey"? }` acts as a bot calling the gateway tool `join_hub`, and returns `{ text }` or `{ error }`.
 - `POST /__fake/grokbot-pairing` with `{ "expireInvite": true }`, `{ "expirePending": "<id>" | true }`, `{ "inviteMs": n }`, or `{ "restart": true }` (drops waiting bots and every socket, like a restart of the app).
 
+## Grok Bot code before it is merged (contract v1.34)
+
+`GET /api/rooms/:id/bot-commits`, its `/:commit/diff` pages and `POST .../accept` follow the contract, with `bot-commits.updated` on the room's and the app-wide sockets. Nothing is fetched or merged. Seeded rooms: `bot-code-review` (waiting with hostile paths and every `review` value, reviewed, reviewed with a `problem`, and a conflict with 450 files), and `bot-code-in-folder` and `bot-code-in-folder-2`, which share one unreviewed commit, so accepting it clears it from both. Accepted commits do not make the fake's agents work or stop: `in_folder` does not block their turns here.
+
+`POST /__fake/bot-review` `{ roomId?, commit?, op, state?, problem?, to? }` acts as the bots and agents: `set` (state, problem), `replace` (a newer commit, `to`), `merge`, `remove`, `lose` (the diff gives `diff_unavailable`), `add`, `clear`, `reset` (the seed again). For an older hub, use `fail-next` with status 404 on `/api/rooms/<id>/bot-commits`.
+
+`POST /__fake/grokbot-pairing { "allowing": true }` makes paste, Allow and No thanks answer 409 `allow_in_progress` until it is `false`.
+
 ## Test controls
 
 `/__fake/*` (same Host and Origin checks as `/api`):

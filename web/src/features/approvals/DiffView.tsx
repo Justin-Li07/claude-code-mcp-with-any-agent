@@ -1,4 +1,5 @@
 import type { ApprovalDiff } from '../../api/types';
+import { PatchText, type PatchKind } from '../../components/PatchText';
 import { Safe } from '../../lib/safeText';
 
 const STATUS: Record<ApprovalDiff['files'][number]['status'], string> = {
@@ -8,7 +9,7 @@ const STATUS: Record<ApprovalDiff['files'][number]['status'], string> = {
   renamed: 'renamed',
 };
 
-function lineClass(l: string): string {
+function lineClass(l: string): PatchKind {
   if (l.startsWith('+++') || l.startsWith('---') || l.startsWith('diff ') || l.startsWith('index ')) return 'diff-meta';
   if (l.startsWith('@@')) return 'diff-hunk';
   if (l.startsWith('+')) return 'diff-add';
@@ -86,15 +87,9 @@ export function DiffView({ diff }: { diff: ApprovalDiff }) {
         </tbody>
       </table>
       {lines.length > 0 && (
-        <pre className="diff-patch" tabIndex={0} aria-label="Changes">
-          {lines.map((l, i) => (
-            <span key={i} className={lineClass(l)}>
-              {/* v1.25: hidden and direction characters in file contents are shown as [U+XXXX]. */}
-              <Safe text={l + '\n'} multiline />
-            </span>
-          ))}
+        <PatchText label="Changes" lines={lines.map((text) => ({ text, kind: lineClass(text) }))}>
           {cut && <span className="diff-cut">… cut off here: the rest of the changes are not shown …</span>}
-        </pre>
+        </PatchText>
       )}
     </div>
   );

@@ -51,6 +51,8 @@ export interface PairingControl {
   expirePending?: string | true;
   /** Act as if the app restarted: waiting bots and the window are dropped (sockets are dropped by the caller). */
   restart?: boolean;
+  /** Act as if another tab's Allow is being carried out (contract v1.34): paste, Allow and No thanks get 409 allow_in_progress until false. */
+  allowing?: boolean;
   /** Length of the next join windows, in ms. */
   inviteMs?: number;
 }
@@ -92,6 +94,7 @@ export class FakeGrokPairing {
   private pending = new Map<string, Pending>();
   private timer: ReturnType<typeof setInterval>;
   private inviteMs: number;
+  private allowing = false;
 
   constructor(private readonly o: PairingOptions) {
     this.inviteMs = o.inviteMs ?? INVITE_MS;
@@ -163,6 +166,10 @@ export class FakeGrokPairing {
     return p;
   }
 
+  private notWhileAllowing(p: Pending): void {
+    if (this.allowing) throw new HubError(409, 'allow_in_progress', `The Grok Bot ${p.id} is being added right now`);
+  }
+
   /** A bot calling join_hub. Returns the tool's text, or { error } as the tool error. */
   join(args: JoinControl): { text: string } | { error: string } {
     this.sweep();
@@ -199,6 +206,7 @@ export class FakeGrokPairing {
 
   paste(id: string, text: unknown): PendingGrokBot {
     const p = this.get(id);
+    this.notWhileAllowing(p);
     if (typeof text !== 'string' || !text.trim() || text.length > 10_000)
       throw new HubError(400, 'nothing_recognised', "Paste the POST to address, the key, or the Authorization: Bearer line from the routine's Webhook section");
     const got = parsePaste(text);
@@ -214,6 +222,7 @@ export class FakeGrokPairing {
 
   allow(id: string, name: unknown): Agent {
     const p = this.get(id);
+    this.notWhileAllowing(p);
     if (!p.url || !p.key) {
       const what = !p.url && !p.key ? 'the POST to address and the key' : !p.url ? 'the POST to address' : 'the key (or the Authorization: Bearer line)';
       throw new HubError(409, 'missing_webhook', `Paste ${what} from the routine's Webhook section first`);
@@ -226,7 +235,7 @@ export class FakeGrokPairing {
   }
 
   refuse(id: string): void {
-    this.get(id);
+    this.notWhileAllowing(this.get(id));
     this.drop(id);
   }
 
@@ -240,6 +249,7 @@ export class FakeGrokPairing {
 
   control(b: PairingControl): { invite: GrokBotInvite; pending: PendingGrokBot[] } {
     if (typeof b.inviteMs === 'number' && b.inviteMs > 0) this.inviteMs = b.inviteMs;
+    if (typeof b.allowing === 'boolean') this.allowing = b.allowing;
     if (b.expireInvite && this.invite) this.invite.expiresAt = Date.now() - 1;
     if (b.expirePending) for (const p of this.pending.values()) if (b.expirePending === true || p.id === b.expirePending) p.expiresAt = Date.now() - 1;
     if (b.restart) {

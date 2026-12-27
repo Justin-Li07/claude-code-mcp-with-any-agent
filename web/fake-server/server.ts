@@ -7,6 +7,7 @@ import { extname, join, normalize, resolve, sep } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { HubEvent } from '../src/api/types';
+import { botReviewRoutes } from './botReview';
 import { FakeHub, HubError, type EventScope, type HubOptions } from './hub';
 
 export const CLOSE_ROOM_GONE = 4404;
@@ -204,6 +205,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     ['GET', /^\/api\/afk$/, (_m, _b, q) => [200, hub.listAllAfk(q.get('status'))]],
     ['POST', /^\/api\/afk\/([^/]+)\/stop$/, (m) => [200, hub.stopAfk(dec(m[1]))]],
     ['DELETE', /^\/api\/rooms\/([^/]+)\/lessons$/, (m) => (hub.clearLessons(dec(m[1])), [204])],
+    ...botReviewRoutes(hub.botReview), // Contract v1.34
     // Contract v1.20: one-button agents.
     ['GET', /^\/api\/agent-options$/, () => [200, hub.agentOptions.list()]],
     [
@@ -285,6 +287,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
     ['POST', /^\/__fake\/finish-afk$/, (_m, b) => [200, hub.finishAfk(String(b.roomId ?? ''), b.agentId === undefined ? undefined : String(b.agentId), b.report)]],
     ['POST', /^\/__fake\/afk-rest$/, (_m, b) => (hub.restAgent(String(b.roomId ?? ''), String(b.agentId ?? ''), typeof b.until === 'string' ? b.until : null), [204])],
     ['POST', /^\/__fake\/afk-end$/, (_m, b) => [200, hub.endAfkForTest(String(b.roomId ?? ''), b.status, b.reason)]],
+    ['POST', /^\/__fake\/bot-review$/, (_m, b) => [200, hub.botReview.control(b)]],
     ['GET', /^\/__fake\/state$/, () => [200, { sockets: clients.size, idle: hub.idle(), upgrades: Object.fromEntries(upgrades) }]],
   ];
 
@@ -431,7 +434,7 @@ export async function startFakeServer(options: FakeServerOptions = {}): Promise<
         continue;
       }
       // Room, approval and AFK events go to the app-wide sockets and that room's; notices only app-wide.
-      const isRoomEvent = e.type === 'room.updated' || e.type === 'room.deleted' || e.type === 'approval.updated' || e.type === 'afk.updated';
+      const isRoomEvent = e.type === 'room.updated' || e.type === 'room.deleted' || e.type === 'approval.updated' || e.type === 'afk.updated' || e.type === 'bot-commits.updated';
       if (e.type === 'notice') {
         if (c.roomId === null) deliver(ws, e);
       } else if (!isRoomEvent || c.roomId === null || c.roomId === scope.roomId) deliver(ws, e);

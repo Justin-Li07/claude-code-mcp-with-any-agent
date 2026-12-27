@@ -1,6 +1,8 @@
 import { authHeader, isValidToken, memorySession, type SessionStore } from './session';
 import type { AfkPublish, AfkSession, Agent, AgentOption, Approval, ApprovalDiff, GrokBotConnection, GrokBotInvite, Message, Note, Notice, PendingGrokBot, Provider, Room, Task, Usage } from './types';
 
+import type { ACCEPT_PHRASE, BotCommit, BotCommitPage } from '../features/botReview/types';
+
 export interface AgentCreate {
   name: string;
   provider: Provider;
@@ -203,6 +205,20 @@ export function createApi(opts: ApiOptions = {}) {
     stopAfk: (id: string) => request<AfkSession>('POST', `/afk/${enc(id)}/stop`),
     /** Deletes every lesson in the room. */
     clearLessons: (roomId: string) => request<void>('DELETE', `/rooms/${enc(roomId)}/lessons`),
+
+    // Contract v1.34: Grok Bot code, reviewed before it is merged
+    /** Oldest first; merged ones are gone from it. 404 from a hub older than v1.34. */
+    botCommits: (roomId: string) => request<BotCommit[]>('GET', `/rooms/${enc(roomId)}/bot-commits`),
+    /** One page of a file's diff, or without `file` of the file list. `file` is the hub's `path`, unchanged. 409 or 404 diff_unavailable. */
+    botCommitPage: (roomId: string, commit: string, q: { file?: string; page?: number } = {}) => {
+      const p = new URLSearchParams();
+      if (q.file !== undefined) p.set('file', q.file);
+      p.set('page', String(q.page ?? 1));
+      return request<BotCommitPage>('GET', `/rooms/${enc(roomId)}/bot-commits/${enc(commit)}/diff?${p}`);
+    },
+    /** Lets agents run code nobody reviewed, in every room. Call only from the owner's confirmation of this exact commit. */
+    acceptBotCommit: (roomId: string, commit: string, confirm: typeof ACCEPT_PHRASE) =>
+      request<void>('POST', `/rooms/${enc(roomId)}/bot-commits/accept`, { commit, confirm }),
 
     // Contract v1.20: one-button agents
     agentOptions: () => request<AgentOption[]>('GET', '/agent-options'),

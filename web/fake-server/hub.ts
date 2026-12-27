@@ -5,6 +5,7 @@
 
 import { randomBytes } from 'node:crypto';
 import type { AfkHubReport, AfkReportEntry, AfkSession, Agent, Approval, ApprovalDiff, ApprovalDiffFile, HubEvent, Message, Note, Notice, Provider, Room, Task, Usage } from '../src/api/types';
+import { FakeBotReview } from './botReview';
 import { buildSeed } from './seed';
 import { EXPIRED_SIGN_IN_CODE } from './seed2';
 import { DEFAULT_NAMES, FakeAgentOptions, OPTION_PROVIDERS } from './agentOptions';
@@ -190,6 +191,12 @@ export class FakeHub {
     });
   }
 
+  /** Contract v1.34: Grok Bot code before it is merged (REST under /api/rooms/:id/bot-commits). */
+  readonly botReview = new FakeBotReview({
+    hasRoom: (id) => this.rooms.has(id),
+    changed: (roomId, commits) => this.emit({ type: 'bot-commits.updated', roomId, commits }, { kind: 'app', roomId }),
+  });
+
   /** Contract v1.22: adding a Grok Bot by one message (REST under /api/grokbot/invite and /pending). */
   readonly pairing: FakeGrokPairing;
 
@@ -284,6 +291,7 @@ export class FakeHub {
       this.afk.set(x.id, { ...x, internal: newInternal(standing?.id ?? null, x.allowedCommands.length) });
     }
     for (const id of p3.notRepositories) this.notRepositories.add(id);
+    this.botReview.seed();
   }
 
   private nextId(prefix: string) {
@@ -591,6 +599,7 @@ export class FakeHub {
     this.notes.delete(id);
     for (const [tid, t] of this.tasks) if (t.roomId === id) this.tasks.delete(tid);
     this.opts.log(`room deleted: ${id}`);
+    this.botReview.roomDeleted(id);
     this.emit({ type: 'room.deleted', roomId: id }, { kind: 'app', roomId: id });
     // Helpers are deleted with their team's room, not when the team finishes.
     for (const [aid, a] of [...this.agents]) {
@@ -1943,8 +1952,8 @@ export class FakeHub {
     notes('questions', 'question', 'A question for the owner');
     notes('decisions', 'decision', 'A decision');
     notes('blocked', 'blocked', 'A blocked command');
-    if (!s.internal.reviews.length) add('reviews', 'No Grok Bot code was merged during the session.');
-    for (const r of s.internal.reviews) add('reviews', `Reviewed: the merge of commit ${r.commit.slice(0, 12)} in room ${r.roomId}, at ${r.at}. The review:`, agent(r.agentId, r.summary));
+    if (!s.internal.reviews.length) add('reviews', 'No Grok Bot code was reviewed during the session.');
+    for (const r of s.internal.reviews) add('reviews', `Reviewed before its merge: commit ${r.commit.slice(0, 12)} in room ${r.roomId}, at ${r.at}. The review:`, agent(r.agentId, r.summary));
     const lessons = (this.notes.get(s.roomId) ?? []).filter((n) => n.lesson && s.internal.lessonIds.includes(n.id));
     if (!lessons.length) add('lessons', 'None.');
     for (const l of lessons) add('lessons', `Lesson ${l.id}, added at ${l.createdAt}:`, agent(s.leadId, l.text));
@@ -1997,7 +2006,7 @@ export class FakeHub {
     const s = this.sessionFor(roomId);
     if (!s) throw new HubError(409, 'not_in_afk', 'No session is running here');
     const t = typeof summary === 'string' ? summary.trim() : '';
-    if (!t || t.length > 5000) throw new HubError(400, 'invalid_request', 'summary must be 1 to 5,000 characters');
+    if (!t || t.length > 2000) throw new HubError(400, 'invalid_request', 'summary must be 1 to 2,000 characters');
     const merged = typeof commit === 'string' && /^[0-9a-f]{40}$/.test(commit) ? commit : randomBytes(20).toString('hex');
     s.internal.reviews.push({ roomId, agentId, summary: t, at: new Date().toISOString(), commit: merged });
     return { ok: true as const };
