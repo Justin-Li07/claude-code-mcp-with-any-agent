@@ -487,7 +487,30 @@ describe('accepting unreviewed code', () => {
     expect(acceptBtn()).toBeDisabled();
     fireEvent.click(acceptBtn(), { detail: 1 });
     expect(accept).not.toHaveBeenCalled();
-    expect(screen.getByText(/connection to the app dropped/)).toBeInTheDocument();
+    expect(screen.getByText(/cannot check right now whether this is still up to date/)).toBeInTheDocument();
+  });
+
+  it('cannot be used while the list could not be loaded after a reconnect', async () => {
+    const { accept, state, ws, open } = await ask();
+    await tickAndWait();
+    const first = ws();
+    act(() => first.serverClose(1006));
+    state.list = () => Promise.reject(new ApiError(500, 'internal', 'x'));
+    await waitFor(() => expect(ws()).not.toBe(first));
+    await open(ws());
+    expect(acceptBtn()).toBeDisabled();
+    fireEvent.click(acceptBtn(), { detail: 1 });
+    expect(accept).not.toHaveBeenCalled();
+  });
+
+  it('the same commit waiting on another branch does not get in the way, and offers no accept itself', async () => {
+    const { accept } = await ask([commit({ branch: 'grokbot/grok-bot/other' }), inFolder()]);
+    await tickAndWait();
+    await userEvent.click(acceptBtn());
+    expect(accept).toHaveBeenCalledWith('r1', A, 'accept unreviewed code');
+    await userEvent.click(screen.getAllByRole('button', { name: /See the files/ })[1]);
+    expect(screen.getByRole('dialog')).toHaveTextContent('grokbot/grok-bot/other');
+    expect(within(screen.getByRole('dialog')).queryByRole('button', { name: /accept/i })).toBeNull();
   });
 
   it('400 confirmation_needed: says nothing was accepted and asks from the start', async () => {

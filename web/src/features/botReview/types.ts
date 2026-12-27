@@ -50,6 +50,9 @@ export interface BotCommitPage {
   truncated?: boolean;
 }
 
+/** The same entry of the list. One commit can be on two branches, each with its own state. */
+export const sameEntry = (a: BotCommit, b: BotCommit) => a.commit === b.commit && a.branch === b.branch;
+
 /** Files on one page of the list. */
 export const FILES_PER_PAGE = 200;
 

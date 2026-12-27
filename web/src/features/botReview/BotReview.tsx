@@ -88,14 +88,14 @@ const BotReviewSection = memo(function BotReviewSection({ ctl, commits, failed, 
           )}
           <ul className="br-list">
             {list.map((c) => (
-              <CommitRow key={c.commit} commit={c} agents={agents} onOpen={() => setOpen({ kind: 'commit', commit: c })} />
+              <CommitRow key={`${c.commit} ${c.branch}`} commit={c} agents={agents} onOpen={() => setOpen({ kind: 'commit', commit: c })} />
             ))}
           </ul>
         </section>
       )}
       {open?.kind === 'commit' && (
         <CommitDialog
-          key={open.commit.commit}
+          key={`${open.commit.commit} ${open.commit.branch}`}
           ctl={ctl}
           opened={open.commit}
           commits={commits}
@@ -110,7 +110,7 @@ const BotReviewSection = memo(function BotReviewSection({ ctl, commits, failed, 
       )}
       {open?.kind === 'accept' && (
         <AcceptDialog
-          key={open.commit.commit}
+          key={`${open.commit.commit} ${open.commit.branch}`}
           ctl={ctl}
           commit={open.commit}
           agents={agents}

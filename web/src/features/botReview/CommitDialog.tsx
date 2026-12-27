@@ -6,7 +6,7 @@ import { FileDiff } from './FileDiff';
 import { FilesPanel } from './FilesPanel';
 import { CommitFacts, type Agents } from './parts';
 import { isFullHash, plural, problemText, shortHash, stateText } from './texts';
-import type { BotCommit, BotCommitFile } from './types';
+import { sameEntry, type BotCommit, type BotCommitFile } from './types';
 
 interface Props {
   ctl: RoomController;
@@ -22,7 +22,7 @@ interface Props {
 
 /** One commit: its state, its files and their changes. Mount it anew (key) for another commit. */
 export function CommitDialog({ ctl, opened, commits, agents, onOpen, onAccept, onClose }: Props) {
-  const live = commits.find((c) => c.commit === opened.commit);
+  const live = commits.find((c) => sameEntry(c, opened));
   const last = useRef(opened);
   if (live) last.current = live;
   const c = last.current;

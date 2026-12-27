@@ -7,7 +7,7 @@ import type { RoomController } from '../../state/roomController';
 import { FilesPanel } from './FilesPanel';
 import { CommitFacts, type Agents } from './parts';
 import { isFullHash } from './texts';
-import { ACCEPT_PHRASE, type BotCommit } from './types';
+import { ACCEPT_PHRASE, sameEntry, type BotCommit } from './types';
 
 /** The accept button ignores presses this soon after it becomes usable. */
 export const ACCEPT_ARM_MS = 600;
@@ -33,9 +33,10 @@ const signature = (c: BotCommit) => JSON.stringify(c);
 export function AcceptDialog({ ctl, commit, agents, onDone }: Props) {
   const s = useStore(ctl.store);
   const asked = useRef(signature(commit));
-  const held = s.botCommits.find((c) => c.commit === commit.commit);
+  const held = s.botCommits.find((c) => sameEntry(c, commit));
   const same = commit.state === 'in_folder' && isFullHash(commit.commit) && !!held && signature(held) === asked.current;
-  const live = s.conn === 'live';
+  // Only while the list is known to be up to date.
+  const live = s.conn === 'live' && !s.botCommitsFailed;
   const [ticked, setTicked] = useState(false);
   const [armed, setArmed] = useState(false);
   const [sending, setSending] = useState(false);
@@ -62,8 +63,8 @@ export function AcceptDialog({ ctl, commit, agents, onDone }: Props) {
     if (e.detail > 1 || sent.current || !ticked || !armed || Date.now() - tickedAt.current < ACCEPT_ARM_MS) return;
     // Look at the list as it is this moment, not as it was last drawn.
     const now = ctl.state;
-    if (now.conn !== 'live') return;
-    const c = now.botCommits.find((x) => x.commit === commit.commit);
+    if (now.conn !== 'live' || now.botCommitsFailed) return;
+    const c = now.botCommits.find((x) => sameEntry(x, commit));
     if (!c || c.state !== 'in_folder' || !isFullHash(c.commit) || signature(c) !== asked.current) {
       done.current('changed');
       return;
@@ -88,7 +89,7 @@ export function AcceptDialog({ ctl, commit, agents, onDone }: Props) {
           ? 'The app did not take this as your confirmation, so nothing was accepted. Read it again before you decide.'
           : `Nothing was accepted: ${reveal(err.message)}`,
       );
-      const after = ctl.state.botCommits.find((x) => x.commit === commit.commit);
+      const after = ctl.state.botCommits.find((x) => sameEntry(x, commit));
       if (!after || signature(after) !== asked.current) done.current('changed');
     }
   };
@@ -135,7 +136,7 @@ export function AcceptDialog({ ctl, commit, agents, onDone }: Props) {
         )}
         {!live && (
           <p className="error-text" role="status">
-            The connection to the app dropped, so this cannot be accepted right now.
+            The app cannot check right now whether this is still up to date, so it cannot be accepted. Wait for the connection, or close this and try again.
           </p>
         )}
         <div className="br-accept-actions">
