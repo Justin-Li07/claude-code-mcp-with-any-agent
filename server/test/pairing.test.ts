@@ -186,11 +186,39 @@ describe('adding a Grok Bot by one message', () => {
       await set(id, key);
     });
     const both = await Promise.all([t!.api<Agent & { error?: { code: string } }>('POST', path, {}), t!.api<Agent & { error?: { code: string } }>('POST', path, { name: 'Other name' })]);
-    expect(both.map((r) => r.status).sort()).toEqual([201, 404]);
-    expect(both.find((r) => r.status === 404)!.body.error!.code).toBe('not_found');
+    expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(both.find((r) => r.status === 409)!.body.error!.code).toBe('allow_in_progress');
+    // Once it is added, nothing waits any more.
+    expect((await t!.api('POST', path, {})).status).toBe(404);
     expect((await t!.api<Agent[]>('GET', '/api/agents')).body.filter((a) => a.provider === 'grokbot')).toHaveLength(1);
     expect((await t!.api<PendingGrokBot[]>('GET', '/api/grokbot/pending')).body).toEqual([]);
     expect(hookCalls).toBe(0);
+  });
+
+  it('refusing or changing a bot while its Allow runs says so, and the bot is added all the same', async () => {
+    const { hookUrl } = await start();
+    const code = codeOf((await t!.api<GrokBotInvite>('POST', '/api/grokbot/invite')).body.message!);
+    await tool('join_hub', { code, name: 'Held', webhookUrl: hookUrl, webhookKey: 'bot-given-key-123456' });
+    const [p] = (await t!.api<PendingGrokBot[]>('GET', '/api/grokbot/pending')).body;
+    const path = `/api/grokbot/pending/${p!.id}`;
+    const set = t!.secrets.set.bind(t!.secrets);
+    let go!: () => void;
+    const gate = new Promise<void>((r) => (go = r));
+    let inside!: () => void;
+    const reached = new Promise<void>((r) => (inside = r));
+    vi.spyOn(t!.secrets, 'set').mockImplementation(async (id, key) => {
+      inside();
+      await gate;
+      await set(id, key);
+    });
+    const allow = t!.api<Agent>('POST', `${path}/allow`, {});
+    await reached;
+    for (const r of [await t!.api('DELETE', path), await t!.api('POST', `${path}/paste`, { text: 'Authorization: Bearer another-key-123456' })])
+      expect(r).toMatchObject({ status: 409, body: { error: { code: 'allow_in_progress' } } });
+    go();
+    expect((await allow).status).toBe(201);
+    expect((await t!.api<Agent[]>('GET', '/api/agents')).body.some((a) => a.name === 'Held')).toBe(true);
+    expect((await t!.api('DELETE', path)).status).toBe(404);
   });
 
   it('parallel join_hub calls with one code add one bot, also while the URL is being checked', async () => {

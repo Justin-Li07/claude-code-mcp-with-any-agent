@@ -164,7 +164,8 @@ export class GrokBotPairing {
   private get(id: string): Pending {
     this.sweep();
     const p = this.pending.get(id);
-    if (!p || p.claimed) throw new HubError(404, 'not_found', 'No such Grok Bot is waiting');
+    if (!p) throw new HubError(404, 'not_found', 'No such Grok Bot is waiting');
+    if (p.claimed) throw new HubError(409, 'allow_in_progress', 'This Grok Bot is being added right now, so it cannot be changed or refused. If that fails, it waits here again');
     return p;
   }
 
