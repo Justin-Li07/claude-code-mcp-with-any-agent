@@ -3,15 +3,17 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { Detection, Driver, TurnResult } from './adapters/types.js';
-import { AdapterError, isAbort } from './adapters/types.js';
+import { AdapterError, abortError, isAbort } from './adapters/types.js';
 import type { AgentRecord, Store, TeamInternal } from './db.js';
 import { newId, nowIso } from './db.js';
+import type { Feature, FeatureFactory, FeatureHost, TurnAdditions, TurnContext } from './features/feature.js';
+import { FEATURES } from './features/index.js';
 import { folderKey, overlaps, TurnLocks } from './locks.js';
 import { folderInUse } from './spawn.js';
 import { resolveMentions } from './mentions.js';
 import { buildPrompt } from './prompt.js';
 import type { SecretStore } from './secrets.js';
-import type { Access, AfkSession, Agent, AgentOption, Approval, ApprovalDiff, ApprovalStatus, Author, HubEvent, MemoryHit, Message, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
+import type { Access, AfkSession, Agent, AgentOption, Approval, ApprovalDiff, ApprovalStatus, Author, HubEvent, MemoryHit, Message, Note, Notice, Provider, Room, Task, TaskStatus, Team, TurnEnded, Usage } from './types.js';
 import {
   buildHubReport,
   commandsField,
@@ -119,6 +121,8 @@ export interface HubOptions {
   allowNonGitHubRemotes?: boolean;
   /** Keeps the computer awake during an AFK session; returns the function that ends it. */
   keepAwake?: KeepAwake;
+  /** Tests only: features instead of the built-in ones. */
+  features?: FeatureFactory[];
 }
 
 export const DEFAULT_MAX_ACTIVE_TEAMS = 4;
@@ -149,6 +153,8 @@ interface RunningTurn {
   cancelled?: boolean;
   /** Settles when the turn is over and every program it started is gone. */
   over?: Promise<void>;
+  /** `turn.ended` was sent. */
+  endSent?: boolean;
 }
 
 /** A running merge of Grok Bot code into a worktree. */
@@ -162,7 +168,7 @@ interface RoomRuntime {
   running: RunningTurn | null;
 }
 
-export type EventScope = { roomId: string | null };
+export type EventScope = { roomId: string | null; /** Also to the app-wide socket. */ appWide?: boolean };
 
 /** Slug for agent ids: no accents, lowercase, runs of other characters become `-`, at most 40. */
 export function slugify(name: string): string {
@@ -350,6 +356,50 @@ export class Hub extends EventEmitter {
     this.keepAwake = opts.keepAwake ?? noKeepAwake;
     this.pushApproved = (a) => this.pushTeamApproval(a);
     this.pushDiff = (a) => this.teamPushDiff(a);
+    this.features = (opts.features ?? FEATURES).map((make) => make(this.featureHost()));
+    const files = this.features.find((f) => f.filesOf);
+    if (files) this.store.filesOf = (id) => files.filesOf!(id);
+  }
+
+  /** The features in src/features; each works through the FeatureHost below. */
+  readonly features: Feature[];
+
+  private featureHost(): FeatureHost {
+    return {
+      db: this.store.db,
+      dataDir: this.dataDir,
+      emit: (event, roomId, o) => {
+        // A room deleted meanwhile has nobody to tell.
+        if (!this.shutDown) this.emit('event', event, { roomId, appWide: o?.appWide } satisfies EventScope);
+      },
+      room: (id) => this.mustRoom(id),
+      message: (id) => this.getMessage(id),
+      agent: (id) => {
+        const a = this.record(id);
+        return a ? { id: a.id, name: a.name, provider: a.provider } : null;
+      },
+      roomFolder: (id) => this.roomFolder(this.mustRoom(id)),
+      isBusy: (id) => this.isActive(id),
+      toolRoom: (caller, id) => this.mustRoom(caller.kind === 'agent' ? this.agentRoom(caller, id) : str(id, 'roomId')).id,
+      reviewHold: (id) => this.reviewHoldFor(this.mustRoom(id)),
+      lockFolder: (id, signal) => this.locks.acquire([folderKey(this.roomFolder(this.mustRoom(id)))], [], signal),
+      postSystem: (id, text) => void this.postSystem(id, text),
+    };
+  }
+
+  async closeFeatures(): Promise<void> {
+    await this.eachFeature('close', (f) => f.close?.());
+  }
+
+  /** Runs one hook of every feature. A feature's failure is logged and never breaks a turn. */
+  private async eachFeature(what: string, run: (f: Feature) => unknown): Promise<void> {
+    for (const f of this.features) {
+      try {
+        await run(f);
+      } catch (err) {
+        console.error(`Feature ${f.name}, ${what}: ${(err as Error).message}`);
+      }
+    }
   }
 
   private readonly maxActiveTeams: number;
@@ -749,6 +799,7 @@ export class Hub extends EventEmitter {
       recall: parent.recall,
       shareToGitHub: parent.shareToGitHub,
       webAccess: parent.webAccess,
+      commands: parent.commands,
       team: { parentRoomId: parentId, goal, startedBy, leadId: agentIds[0]!, branch: worktree?.branch ?? null, turnLimit, status: 'waiting', summary: null },
     };
     let finishKey: string | undefined;
@@ -2305,6 +2356,14 @@ export class Hub extends EventEmitter {
     return v;
   }
 
+  /** Whether agents may ask the owner to run commands. 'ask' needs that feature (slice 2A). */
+  private commandsField(v: unknown): Room['commands'] {
+    if (v === undefined || v === 'off') return 'off';
+    if (v !== 'ask') throw new HubError(400, 'invalid_request', "commands must be 'off' or 'ask'");
+    if (!this.features.some((f) => f.offersCommands)) throw new HubError(400, 'not_available', 'Commands with approval are not available in this version of the hub');
+    return 'ask';
+  }
+
   private recallField(v: unknown): boolean {
     if (typeof v !== 'boolean') throw new HubError(400, 'invalid_request', 'recall must be true or false');
     return v;
@@ -2372,6 +2431,7 @@ export class Hub extends EventEmitter {
       recall,
       shareToGitHub,
       webAccess,
+      commands: this.commandsField(body.commands),
       team: null,
     };
     if (!projectPath) mkdirSync(this.roomFolder(room), { recursive: true });
@@ -2383,11 +2443,12 @@ export class Hub extends EventEmitter {
 
   updateRoom(id: string, body: Record<string, unknown>): Room {
     const room = this.mustRoom(id);
-    const fields: { name?: string; agentIds?: string[]; access?: Access; recall?: boolean; shareToGitHub?: boolean; webAccess?: boolean } = {};
+    const fields: { name?: string; agentIds?: string[]; access?: Access; recall?: boolean; shareToGitHub?: boolean; webAccess?: boolean; commands?: Room['commands'] } = {};
     if (body.name !== undefined) fields.name = roomNameField(body.name);
     if (body.agentIds !== undefined) fields.agentIds = this.agentIdsField(body.agentIds, id);
     if (body.shareToGitHub !== undefined) fields.shareToGitHub = boolField(body.shareToGitHub, 'shareToGitHub');
     if (body.webAccess !== undefined) fields.webAccess = boolField(body.webAccess, 'webAccess');
+    if (body.commands !== undefined) fields.commands = this.commandsField(body.commands);
     if (body.access !== undefined) fields.access = this.accessField(body.access);
     if (body.recall !== undefined) fields.recall = this.recallField(body.recall);
     if (fields.agentIds) {
@@ -2425,6 +2486,7 @@ export class Hub extends EventEmitter {
     this.stopRoom(id);
     this.runtimes.delete(id);
     this.store.deleteRoom(id);
+    await this.eachFeature('roomDeleted', (f) => f.roomDeleted?.(id));
     if (!room.projectPath) {
       try {
         rmSync(this.roomFolder(room), { recursive: true, force: true });
@@ -2455,9 +2517,11 @@ export class Hub extends EventEmitter {
     return m ? this.withLive(m) : null;
   }
 
-  private insert(roomId: string, author: Author, text: string, replyTo: string | null, status: Message['status'] = 'complete', error: string | null = null): Message {
-    const m: Message = { id: newId('msg'), roomId, author, text, status, error, replyTo, createdAt: nowIso() };
+  private insert(roomId: string, author: Author, text: string, replyTo: string | null, status: Message['status'] = 'complete', error: string | null = null, attach?: (messageId: string) => void): Message {
+    const m: Message = { id: newId('msg'), roomId, author, text, status, error, replyTo, createdAt: nowIso(), files: [] };
     this.store.insertMessage(m);
+    attach?.(m.id);
+    m.files = this.store.filesOf(m.id);
     this.emitEvent({ type: 'message.created', message: m }, roomId);
     return m;
   }
@@ -2486,7 +2550,8 @@ export class Hub extends EventEmitter {
   /** A message from the owner, through REST. Resets the turn count and clears the pause. */
   postUserMessage(roomId: string, body: Record<string, unknown>): Message {
     const room = this.mustRoom(roomId);
-    const text = str(body.text, 'text');
+    const extras = this.features.map((f) => f.userMessage?.(roomId, body)).filter((x) => !!x);
+    const text = str(body.text, 'text', { allowEmpty: extras.some((x) => x.allowEmptyText) });
     const replyTo = this.replyToField(roomId, body.replyTo);
     this.store.setStreak(roomId, 0);
     this.store.setTeamsSinceOwner(roomId, 0);
@@ -2501,7 +2566,9 @@ export class Hub extends EventEmitter {
       waitForSlot = working >= this.maxActiveTeams;
       this.setTeam(roomId, { status: waitForSlot ? 'waiting' : 'working' });
     }
-    const msg = this.insert(roomId, { kind: 'user', id: null, name: 'You' }, text, replyTo);
+    const msg = this.insert(roomId, { kind: 'user', id: null, name: 'You' }, text, replyTo, 'complete', null, (id) => {
+      for (const x of extras) x.attach?.(id);
+    });
     if (waitForSlot) {
       const internal = this.store.getTeamInternal(roomId);
       if (internal) this.store.setTeamInternal({ ...internal, resumeMessageId: msg.id });
@@ -2749,8 +2816,16 @@ export class Hub extends EventEmitter {
     rt.running = running;
     running.over = this.runTurn(room, next, running).finally(() => {
       if (rt.running === running) rt.running = null;
+      this.turnEnded(roomId, running, 'stopped'); // unless sent: cancelled before it had a message
       this.pump(roomId);
     });
+  }
+
+  /** Tells the room and the app that a turn is over, once per turn. */
+  private turnEnded(roomId: string, running: RunningTurn, status: TurnEnded['status']): void {
+    if (running.endSent || this.shutDown || !this.store.getRoom(roomId)) return;
+    running.endSent = true;
+    this.emit('event', { type: 'turn.ended', roomId, agentId: running.agentId, messageId: running.messageId, status } satisfies TurnEnded, { roomId, appWide: true } satisfies EventScope);
   }
 
   private setBusy(agentId: string, roomId: string, on: boolean): void {
@@ -2797,6 +2872,8 @@ export class Hub extends EventEmitter {
         const failed = this.insert(room.id, author, '', trigger.id, 'failed', reason);
         turn.waiter?.onStart(failed);
         this.addUsage(room.id, agent.id, { inputTokens: null, outputTokens: null });
+        running.messageId = failed.id;
+        this.turnEnded(room.id, running, 'failed');
         turn.waiter?.onEnd(failed);
         await this.afkAfterTurn(room.id, agent.id, turn, failed).catch((e: Error) => console.error(`AFK: ${e.message}`));
         // A working team is never left idle: the lead hears why the member could not answer.
@@ -2837,6 +2914,7 @@ export class Hub extends EventEmitter {
       let final: Message;
       let result: TurnResult = { inputTokens: null, outputTokens: null };
       let turnToken: string | null = null;
+      let ctx: TurnContext | null = null;
       try {
         const driver = this.drivers[agent.provider]!;
         let webhook: { url: string; key: string } | undefined;
@@ -2853,6 +2931,31 @@ export class Hub extends EventEmitter {
         if (this.mcpUrl && MCP_PROVIDERS.has(agent.provider)) {
           turnToken = this.issueTurnToken(agent.id, room.id);
         }
+        ctx = {
+          roomId: room.id,
+          messageId: msg.id,
+          agentId: agent.id,
+          provider: agent.provider,
+          cwd,
+          access: canEdit ? 'edit' : 'read',
+          reviewHold,
+          afk: !!afk,
+          trigger,
+          signal: running.abort.signal,
+          secrets: [turnToken, webhook?.key, webhook?.url].filter((s): s is string => !!s),
+        };
+        const turnCtx = ctx;
+        const extraPrompt: string[] = [];
+        const extraInput: TurnAdditions['input'] = {};
+        for (const f of this.features) {
+          const more = await f.beforeTurn?.(turnCtx);
+          if (more?.prompt) extraPrompt.push(...more.prompt);
+          // Only these three, whatever a feature returns.
+          if (more?.input?.askOwner) extraInput.askOwner = true;
+          if (more?.input?.readDirs) extraInput.readDirs = [...(extraInput.readDirs ?? []), ...more.input.readDirs];
+          if (more?.input?.images) extraInput.images = [...(extraInput.images ?? []), ...more.input.images];
+        }
+        if (running.abort.signal.aborted) throw abortError();
         const history = this.store.listMessages(room.id, null, 40) ?? [];
         const roomAgents = current.agentIds
           .map((id) => this.record(id))
@@ -2867,6 +2970,7 @@ export class Hub extends EventEmitter {
           projectPath: (current.team || afk?.roomId === room.id) && current.projectPath ? cwd : current.projectPath,
           allowedCommands: afk && !reviewHold ? afk.allowedCommands : [],
           reviewHold,
+          ...extraInput,
           teamGit,
           roomId: room.id,
           roomName: current.name,
@@ -2899,6 +3003,7 @@ export class Hub extends EventEmitter {
               : undefined,
             webAccess: current.webAccess,
             reviewHold,
+            extra: extraPrompt,
           }),
           webAccess: current.webAccess,
           trigger: { id: trigger.id, authorName: trigger.author.name, authorKind: trigger.author.kind, text: trigger.text },
@@ -2912,6 +3017,16 @@ export class Hub extends EventEmitter {
             this.liveText.set(msg.id, before + text);
             this.store.setMessageText(msg.id, before + text);
             this.emitEvent({ type: 'message.delta', messageId: msg.id, offset: before.length, text }, room.id);
+          },
+          onActivity: (u) => {
+            if (this.shutDown || !this.store.getRoom(room.id)) return;
+            for (const f of this.features) {
+              try {
+                f.onActivity?.(turnCtx, u);
+              } catch (err) {
+                console.error(`Feature ${f.name}, onActivity: ${(err as Error).message}`);
+              }
+            }
           },
           postSystem: (text) => {
             this.postSystem(room.id, text);
@@ -2933,13 +3048,17 @@ export class Hub extends EventEmitter {
         }
       }
       if (turnToken) this.revokeTurnToken(turnToken);
+      const turnOver = ctx;
+      if (turnOver && !this.shutDown && this.store.getRoom(room.id)) await this.eachFeature('afterTurn', (f) => f.afterTurn?.(turnOver, final));
       this.liveText.delete(msg.id);
       if (this.store.getMessage(msg.id)) {
         this.store.updateMessage(final);
+        final.files = this.store.filesOf(msg.id);
         this.emitEvent({ type: 'message.updated', message: final }, room.id);
         this.addUsage(room.id, agent.id, result);
       }
       this.setBusy(agent.id, room.id, false);
+      this.turnEnded(room.id, running, final.status as TurnEnded['status']);
       turn.waiter?.onEnd(final);
       // Hand-off: mentions in a completed reply queue more turns.
       if (final.status === 'complete' && final.text) {

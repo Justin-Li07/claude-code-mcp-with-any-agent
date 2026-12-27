@@ -54,7 +54,7 @@ describe('notes', () => {
 
     // The newest notes go into each prompt, marked as notes rather than instructions.
     const remaining = (await t.api<Note[]>('GET', `/api/rooms/${room.id}/notes`)).body;
-    const trigger: Message = { id: 'm', roomId: room.id, author: { kind: 'user', id: null, name: 'You' }, text: 'hi', status: 'complete', error: null, replyTo: null, createdAt: '' };
+    const trigger: Message = { id: 'm', roomId: room.id, author: { kind: 'user', id: null, name: 'You' }, text: 'hi', status: 'complete', error: null, replyTo: null, createdAt: '', files: [] };
     const p = buildPrompt({ agent: { id: 'mock-b', name: 'Mock B', instructions: '' }, roomName: 'R', others: [], cwd: '.', canEdit: false, history: [trigger], trigger, notes: remaining });
     expect(p).toContain('Notes saved in this room');
     expect(p).toContain('- [agent] tester (MCP): Ship on Monday.');

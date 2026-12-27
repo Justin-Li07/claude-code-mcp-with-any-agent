@@ -10,6 +10,7 @@ export interface TurnEntry {
 interface Slot extends TurnEntry {
   used: boolean;
   resolve: (text: string) => void;
+  onRead?: () => void;
 }
 
 /**
@@ -19,11 +20,11 @@ interface Slot extends TurnEntry {
 export class TurnTokens {
   private slots = new Map<string, Slot>();
 
-  issue(entry: TurnEntry): { token: string; reply: Promise<string> } {
+  issue(entry: TurnEntry, onRead?: () => void): { token: string; reply: Promise<string> } {
     const token = randomBytes(32).toString('base64url');
     let resolve!: (t: string) => void;
     const reply = new Promise<string>((r) => (resolve = r));
-    this.slots.set(token, { ...entry, used: false, resolve });
+    this.slots.set(token, { ...entry, used: false, resolve, onRead });
     return { token, reply };
   }
 
@@ -33,6 +34,11 @@ export class TurnTokens {
     const s = this.slots.get(token);
     if (!s || s.used) return null;
     return { roomId: s.roomId, agentId: s.agentId, messageId: s.messageId };
+  }
+
+  /** The bot read the conversation with this token. */
+  noteRead(token: string): void {
+    this.slots.get(token)?.onRead?.();
   }
 
   /** Accepts the reply if the token is live and unused. Synchronous, so exactly one caller wins. */

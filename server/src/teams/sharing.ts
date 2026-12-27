@@ -566,6 +566,9 @@ const CONTENT_RULES: { pattern: RegExp; reason: string }[] = [
   { pattern: /"private_key"\s*:\s*"-----BEGIN/, reason: 'private key' },
 ];
 
+/** The formats of known keys and tokens, for hiding them in text that is shown. */
+export const SECRET_PATTERNS: readonly RegExp[] = CONTENT_RULES.map((r) => r.pattern);
+
 const ASSIGNMENT = /(?:^|[^A-Za-z0-9])((?:api|access|auth|client|secret|private|app)?[_-]?(?:key|secret|token|password|passwd|pwd)|password|passwd|secret|token)["']?\s*[:=]\s*(["'`]?)([^\s"'`,;]+)\2/i;
 const PLACEHOLDER = /^(?:\$|\{\{|<|%|\*+$)|process\.env|os\.environ|getenv|example|placeholder|changeme|change_me|your[_-]|xxxx|redacted|dummy|^(?:null|undefined|none|true|false)$/i;
 
