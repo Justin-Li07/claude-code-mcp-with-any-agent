@@ -22,7 +22,7 @@
 import { showInvisible as vis } from '../names.js';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { promises as fs, rmdirSync, statSync } from 'node:fs';
+import { existsSync, promises as fs, rmdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -907,6 +907,33 @@ export async function findTeamGitDirs(projectPath: string, worktreeRoot: string)
     }
   }
   return null;
+}
+
+/**
+ * Which of these commits the HEAD of a project folder contains, for a room that works in the
+ * owner's own checkout. A commit the repository does not have is left out, and a folder in no
+ * repository has none. Throws if the answer cannot be found, so the caller can hold.
+ */
+export async function projectContains(projectPath: string, commits: string[]): Promise<string[]> {
+  const info = await getRepoInfo(projectPath);
+  if (!info) {
+    for (let dir = path.resolve(projectPath); ; dir = path.dirname(dir)) {
+      if (existsSync(path.join(dir, '.git'))) throw new TeamWorktreeError('git_failed', `Git could not read the repository at ${dir}.`);
+      if (path.dirname(dir) === dir) return [];
+    }
+  }
+  const found: string[] = [];
+  for (const commit of commits) {
+    if (!SHA_PATTERN.test(commit)) continue;
+    // A commit that is not in the repository gives exit code 1 and no message; the rest is an error.
+    const there = await runGit(info.root, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`]);
+    if (there.code === 1 && there.stderr.trim() === '') continue;
+    if (there.code !== 0) throw new TeamWorktreeError('git_failed', `Git could not look up commit ${commit}: ${there.stderr.trim()}`);
+    const result = await runGit(info.root, ['merge-base', '--is-ancestor', commit, 'HEAD']);
+    if (result.code === 0) found.push(commit);
+    else if (result.code !== 1) throw new TeamWorktreeError('git_failed', `git merge-base failed: ${result.stderr.trim()}`);
+  }
+  return found;
 }
 
 // ---------------------------------------------------------------------------
