@@ -59,7 +59,7 @@ export function subscriptionEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const drop = new Set(BILLING_VARS.map((v) => v.toUpperCase()));
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(env)) {
-    if (drop.has(k.toUpperCase()) || KEY_PATTERN.test(k) || /^AGENT_HUB_/i.test(k) || /^GATEWAY_TOKEN$/i.test(k)) continue; // the hub's own secrets too
+    if (drop.has(k.toUpperCase()) || KEY_PATTERN.test(k) || /^AGENT_HUB_/i.test(k) || /^GATEWAY_TOKEN$/i.test(k) || /^NGROK_AUTHTOKEN$/i.test(k)) continue; // the hub's own secrets too
     out[k] = v;
   }
   return out;

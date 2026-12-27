@@ -311,12 +311,145 @@
   outline-offset: 2px;
 }
 
+/* ngrok sign-in in the app (contract v1.21). */
+.gc-ngrok,
+.gc-token {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+.gc-outlink {
+  text-decoration: none;
+}
+.gc a:not(.tf-btn) {
+  color: var(--t-text);
+  text-decoration: underline;
+}
+.gc a:focus-visible {
+  outline: 2px solid var(--t-focus);
+  outline-offset: 2px;
+}
+.gc-token-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  align-items: center;
+  margin-top: var(--t-space-1);
+}
+.gc-token-input {
+  flex: 1 1 14rem;
+  min-width: 0;
+  font: inherit;
+  color: var(--t-text);
+  background: var(--t-bg-sunken);
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  padding: var(--t-space-2) var(--t-space-3);
+}
+.gc-token-input:focus-visible {
+  outline: 2px solid var(--t-focus);
+  outline-offset: 1px;
+}
+.gc-token-input[aria-invalid='true'] {
+  border-color: var(--t-danger);
+}
+.gc-copy-failed:empty {
+  display: none;
+}
+
+/* Adding a Grok Bot by one message (contract v1.22). */
+.gj,
+.gj-window,
+.gj-message,
+.gj-added {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+.gj p,
+.gj-row p {
+  margin: 0;
+}
+.gj-text {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--t-font-mono, monospace);
+  font-size: var(--t-text-sm);
+  color: var(--t-text);
+  background: var(--t-bg-sunken);
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  padding: var(--t-space-2);
+  resize: vertical;
+}
+.gj-text:focus-visible,
+.gj-added:focus-visible {
+  outline: 2px solid var(--t-focus);
+  outline-offset: 2px;
+}
+.gj-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-3);
+}
+.gj-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  padding: var(--t-space-3);
+  border: 1px solid var(--t-border-strong);
+  border-left: 3px solid var(--t-warn);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-raised, transparent);
+  min-width: 0;
+}
+.gj-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.gj-name {
+  unicode-bidi: isolate;
+}
+.gj-asks {
+  font-weight: 400;
+  color: var(--t-text-muted);
+}
+.gj-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.gj-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  align-items: baseline;
+}
+.gj-room {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  align-items: center;
+}
+.gj-select {
+  flex: 1 1 12rem;
+}
+
 @media (max-width: 480px) {
   .gc {
     padding: var(--t-space-3);
   }
   .gc-big {
     width: 100%;
+  }
+  .gc-token-row > .tf-btn,
+  .gc-outlink {
+    width: 100%;
+    justify-content: center;
   }
   .gc-steps {
     padding-left: 1.1rem;

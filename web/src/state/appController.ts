@@ -1,4 +1,4 @@
-import { ApiError, isSignedOutError, type AgentCreate, type AgentPatch, type Api, type ApprovalDecision } from '../api/client';
+import { ApiError, isSignedOutError, type AgentCreate, type AgentQuickCreate, type AgentPatch, type Api, type ApprovalDecision } from '../api/client';
 import type { Agent, Approval, ApprovalDiff, HubEvent, Notice, Room } from '../api/types';
 import { LiveSocket, type WebSocketCtor } from './liveSocket';
 import { Store } from './store';
@@ -349,7 +349,7 @@ export class AppController {
     await this.api.deleteRoom(id);
     this.apply({ type: 'room.deleted', roomId: id });
   }
-  async createAgent(body: AgentCreate) {
+  async createAgent(body: AgentCreate | AgentQuickCreate) {
     const agent = await this.api.createAgent(body);
     this.apply({ type: 'agent.updated', agent });
     return agent;

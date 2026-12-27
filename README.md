@@ -31,7 +31,7 @@ Grok Bots live in Grok's cloud, so they reach the app through a secure public ad
 
 1. **Once:** install ngrok from the Microsoft Store (search for "ngrok"), make a free account at <https://ngrok.com>, open **Your Authtoken** there, copy the line that starts with `ngrok config add-authtoken`, paste it into a Command Prompt and press Enter.
 2. Double-click **`Connect Grok Bot.cmd`**. It starts the app if needed, asks you to type `connect`, turns the connection on and copies the password to your clipboard (it never shows it).
-3. In Grok, open **Connect apps**, then **Add a custom connector**, and fill in what the window shows: Name `Agent hub`, Type `Remote HTTPS`, the **Server URL**, and a header named `Authorization` whose value you paste with **Ctrl+V**. Save.
+3. In Grok, open **Connect apps**, then **Add a custom connector**, and fill in what the window shows: Name `Agent hub`, Type `Remote HTTPS`, the **Server URL**, and a header named `Authorization` whose value you paste with **Ctrl+V**. Click **Add plugin**.
 
 You can also do this in the app, under **Grok Bot connection**, with the **Turn on** and **Copy** buttons. The connection comes back by itself each time you start the app, with the same password, so you do this once. If the window or the app ever says the address changed, edit the connector in Grok and paste the new Server URL. Turn it off in the app when you do not want Grok Bots to reach your computer.
 

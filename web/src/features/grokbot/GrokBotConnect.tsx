@@ -9,7 +9,7 @@ import {
   type CopyResult,
   type GrokConnectionController,
 } from './connectionController';
-import { errorHelp, looksLikeServerUrl, plainText } from './help';
+import { errorHelp, looksLikeServerUrl, NGROK_LINKS, asksForTokenAgain, offerNgrokInstall, plainText } from './help';
 import './grokbot.css';
 
 /** The id of the part's heading, so other buttons (such as on a Grok Bot card) can bring it into view. */
@@ -128,7 +128,7 @@ export function GrokBotConnect(props: GrokBotConnectProps) {
             <Live conn={c} nowMs={t} clipboard={props.clipboard} controller={controller} />
           )}
 
-          {s.actionError && s.actionError.action !== 'on' ? (
+          {s.actionError && s.actionError.action !== 'on' && s.actionError.action !== 'ngrok-token' && s.actionError.action !== 'remove-ngrok-token' ? (
             <div className="gc-box gc-box-error" role="alert">
               <p>{s.actionError.message}</p>
               <div className="tf-actions gc-actions-start">
@@ -148,6 +148,7 @@ export function GrokBotConnect(props: GrokBotConnectProps) {
 
           {(c.state === 'waiting' || c.state === 'connected') && !starting ? <AutoStart s={s} controller={controller} /> : null}
           {(c.state === 'waiting' || c.state === 'connected') && !env ? <Manage s={s} controller={controller} /> : null}
+          {!env && (c.hasNgrokToken || s.actionError?.action === 'remove-ngrok-token') ? <NgrokTokenSaved s={s} controller={controller} /> : null}
         </>
       )}
     </section>
@@ -247,14 +248,14 @@ function Starting({ since, nowMs }: { since: number; nowMs: number }) {
 
 function Failed({ conn, s, controller }: { conn: GrokBotConnection; s: ConnectionViewState; controller: GrokConnectionController }) {
   const code = conn.error?.code ?? '';
-  const help = errorHelp(code);
+  const help = errorHelp(code, conn.error?.message, { hasNgrokToken: conn.hasNgrokToken });
   const env = conn.setBy === 'environment';
-  const details = plainText(conn.error?.message, 300);
+  const details = plainText(conn.error?.message, help.hubWords ? 700 : 300);
   return (
     <div className="gc-body">
       <div className="gc-box gc-box-error" role="alert">
         <p className="gc-strong">{help.title}</p>
-        <p>{help.what}</p>
+        {help.hubWords && details ? <p className="gc-wrap">{details}</p> : <p>{help.what}</p>}
         {help.showDetails && details ? (
           <p className="gc-details">
             <span className="gc-muted">Details: </span>
@@ -264,6 +265,9 @@ function Failed({ conn, s, controller }: { conn: GrokBotConnection; s: Connectio
         <p>
           <strong>What to do:</strong> {help.next}
         </p>
+        {offerNgrokInstall(code, conn.error?.message) && !env ? <NgrokInstall /> : null}
+        {code === 'ngrok_signed_out' && !env ? <NgrokTokenBox s={s} controller={controller} refused={help.hubWords === true && s.busy === null} /> : null}
+        {asksForTokenAgain(code, conn.error?.message) && !env ? <NgrokTokenBox s={s} controller={controller} refused /> : null}
         {!env ? <AutoStart s={s} controller={controller} /> : null}
         <div className="tf-actions gc-actions-start">
           <button
@@ -282,6 +286,173 @@ function Failed({ conn, s, controller }: { conn: GrokBotConnection; s: Connectio
           <summary>What turning it on opens to the internet</summary>
           <WhatItOpens />
         </details>
+      ) : null}
+    </div>
+  );
+}
+
+/** A link that looks like a button, opened in a new tab without telling the page where it came from. */
+function OutLink({ href, children, primary }: { href: string; children: ReactNode; primary?: boolean }) {
+  return (
+    <a className={`tf-btn ${primary ? 'tf-btn-primary' : ''} gc-outlink`} href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+      <span className="tf-sr-only"> (opens in a new tab)</span>
+    </a>
+  );
+}
+
+/** ngrok is missing: the install link from the contract. */
+function NgrokInstall() {
+  return (
+    <div className="gc-ngrok">
+      <div className="tf-actions gc-actions-start">
+        <OutLink href={NGROK_LINKS.store} primary>
+          Get ngrok from the Microsoft Store
+        </OutLink>
+      </div>
+      <p className="gc-muted">
+        It is free. Press <strong>Get</strong> or <strong>Install</strong> there, then come back and press Try again. You can also use{' '}
+        <a href={NGROK_LINKS.download} target="_blank" rel="noopener noreferrer">
+          ngrok’s own download page
+          <span className="tf-sr-only"> (opens in a new tab)</span>
+        </a>
+        .
+      </p>
+    </div>
+  );
+}
+
+/**
+ * ngrok is signed out: one box for the owner's ngrok token. The token is treated like a password:
+ * the box hides it, it is read only when Save is pressed, the box is cleared at once whether or not
+ * saving works, and it is never put in React state, storage, the page, a log or an error.
+ */
+function NgrokTokenBox({ s, controller, refused }: { s: ConnectionViewState; controller: GrokConnectionController; refused: boolean }) {
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [empty, setEmpty] = useState(false);
+  const busy = s.busy !== null;
+  const err = s.actionError?.action === 'ngrok-token' ? s.actionError.message : null;
+
+  function save() {
+    const el = input.current;
+    if (!el || busy) return;
+    let text: string | null = el.value;
+    el.value = '';
+    if (!text.trim()) {
+      text = null;
+      setEmpty(true);
+      el.focus();
+      return;
+    }
+    setEmpty(false);
+    void controller.saveNgrokToken(text, true);
+    text = null;
+  }
+
+  return (
+    <form
+      className="gc-token"
+      aria-labelledby={`${id}-t`}
+      autoComplete="off"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save();
+      }}
+    >
+      <p className="gc-strong" id={`${id}-t`}>
+        {refused ? 'Paste your ngrok token again' : 'Sign in ngrok with your token'}
+      </p>
+      <ol className="gc-steps">
+        <li>
+          <div className="tf-actions gc-actions-start">
+            <OutLink href={NGROK_LINKS.token}>Open the ngrok token page</OutLink>
+          </div>
+          <p className="gc-muted">The page may ask you to sign in to ngrok first. A free account is enough.</p>
+        </li>
+        <li>
+          <label htmlFor={`${id}-in`}>Copy your token there (or the whole line it shows), then paste it here:</label>
+          <div className="gc-token-row">
+            <input
+              ref={input}
+              id={`${id}-in`}
+              className="tf-input gc-token-input"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              aria-describedby={`${id}-h ${id}-e`}
+              aria-invalid={err || empty ? true : undefined}
+              disabled={busy}
+            />
+            <button type="submit" className="tf-btn tf-btn-primary" disabled={busy}>
+              {s.busy === 'ngrok-token' ? 'Saving…' : 'Save and try again'}
+            </button>
+          </div>
+          <p className="gc-muted" id={`${id}-h`}>
+            It stays hidden, and the box is emptied once you press Save. The app keeps the token in Windows Credential Manager and gives it
+            only to ngrok.
+          </p>
+          <div id={`${id}-e`}>
+            {err || empty ? (
+              <p role="alert" className="gc-copy-failed">
+                {err ?? 'Paste your token into the box first.'}
+              </p>
+            ) : null}
+          </div>
+        </li>
+      </ol>
+    </form>
+  );
+}
+
+/** A token is saved: say so, with a confirmed way to remove it. */
+function NgrokTokenSaved({ s, controller }: { s: ConnectionViewState; controller: GrokConnectionController }) {
+  const [confirm, setConfirm] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+  const err = s.actionError?.action === 'remove-ngrok-token' ? s.actionError.message : null;
+  const has = s.conn?.hasNgrokToken ?? false;
+  return (
+    <div className="gc-manage gc-token-saved">
+      <p className="gc-strong">ngrok token</p>
+      {has ? (
+        <p>An ngrok token is saved in this app. The app uses it each time it starts ngrok.</p>
+      ) : (
+        <p>No ngrok token is saved in this app.</p>
+      )}
+      {confirm ? (
+        <Confirm
+          title="Remove the saved ngrok token?"
+          confirmLabel="Remove token"
+          busyLabel="Removing…"
+          busy={s.busy === 'remove-ngrok-token'}
+          onCancel={() => {
+            setConfirm(false);
+            setTimeout(() => btn.current?.focus(), 0);
+          }}
+          onConfirm={async () => {
+            await controller.removeNgrokToken();
+            setConfirm(false);
+            setTimeout(() => btn.current?.focus() ?? document.getElementById(GROKBOT_CONNECT_ID)?.focus(), 0);
+          }}
+        >
+          <p>
+            The app deletes it from Windows Credential Manager. A connection that is on now keeps working. The next time the app starts
+            ngrok, ngrok uses its own sign-in, and if it has none, this page asks for a token again.
+          </p>
+        </Confirm>
+      ) : has ? (
+        <div className="tf-actions gc-actions-start">
+          <button ref={btn} type="button" className="tf-btn" disabled={s.busy !== null} onClick={() => setConfirm(true)}>
+            Remove token
+          </button>
+        </div>
+      ) : null}
+      {err ? (
+        <p role="alert" className="gc-copy-failed">
+          {err}
+        </p>
       ) : null}
     </div>
   );
@@ -619,7 +790,7 @@ function Manage({ s, controller }: { s: ConnectionViewState; controller: GrokCon
         </Confirm>
       ) : (
         <div className="tf-actions gc-actions-start">
-          <button ref={pwRef} type="button" className="tf-btn" disabled={s.busy !== null} onClick={() => setConfirm('new-password')}>
+          <button ref={pwRef} id="grokbot-new-password" type="button" className="tf-btn" disabled={s.busy !== null} onClick={() => setConfirm('new-password')}>
             New password
           </button>
           <button ref={offRef} type="button" className="tf-btn tf-btn-danger" disabled={s.busy !== null} onClick={() => setConfirm('off')}>

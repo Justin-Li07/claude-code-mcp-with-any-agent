@@ -14,11 +14,14 @@ export interface GrokConnectionDeps {
   setAutoStart(autoStart: boolean): Promise<GrokBotConnection>;
   /** Returns the Authorization value. Only copyAuthorization calls it, and never keeps the result. */
   authorization(): Promise<{ headerName: string; value: string }>;
+  /** Contract v1.21. Write-only: the text goes straight to the hub and is never kept. */
+  setNgrokToken(text: string): Promise<GrokBotConnection>;
+  deleteNgrokToken(): Promise<GrokBotConnection>;
   /** Live updates. `null` means "the live feed reconnected: fetch again". Returns the unsubscribe function. */
   subscribe(cb: (c: GrokBotConnection | null) => void): () => void;
 }
 
-export type ConnectionAction = 'on' | 'off' | 'new-password' | 'auto-start';
+export type ConnectionAction = 'on' | 'off' | 'new-password' | 'auto-start' | 'ngrok-token' | 'remove-ngrok-token';
 
 export interface ConnectionViewState {
   /** null until the first answer from the hub. */
@@ -38,6 +41,10 @@ export interface ConnectionViewState {
 /** Plain words for a request that failed. Never includes anything the hub sent back except a known code. */
 export function actionErrorText(err: unknown): string {
   if (err instanceof ApiError) {
+    if (err.code === 'invalid_ngrok_token')
+      return 'That does not look like an ngrok token. On the ngrok page, copy the token (or the whole line that starts with ngrok config add-authtoken), then paste it here again.';
+    if (err.code === 'credential_store_unavailable')
+      return 'The app could not use Windows Credential Manager, where it keeps the token. Restart the app, then try again.';
     if (err.code === 'set_by_environment')
       return 'This connection is managed outside the app, so it cannot be changed here.';
     if (err.code === 'network' || err.status === 0) return 'The app could not be reached. Check that it is still running, then try again.';
@@ -145,6 +152,27 @@ export class GrokConnectionController {
       if (!c || c.state === 'off') return Promise.resolve();
     }
     return this.run('auto-start', () => this.deps.setAutoStart(v));
+  }
+
+  /**
+   * Save the ngrok token the owner pasted, then (when `thenTurnOn`) turn the connection on, as the
+   * same click asked. `text` is passed straight to the hub: it is never put in state, and the error
+   * shown never repeats it. Returns whether it was saved.
+   */
+  async saveNgrokToken(text: string, thenTurnOn: boolean): Promise<boolean> {
+    if (this.store.get().busy) return false;
+    let saved = false;
+    await this.run('ngrok-token', async () => {
+      const c = await this.deps.setNgrokToken(text);
+      saved = true;
+      return c;
+    });
+    if (saved && thenTurnOn) await this.turnOn();
+    return saved;
+  }
+
+  removeNgrokToken() {
+    return this.run('remove-ngrok-token', () => this.deps.deleteNgrokToken());
   }
 
   /** For copyAuthorization only: fetches the value without keeping it anywhere. */
