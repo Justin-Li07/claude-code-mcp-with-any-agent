@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { asRawToolResult, type FeatureTool } from '../features/feature.js';
 import type { Caller, Hub } from '../hub.js';
 import { HubError } from '../types.js';
 
@@ -172,7 +173,7 @@ const roomId = z.string().describe('Room id, from list_rooms.');
  * Registers the eight tools on an MCP server. The author name for post_message and ask_agent is
  * the connected client's clientInfo.name.
  */
-export function registerTools(server: McpServer, backend: McpBackend, caller: Caller = OWNER): void {
+export function registerTools(server: McpServer, backend: McpBackend, caller: Caller = OWNER, extraTools: FeatureTool[] = []): void {
   const clientName = () => server.server.getClientVersion()?.name ?? '';
 
   type Extra = {
@@ -180,6 +181,30 @@ export function registerTools(server: McpServer, backend: McpBackend, caller: Ca
     _meta?: { progressToken?: string | number };
     sendNotification: (n: { method: 'notifications/progress'; params: { progressToken: string | number; progress: number; message?: string } }) => Promise<void>;
   };
+
+  for (const tool of extraTools) {
+    if (tool.for !== 'everyone' && caller.kind !== 'agent') continue;
+    server.registerTool(
+      tool.name,
+      { title: tool.title, description: tool.description, inputSchema: tool.inputSchema, annotations: tool.annotations },
+      (async (args: Record<string, unknown>, e: unknown): Promise<CallToolResult> => {
+        const extra = e as Extra;
+        const token = extra._meta?.progressToken;
+        let n = 0;
+        const progress = (message: string) => {
+          if (token === undefined) return;
+          n += 1;
+          void extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress: n, message } }).catch(() => {});
+        };
+        try {
+          const out = await tool.call(args, { caller, clientName: clientName(), signal: extra.signal, progress });
+          return asRawToolResult(out) ?? jsonResult(out);
+        } catch (err) {
+          return errorFrom(err);
+        }
+      }) as never,
+    );
+  }
 
   const run = (tool: ToolName) => async (args: Record<string, unknown>, extra: Extra) =>
     backend.call(tool, args, { clientName: clientName(), signal: extra.signal, caller });

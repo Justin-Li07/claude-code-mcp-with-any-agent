@@ -131,6 +131,8 @@ export interface PromptParts {
   afk?: AfkPromptInfo;
   /** The folder contains Grok Bot code no local agent has reviewed. */
   reviewHold?: boolean;
+  /** Paragraphs from the hub's features. */
+  extra?: string[];
   /** Lessons from AFK sessions in this room. Never given to Grok Bots. */
   lessons?: Note[];
 }
@@ -168,6 +170,7 @@ export function buildPrompt(p: PromptParts): string {
   else if (p.tools) lines.push('You can also start a team with start_team, to have helpers work on part of the task in their own room.');
   if (p.afk) lines.push(afkRule(p.afk));
   else if (p.reviewHold) lines.push(p.tools ? REVIEW_RULE : REVIEW_RULE_NO_TOOLS);
+  if (p.extra?.length) lines.push(...p.extra);
   if (p.lessons?.length) {
     lines.push('', LESSONS_HEADER);
     for (const n of p.lessons) lines.push(`- ${n.text}`);

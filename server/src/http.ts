@@ -2,6 +2,7 @@ import { bearerToken, hashSecret, OLD_SESSION_COOKIE, readCookie, type OwnerAuth
 import { existsSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
+import type { RouteContext } from './features/feature.js';
 import type { Caller, Hub } from './hub.js';
 import type { GrokBotConnectionManager } from './grokbot/connection.js';
 import type { GrokBotPairing } from './grokbot/pairing.js';
@@ -57,12 +58,16 @@ function objectBody(v: unknown): Record<string, unknown> {
   return v as Record<string, unknown>;
 }
 
-type Handler = (ctx: { req: IncomingMessage; res: ServerResponse; params: string[]; url: URL; body: Record<string, unknown> }) => unknown;
+type Handler = (ctx: RouteContext) => unknown;
 
 interface Route {
   method: string;
   pattern: RegExp;
   handler: Handler;
+  /** Status of a result; default 201 for POST, 200 otherwise. */
+  status?: number;
+  /** The body is not read, and the handler answers by itself. */
+  raw?: boolean;
 }
 
 export interface MainHandlerOptions {
@@ -83,8 +88,8 @@ export interface MainHandlerOptions {
 export function createMainHandler(opts: MainHandlerOptions) {
   const { hub } = opts;
   const routes: Route[] = [];
-  const add = (method: string, path: string, handler: Handler) =>
-    routes.push({ method, pattern: new RegExp('^' + path.replace(/:\w+/g, '([^/]+)') + '$'), handler });
+  const add = (method: string, path: string, handler: Handler, more: { status?: number; raw?: boolean } = {}) =>
+    routes.push({ method, pattern: new RegExp('^' + path.replace(/:\w+/g, '([^/]+)') + '$'), handler, ...more });
 
   add('GET', '/api/health', () => ({ ok: true, version: opts.version }));
   // Sign-in: the page sends the single-use code and keeps the token in localStorage. 200, not
@@ -196,6 +201,8 @@ export function createMainHandler(opts: MainHandlerOptions) {
     return null;
   });
 
+  for (const f of hub.features) f.routes?.(add);
+
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const isApi = url.pathname === '/api' || url.pathname.startsWith('/api/');
@@ -207,6 +214,14 @@ export function createMainHandler(opts: MainHandlerOptions) {
       // Host and proxy checks apply to every request; this server serves nothing else.
       const bad = checkMainRequest(req, opts.port());
       if (bad) return sendError(res, bad.status, bad.code, bad.message);
+      try {
+        for (const f of hub.features) if (f.open && (await f.open(req, res, url))) return;
+      } catch (err) {
+        if (res.headersSent) return void res.destroy();
+        if (err instanceof HubError) return sendError(res, err.status, err.code, err.message);
+        console.error('Request failed:', (err as Error).message);
+        return sendError(res, 500, 'internal', 'Internal error');
+      }
       if (serveStatic(opts.webDist ?? null, req, res, opts.port())) return;
       if (url.pathname !== '/ws' && !existsSync(path.join(opts.webDist ?? '', 'index.html')) && serveMissingApp(req, res, opts.port())) return;
       return sendError(res, 404, 'not_found', 'Not found');
@@ -238,22 +253,23 @@ export function createMainHandler(opts: MainHandlerOptions) {
         if (!m) continue;
         matchedPath = true;
         if (r.method !== req.method) continue;
-        const body = req.method === 'GET' || req.method === 'DELETE' ? {} : objectBody(await readJson(req));
+        const body = r.raw || req.method === 'GET' || req.method === 'DELETE' ? {} : objectBody(await readJson(req));
         const params = m.slice(1).map((p) => decodeURIComponent(p));
         const out = await r.handler({ req, res, params, url, body });
-        if (res.writableEnded) return;
+        if (r.raw || res.writableEnded) return;
         if (out === null) {
           res.writeHead(204).end();
         } else {
           // POST creates (201), except deciding an approval or stopping a session, which change one (200).
           const created = req.method === 'POST' && !url.pathname.startsWith('/api/approvals/') && !url.pathname.startsWith('/api/afk/');
-          sendJson(res, created ? 201 : 200, out);
+          sendJson(res, r.status ?? (created ? 201 : 200), out);
         }
         return;
       }
       if (matchedPath) return sendError(res, 405, 'method_not_allowed', 'Method not allowed');
       return sendError(res, 404, 'not_found', 'Not found');
     } catch (err) {
+      if (res.headersSent) return void res.destroy(); // a raw route failed halfway
       if (err instanceof HubError) return sendError(res, err.status, err.code, err.message);
       console.error('Request failed:', (err as Error).message);
       return sendError(res, 500, 'internal', 'Internal error');

@@ -1,4 +1,27 @@
+import type { ActivityFile, ActivityKind } from '../features/activity/types.js';
 import type { Provider } from '../types.js';
+
+/**
+ * A step of an agent's turn, as its CLI reports it. Raw: the activity feature cleans it. Pass only
+ * named fields, never a tool's whole input, its output or a file's contents.
+ */
+export interface ActivityUpdate {
+  /** The CLI's own id for the step. A later update with the same key changes that step. */
+  key: string;
+  status: 'running' | 'done' | 'failed' | 'refused';
+  /** Needed the first time; an update for an unknown key without it is ignored. */
+  kind?: Exclude<ActivityKind, 'more'>;
+  detail?: string | null;
+  /** Shown instead of detail: a path, made relative to the turn's folder. */
+  path?: string | null;
+  /** Shown instead of detail: an address, without its query. */
+  url?: string | null;
+  files?: ActivityFile[];
+  /** The changed file is new. */
+  created?: boolean;
+  /** For kind 'cloud': what the hub saw. */
+  cloud?: 'sent' | 'read' | 'replied';
+}
 
 export interface Detection {
   available: boolean;
@@ -41,6 +64,8 @@ export interface TurnInput {
   hubFolder: boolean;
   signal: AbortSignal;
   onDelta: (text: string) => void;
+  /** Reports a step of the turn, for the activity feature. */
+  onActivity?: (update: ActivityUpdate) => void;
   /** Posts a system message in the room (used by the Grok Bot driver). */
   postSystem: (text: string) => void;
   /** Whether the agent may use its own web search and page reading. Default true. */
@@ -62,6 +87,12 @@ export interface TurnInput {
    * The turn gets no allowed commands, and Codex runs with its read-only sandbox.
    */
   reviewHold?: boolean;
+  /** The room lets agents ask the owner to run commands. No driver uses it before slice 2A. */
+  askOwner?: boolean;
+  /** Folders outside cwd the agent may read, never change. No driver uses it before slice 3C. */
+  readDirs?: string[];
+  /** Pictures to show the agent. No driver uses it before slice 3C. */
+  images?: string[];
 }
 
 export interface TurnResult {

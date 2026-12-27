@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { cleanName } from './names.js';
 import { randomUUID } from 'node:crypto';
+import type { RoomFile } from './features/files/types.js';
 import { rmSync } from 'node:fs';
 import type { Access, Approval, ApprovalPush, ApprovalStatus, Author, MemoryHit, Message, MessageStatus, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
 
@@ -67,6 +68,7 @@ interface RoomRow {
   team: string | null;
   share_to_github: number;
   web_access: number;
+  commands: string | null;
   created_at: string;
 }
 
@@ -141,6 +143,7 @@ function toRoom(r: RoomRow): Room {
     recall: r.recall === 1,
     shareToGitHub: r.share_to_github === 1,
     webAccess: r.web_access !== 0,
+    commands: r.commands === 'ask' ? 'ask' : 'off',
     team: r.team ? readTeam(r.team) : null,
   };
 }
@@ -155,6 +158,7 @@ function toMessage(r: MessageRow): Message {
     error: r.error,
     replyTo: r.reply_to,
     createdAt: r.created_at,
+    files: [],
   };
 }
 
@@ -225,7 +229,11 @@ function toApproval(r: ApprovalRow): Approval {
 export const SCHEMA_VERSION = 2;
 
 export class Store {
-  private db: Database.Database;
+  /** Features make and use their own tables here; the hub's tables are used only through this class. */
+  readonly db: Database.Database;
+
+  /** The files of a message, given by the files feature. */
+  filesOf: (messageId: string) => RoomFile[] = () => [];
 
   /** Where the database was copied before its structure changed, if it was this time. */
   readonly backupPath: string | null = null;
@@ -379,6 +387,7 @@ export class Store {
     if (!cols.includes('had_grokbot')) this.db.exec('ALTER TABLE rooms ADD COLUMN had_grokbot INTEGER NOT NULL DEFAULT 0');
     if (!cols.includes('share_to_github')) this.db.exec('ALTER TABLE rooms ADD COLUMN share_to_github INTEGER NOT NULL DEFAULT 0');
     if (!cols.includes('web_access')) this.db.exec('ALTER TABLE rooms ADD COLUMN web_access INTEGER NOT NULL DEFAULT 1');
+    if (!cols.includes('commands')) this.db.exec("ALTER TABLE rooms ADD COLUMN commands TEXT NOT NULL DEFAULT 'off'");
     if (!cols.includes('teams_since_owner')) this.db.exec('ALTER TABLE rooms ADD COLUMN teams_since_owner INTEGER NOT NULL DEFAULT 0');
     const approvalCols = (this.db.prepare('PRAGMA table_info(approvals)').all() as { name: string }[]).map((c) => c.name);
     // The exact remote URL a push was requested for. Never returned by the API.
@@ -389,6 +398,10 @@ export class Store {
     // Phase 3: lessons from AFK sessions are notes marked as such. Older builds ignore the column.
     const noteCols = (this.db.prepare('PRAGMA table_info(notes)').all() as { name: string }[]).map((c) => c.name);
     if (!noteCols.includes('lesson')) this.db.exec('ALTER TABLE notes ADD COLUMN lesson INTEGER NOT NULL DEFAULT 0');
+  }
+
+  private message(r: MessageRow): Message {
+    return { ...toMessage(r), files: this.filesOf(r.id) };
   }
 
   /** A room as the API returns it. A team's leadId comes from the hub's own record, so older teams have it too. */
@@ -653,7 +666,7 @@ export class Store {
   insertRoom(room: Room): void {
     this.db
       .prepare(
-        'INSERT INTO rooms (id, name, project_path, agent_ids, paused, access, recall, team, share_to_github, web_access, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO rooms (id, name, project_path, agent_ids, paused, access, recall, team, share_to_github, web_access, commands, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .run(
         room.id,
@@ -666,6 +679,7 @@ export class Store {
         room.team ? JSON.stringify(room.team) : null,
         room.shareToGitHub ? 1 : 0,
         room.webAccess ? 1 : 0,
+        room.commands,
         room.createdAt,
       );
   }
@@ -693,8 +707,9 @@ export class Store {
 
   updateRoom(
     id: string,
-    fields: { name?: string; agentIds?: string[]; paused?: boolean; access?: Access; recall?: boolean; team?: Team | null; shareToGitHub?: boolean; webAccess?: boolean },
+    fields: { name?: string; agentIds?: string[]; paused?: boolean; access?: Access; recall?: boolean; team?: Team | null; shareToGitHub?: boolean; webAccess?: boolean; commands?: Room['commands'] },
   ): void {
+    if (fields.commands !== undefined) this.db.prepare('UPDATE rooms SET commands = ? WHERE id = ?').run(fields.commands, id);
     if (fields.webAccess !== undefined) this.db.prepare('UPDATE rooms SET web_access = ? WHERE id = ?').run(fields.webAccess ? 1 : 0, id);
     if (fields.shareToGitHub !== undefined) this.db.prepare('UPDATE rooms SET share_to_github = ? WHERE id = ?').run(fields.shareToGitHub ? 1 : 0, id);
     if (fields.recall !== undefined) this.db.prepare('UPDATE rooms SET recall = ? WHERE id = ?').run(fields.recall ? 1 : 0, id);
@@ -744,7 +759,7 @@ export class Store {
 
   getMessage(id: string): Message | null {
     const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as MessageRow | undefined;
-    return row ? toMessage(row) : null;
+    return row ? this.message(row) : null;
   }
 
   /** A page of messages, oldest first. Returns null when `before` is not a message in the room. */
@@ -763,7 +778,7 @@ export class Store {
         .prepare('SELECT * FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT ?')
         .all(roomId, limit) as MessageRow[];
     }
-    return rows.reverse().map(toMessage);
+    return rows.reverse().map((r) => this.message(r));
   }
 
   // Tasks

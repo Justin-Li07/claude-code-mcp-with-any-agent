@@ -114,15 +114,21 @@ export class GrokBotDriver implements Driver {
   async run(input: TurnInput): Promise<TurnResult> {
     if (!input.webhook) throw new AdapterError('The webhook key or URL for this Grok Bot is missing');
     if (input.signal.aborted) throw abortError();
-    const { token, reply } = this.opts.tokens.issue({ roomId: input.roomId, agentId: input.agentId, messageId: input.messageId });
+    const { token, reply } = this.opts.tokens.issue(
+      { roomId: input.roomId, agentId: input.agentId, messageId: input.messageId },
+      () => input.onActivity?.({ key: 'read', kind: 'cloud', cloud: 'read', status: 'done' }),
+    );
     try {
       const found = await inspectRepo(input.projectPath, input.teamGit).catch(() => null);
       if (input.signal.aborted) throw abortError();
       const repo: RepoInfo | null = found && { remoteUrl: found.remoteUrl, branch: found.branch, commit: found.commit, upToDate: found.upToDate };
       if (found && !found.upToDate) input.postSystem(staleRepoNotice(found, found.dirty, found.onRemote));
       const body = buildWebhookBody(input, token, repo);
+      input.onActivity?.({ key: 'sent', kind: 'cloud', cloud: 'sent', status: 'running' });
       await this.post(input.webhook, body, input.signal);
+      input.onActivity?.({ key: 'sent', status: 'done' });
       const text = await this.waitForReply(reply, input.signal);
+      input.onActivity?.({ key: 'replied', kind: 'cloud', cloud: 'replied', status: 'done' });
       input.onDelta(text);
       return { inputTokens: null, outputTokens: null };
     } finally {

@@ -75,7 +75,7 @@ export function createMcpHttpHandler(hub: Hub): {
       if (!isInit) return rpcError(res, 400, -32000, 'Bad Request: no valid session id; send an initialize request first');
 
       const server = new McpServer({ name: MCP_SERVER_NAME, version }, { instructions: MCP_INSTRUCTIONS });
-      registerTools(server, backend, caller);
+      registerTools(server, backend, caller, hub.features.flatMap((f) => f.tools?.() ?? []));
       const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id) => {

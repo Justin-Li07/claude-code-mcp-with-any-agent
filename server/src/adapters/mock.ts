@@ -1,7 +1,7 @@
-import type { Detection, Driver, TurnInput, TurnResult } from './types.js';
+import type { ActivityUpdate, Detection, Driver, TurnInput, TurnResult } from './types.js';
 import { AdapterError, abortError } from './types.js';
 
-const DIRECTIVE = /\[mock:(?:say ([^\]]*)|(loop)|(slow)|(fail)|limit((?: [a-z]+=[^\s\]]+)*))\]/;
+const DIRECTIVE = /\[mock:(?:say ([^\]]*)|(loop)|(slow)|(fail)|limit((?: [a-z]+=[^\s\]]+)*)|(steps)(?: (\d{1,4}))?)\]/;
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -69,6 +69,11 @@ export class MockDriver implements Driver {
       }
       return { inputTokens: null, outputTokens: null };
     }
+    if (m?.[6]) {
+      await this.steps(input, m[7] ? Number(m[7]) : null);
+      input.onDelta('steps done');
+      return { inputTokens: null, outputTokens: null };
+    }
     let reply: string;
     if (m?.[1] !== undefined) reply = m[1];
     else if (m?.[2]) reply = `@${input.agentId === 'mock-a' ? 'mock-b' : 'mock-a'} [mock:loop]`;
@@ -78,5 +83,27 @@ export class MockDriver implements Driver {
       input.onDelta(part);
     }
     return { inputTokens: null, outputTokens: null };
+  }
+
+  /** [mock:steps] and [mock:steps N]; see docs/contract/activity.md. */
+  private async steps(input: TurnInput, reads: number | null): Promise<void> {
+    const send = (u: ActivityUpdate) => input.onActivity?.(u);
+    if (reads !== null) {
+      for (let i = 0; i < reads; i++) send({ key: `r${i}`, kind: 'read', status: 'done', path: `file-${i}.txt` });
+      return;
+    }
+    const sample: [ActivityUpdate, ActivityUpdate['status']][] = [
+      [{ key: 's1', kind: 'read', status: 'running', path: 'index.html' }, 'done'],
+      [{ key: 's2', kind: 'search', status: 'running', detail: 'color:' }, 'done'],
+      [{ key: 's3', kind: 'change', status: 'running', files: [{ path: 'style.css', change: 'changed' }] }, 'done'],
+      [{ key: 's4', kind: 'command', status: 'running', detail: 'npm test' }, 'done'],
+      [{ key: 's5', kind: 'command', status: 'running', detail: 'npm run lint' }, 'failed'],
+      [{ key: 's6', kind: 'command', status: 'running', detail: 'git push' }, 'refused'],
+    ];
+    for (const [step, end] of sample) {
+      send(step);
+      await sleep(this.chunkMs, input.signal);
+      send({ key: step.key, status: end });
+    }
   }
 }

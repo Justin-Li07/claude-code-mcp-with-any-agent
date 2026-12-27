@@ -10,7 +10,7 @@ afterEach(async () => {
 });
 
 function msg(id: string, text: string, kind: 'user' | 'agent' = 'agent'): Message {
-  return { id, roomId: 'r', author: { kind, id: kind === 'agent' ? 'mock-a' : null, name: kind === 'agent' ? 'Mock A' : 'You' }, text, status: 'complete', error: null, replyTo: null, createdAt: '' };
+  return { id, roomId: 'r', author: { kind, id: kind === 'agent' ? 'mock-a' : null, name: kind === 'agent' ? 'Mock A' : 'You' }, text, status: 'complete', error: null, replyTo: null, createdAt: '', files: [] };
 }
 
 const parts = (history: Message[], trigger: Message) => ({
