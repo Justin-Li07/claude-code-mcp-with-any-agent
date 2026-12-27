@@ -1,4 +1,4 @@
-// Types for files in the chat (docs/contract/activity.md, "Fields added for later slices").
+// Types for files in the chat (docs/contract/files.md).
 
 export interface RoomFile {
   id: string;
@@ -19,4 +19,12 @@ export interface RoomFile {
 }
 
 /** On the room's socket only. */
-export type FilesEvent = { type: 'file.updated'; file: RoomFile };
+export type FilesEvent =
+  | { type: 'file.updated'; file: RoomFile }
+  | { type: 'file.deleted'; fileId: string; roomId: string; messageId: string | null };
+
+/** An address that needs no sign-in: /media/<ticket>, for one file, read only. */
+export interface FileTicket {
+  url: string;
+  expiresAt: string;
+}
