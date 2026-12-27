@@ -104,7 +104,46 @@ export type HubEvent =
   | { type: 'approval.updated'; approval: Approval }
   | { type: 'note.updated'; note: Note }
   | { type: 'note.deleted'; roomId: string; noteId: string }
-  | { type: 'afk.updated'; session: AfkSession };
+  | { type: 'afk.updated'; session: AfkSession }
+  | { type: 'bot-commits.updated'; roomId: string; commits: BotCommit[] };
+
+/** A Grok Bot commit that is not merged, or that is in the room's folder without a review. All its text is the bot's. */
+export interface BotCommit {
+  roomId: string;
+  commit: string;
+  branch: string;
+  botId: string | null;
+  state: 'waiting' | 'reviewed' | 'conflict' | 'in_folder';
+  requestedBy: string | null;
+  reviewerId: string | null;
+  createdAt: string;
+  /** The first 200, those to review first at the top. */
+  files: BotCommitFile[];
+  totalFiles: number;
+  conflicts: string[];
+  problem: string | null;
+}
+
+export interface BotCommitFile {
+  path: string;
+  status: 'added' | 'modified' | 'deleted' | 'type_changed';
+  review: 'agent_config' | 'script' | 'package' | 'ci' | 'git_config' | null;
+}
+
+/** One page of a commit's file list, or of one file's diff. */
+export interface BotCommitPage {
+  commit: string;
+  branch: string;
+  page: number;
+  pages: number;
+  files?: BotCommitFile[];
+  totalFiles?: number;
+  file?: string;
+  status?: BotCommitFile['status'];
+  diff?: string;
+  binary?: boolean;
+  truncated?: boolean;
+}
 
 export interface Note {
   id: string;

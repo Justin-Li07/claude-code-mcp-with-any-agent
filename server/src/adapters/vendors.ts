@@ -44,6 +44,8 @@ abstract class VendorDriver implements Driver {
   abstract readonly provider: 'claude' | 'gemini' | 'grok' | 'gpt';
   abstract readonly label: string;
   protected launch: Launch | null = null;
+  /** Whether a run can be started without any tool that runs commands, for review turns. */
+  protected readonly canRunWithoutCommands: boolean = false;
   /** Default model when the agent has none set. */
   protected model: string | null = null;
   /** The hub's environment without any billing variable. Used for every CLI process. */
@@ -61,6 +63,7 @@ abstract class VendorDriver implements Driver {
   async run(input: TurnInput): Promise<TurnResult> {
     const launch = this.launch;
     if (!launch) throw new AdapterError(`${this.label} is not available`);
+    if (input.reviewTurn && !this.canRunWithoutCommands) throw new AdapterError(noReviewReason(this.label));
     const problem = await this.checkSignIn(launch, input.cwd);
     if (problem) throw new AdapterError(problem, true);
     // The turn token reaches the CLI only through its environment, for this run only.
@@ -86,6 +89,10 @@ abstract class VendorDriver implements Driver {
   }
 }
 
+/** Why a CLI without a documented way to turn its command tools off takes no review turn. */
+export const noReviewReason = (name: string) =>
+  `${name} has no documented way to turn its command tools off for one run, so it cannot review Grok Bot code. A Claude or GPT agent can`;
+
 /** A sign-in problem is "not signed in" only when no sign-in exists; any other problem is an error. */
 export function signInKind(problem: string): 'not_signed_in' | 'error' {
   return /\bis not signed in\b/.test(problem) || problem === GEMINI_CANNOT_TELL ? 'not_signed_in' : 'error';
@@ -107,9 +114,13 @@ export function claudeSignInProblem(code: number | null, stdout: string): string
   return 'Could not tell how Claude Code is signed in, so it is not used';
 }
 
+/** Claude Code's tools that run commands or code, or load something that can. Named only to deny them. */
+const CLAUDE_COMMAND_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'REPL', 'NotebookEdit', 'Skill', 'Agent', 'Task', 'Workflow'];
+
 export class ClaudeAdapter extends VendorDriver {
   readonly label = 'Claude';
   readonly provider = 'claude' as const;
+  protected override readonly canRunWithoutCommands = true;
 
   detect(): Promise<Detection> {
     return this.detectCli('claude', 'Claude Code', this.env.CLAUDE_MODEL || null);
@@ -125,7 +136,16 @@ export class ClaudeAdapter extends VendorDriver {
 
   protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
-    if (input.access === 'edit') {
+    const web = input.webAccess === false ? [] : ['WebSearch', 'WebFetch'];
+    if (input.reviewTurn) {
+      // The agent reads Grok Bot code nobody reviewed: no tool that runs commands or writes files
+      // exists in this run, whatever the owner's user settings allow. --restricted ignores every
+      // settings file, plugins and language servers, --strict-mcp-config leaves only the hub's
+      // server, and --tools names all there is. The command tools are denied by name too, which
+      // wins over any allow rule.
+      args.push('--permission-mode', 'dontAsk', '--restricted', '--strict-mcp-config');
+      args.push('--tools', ['Read', 'Grep', 'Glob', ...web].join(','), '--disallowedTools', ...CLAUDE_COMMAND_TOOLS);
+    } else if (input.access === 'edit') {
       // Edit access: acceptEdits auto-accepts file edits in the working folder; other tools keep
       // their normal checks.
       // Only the owner's user settings load. In -p mode Claude Code would otherwise trust the
@@ -137,7 +157,7 @@ export class ClaudeAdapter extends VendorDriver {
       // tools that run commands, and ignores the user's and project's settings files, so their
       // allow rules cannot widen it. --tools offers only reading tools (no Edit or Write), and
       // dontAsk refuses anything not allowed instead of waiting for a person.
-      const tools = ['Read', 'Grep', 'Glob', ...(input.webAccess === false ? [] : ['WebSearch', 'WebFetch'])];
+      const tools = ['Read', 'Grep', 'Glob', ...web];
       // --restricted still starts the servers in .mcp.json, so --strict-mcp-config leaves only the
       // hub's own server.
       args.push('--permission-mode', 'dontAsk', '--restricted', '--strict-mcp-config', '--tools', tools.join(','));
@@ -157,7 +177,7 @@ export class ClaudeAdapter extends VendorDriver {
     }
     // AFK mode: one exact Bash rule per allowed command. Claude Code matches `Bash(cmd)` against
     // that exact command only; `cmd:*` prefix rules are never used.
-    if (input.access === 'edit' && !input.reviewHold)
+    if (input.access === 'edit' && !input.reviewTurn)
       for (const c of input.allowedCommands ?? []) args.push('--allowedTools', `Bash(${c})`);
     if (model) args.push('--model', model);
     const out = new TextJoiner(input.onDelta);
@@ -550,9 +570,13 @@ export function codexUntrusted(cwd: string): string {
   return `projects={${[...dirs].map((d) => `${JSON.stringify(d)}={trust_level="untrusted"}`).join(',')}}`;
 }
 
+/** Codex features that run commands or start other programs; all are off in a review turn. */
+const CODEX_COMMAND_FEATURES = ['shell_tool', 'hooks', 'plugins', 'computer_use', 'browser_use'];
+
 export class GptAdapter extends VendorDriver {
   readonly label = 'GPT';
   readonly provider = 'gpt' as const;
+  protected override readonly canRunWithoutCommands = true;
 
   async detect(): Promise<Detection> {
     const d = await this.detectCli('codex', 'Codex CLI', this.env.CODEX_MODEL || null);
@@ -590,13 +614,21 @@ export class GptAdapter extends VendorDriver {
   protected async runCli(input: TurnInput, model: string | null, launch: Launch, env: Env): Promise<TurnResult> {
     // `codex exec` keeps its default read-only sandbox. `-` reads the prompt from stdin.
     // Read access keeps the default read-only sandbox; edit access uses workspace-write.
-    // AFK mode: until a local agent reviews merged Grok Bot code, Codex runs read-only there.
-    const write = input.access === 'edit' && !input.reviewHold;
+    // A review turn is read-only and goes without Codex's command tools (below): the read-only
+    // sandbox alone still runs commands.
+    const write = input.access === 'edit' && !input.reviewTurn;
     const args = ['exec', '--json', '--cd', input.cwd, '--sandbox', write ? 'workspace-write' : 'read-only'];
     // workspace-write also lets Codex write to the temp folders ($TMPDIR, which is %TEMP% on
     // Windows, and /tmp) by default. Edit access means the project folder only, so exclude them.
     if (write) {
       args.push('-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true');
+    }
+    if (input.reviewTurn) {
+      // `features.shell_tool` is Codex's documented switch for its command tools; an unknown name
+      // stops the run, so an older Codex fails closed. The owner's config.toml is not loaded: MCP
+      // servers it names are programs that run outside the sandbox. Only its model is kept.
+      args.push('--ignore-user-config', '--ignore-rules', ...CODEX_COMMAND_FEATURES.flatMap((f) => ['--disable', f]));
+      model ??= configuredCodexModel(this.env);
     }
     // Codex refuses to run outside a Git repository (or a folder it trusts). Rooms may use any
     // folder, so skip that check; the sandbox above is always set explicitly and stays on.

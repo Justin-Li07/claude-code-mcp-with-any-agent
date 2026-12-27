@@ -11,7 +11,7 @@ import { folderInUse } from './spawn.js';
 import { resolveMentions } from './mentions.js';
 import { buildPrompt } from './prompt.js';
 import type { SecretStore } from './secrets.js';
-import type { Access, AfkSession, Agent, AgentOption, Approval, ApprovalDiff, ApprovalStatus, Author, HubEvent, MemoryHit, Message, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
+import type { Access, AfkSession, Agent, AgentOption, Approval, ApprovalDiff, ApprovalStatus, Author, BotCommit, BotCommitFile, BotCommitPage, HubEvent, MemoryHit, Message, Note, Notice, Provider, Room, Task, TaskStatus, Team, Usage } from './types.js';
 import {
   buildHubReport,
   commandsField,
@@ -35,13 +35,14 @@ import {
   type AfkInternal,
   type ReportContext,
 } from './afk.js';
-import { cleanName, firstUnsafeChar, unsafeNameMessage } from './names.js';
+import { cleanName, firstUnsafeChar, showInvisible, unsafeNameMessage } from './names.js';
 import { noKeepAwake, type KeepAwake } from './awake.js';
 import { HubError } from './types.js';
 import { checkWebhookUrl } from './webhook-url.js';
 import type { TeamPromptInfo } from './prompt.js';
 import { teamRemote } from './teams/remote.js';
-import { changedFiles, commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, mergeBotBranch as mergeBotBranchGit, mergeLeftNothing, pushTeamCommit, headContains, redactCredentials, remoteBranchHasCommit, TeamSharingError } from './teams/sharing.js';
+import { botCommitDiff, botCommitFiles, commitTeamWorktree, currentRemoteUrl, diffAgainstRemote, fetchBotCommit, headContains, mergeBaseOf, mergeLeftNothing, mergeReviewedCommit, pushTeamCommit, reachableFrom, redactCredentials, remoteBranchHasCommit, TeamSharingError, type BotCommitRange, type MergedFile } from './teams/sharing.js';
+import { BotCommits, type UnreviewedCommit, type WaitingCommit } from './teams/bot-commits.js';
 import { createTeamWorktree, findTeamGitDirs, getTeamWorktreeStatus, inspectProject, isTeamWorktreeError, projectContains, removeTeamWorktree, sessionWork, teamHead, worktreeFingerprint, type TeamGitDirs } from './teams/worktrees.js';
 
 export const DEFAULT_TURN_LIMIT = 8;
@@ -55,7 +56,7 @@ const RECALL_NOTICE_MS = 10 * 60_000;
 const WEB_SWITCH_PROVIDERS = new Set<string>(['claude', 'gpt', 'mock']);
 
 /** Who is calling the MCP tools: the owner (owner key) or an agent during its turn. */
-export type Caller = { kind: 'owner' } | { kind: 'agent'; agentId: string; roomId: string };
+export type Caller = { kind: 'owner' } | { kind: 'agent'; agentId: string; roomId: string; /** Set in a review turn: the Grok Bot commit it reads. */ review?: string };
 const SEEDED = [
   { id: 'claude', name: 'Claude', provider: 'claude' },
   { id: 'gemini', name: 'Gemini', provider: 'gemini' },
@@ -135,6 +136,8 @@ interface QueuedTurn {
   agentId: string;
   triggerId: string;
   waiter?: Waiter;
+  /** A review turn: the Grok Bot commit it reads. */
+  review?: string;
 }
 
 interface RunningTurn {
@@ -143,8 +146,12 @@ interface RunningTurn {
   messageId: string | null;
   /** Set right before the agent starts: the folder it works in. */
   startedIn?: string;
-  /** Set when merge_bot_branch ended this turn; the system message that says so. */
-  endedForReview?: { noteId: string };
+  /** Set when a merge of Grok Bot code ended this turn; the system message that says so. */
+  endedForMerge?: { noteId: string };
+  /** The Grok Bot commit this turn reviews. */
+  review?: string;
+  /** A reviewed commit to merge when this turn ends. */
+  mergeAfter?: string;
   /** The room was stopped, or the turn cancelled some other way. */
   cancelled?: boolean;
   /** Settles when the turn is over and every program it started is gone. */
@@ -258,27 +265,14 @@ function helperNameField(v: unknown): string {
 /** A push under a standing approval whose session ended before it started sending. */
 class StandingEndedError extends Error {}
 
-/** Where the unreviewed Grok Bot commits are kept, in the meta table. */
-const UNREVIEWED_KEY = 'unreviewed_grokbot_commits';
+/** The text the owner's browser sends to accept Grok Bot code nobody reviewed. */
+const ACCEPT_TEXT = 'accept unreviewed code';
+/** Files of a Grok Bot commit in one list, and characters of a diff in one page. */
+const FILES_PAGE = 200;
+const DIFF_PAGE = 24_000;
 
-interface UnreviewedCommit {
-  commit: string;
-  /** The common Git folder of the project it was merged in. Any other clone is checked too. */
-  commonDir: string;
-  branch: string;
-  mergedBy: string;
-  roomId: string;
-  at: string;
-  /** The worktree's commit before and after the merge, to list its files again. */
-  before?: string;
-  after?: string;
-  /**
-   * Worktrees a merge of this commit was started in and not finished: they count as containing it.
-   * Written before Git changes a file, so a crash in between leaves the hold in place.
-   */
-  merging?: string[];
-  /** False until a first merge of it finished. Missing in older records: finished. */
-  merged?: boolean;
+function shownFile(f: MergedFile): BotCommitFile {
+  return { path: showInvisible(f.path), status: f.status, review: f.category };
 }
 
 /** A push whose result the hub could not confirm: the commit may or may not be on the remote. */
@@ -313,6 +307,8 @@ export class Hub extends EventEmitter {
   private readonly reservedAgentIds = new Set<string>();
   private readonly drivers: Partial<Record<Provider, Driver>>;
   private readonly dataDir: string;
+  /** Grok Bot commits waiting for a review or a merge, or found in a folder without one. */
+  private readonly bots: BotCommits;
   private readonly mockAgents: boolean;
   private gatewayEnabled: boolean;
   private gatewayOffReason: string;
@@ -320,7 +316,7 @@ export class Hub extends EventEmitter {
   private readonly turnLimit: number;
   private readonly locks = new TurnLocks();
   /** Turn tokens for /mcp, by token. Each lasts for one turn. */
-  private readonly turnCallers = new Map<string, { agentId: string; roomId: string }>();
+  private readonly turnCallers = new Map<string, { agentId: string; roomId: string; review?: string }>();
   private mcpUrl: string | null = null;
   private readonly runtimes = new Map<string, RoomRuntime>();
   private readonly detections = new Map<Provider, Detection>();
@@ -339,6 +335,7 @@ export class Hub extends EventEmitter {
     this.secrets = opts.secrets;
     this.drivers = opts.drivers;
     this.dataDir = opts.dataDir;
+    this.bots = new BotCommits(opts.store, opts.dataDir);
     this.mockAgents = opts.mockAgents;
     this.gatewayEnabled = opts.gatewayEnabled;
     this.gatewayOffReason =
@@ -374,6 +371,7 @@ export class Hub extends EventEmitter {
     }
     s.failInterruptedMessages('The server restarted');
     await this.recoverAfk();
+    this.bots.cleanUp();
     await Promise.all(s.listAgents().filter((a) => a.provider === 'grokbot').map((a) => this.refreshKeyState(a.id)));
     await this.detect();
     this.pushRecovery = this.recoverPushes().catch((e: Error) => console.error(`Push recovery: ${e.message}`));
@@ -604,6 +602,7 @@ export class Hub extends EventEmitter {
     const room = this.store.getRoom(roomId);
     if (!room?.team) return;
     this.store.updateRoom(roomId, { team: { ...room.team, ...patch } });
+    if (patch.status === 'finished' || patch.status === 'stopped') this.dropBotCommits(roomId, this.afkFor(roomId));
     this.emitRoom(roomId);
   }
 
@@ -937,6 +936,7 @@ export class Hub extends EventEmitter {
     try {
       pushUrl = await currentRemoteUrl(git, remoteName, !this.allowNonGitHubRemotes);
       commit = await commitTeamWorktree({ git, message, branch: teamBranch });
+      this.bots.trust('made', commit.commit);
     } catch (err) {
       if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
       throw err;
@@ -1060,8 +1060,12 @@ export class Hub extends EventEmitter {
     };
   }
 
-  /** merge_bot_branch: merges a Grok Bot's branch at the commit it named into the team branch. */
-  async mergeBotBranch(caller: Caller, body: Record<string, unknown>): Promise<{ merged: boolean; before: string; after: string; files: { path: string; status: string; review: string | null }[] }> {
+  /**
+   * merge_bot_branch: fetches a Grok Bot's commit into a store beside the project and asks a local
+   * agent to review it in a turn of its own. The hub merges it when that turn has recorded the
+   * review. For a commit already reviewed here, it merges when the calling turn ends.
+   */
+  async mergeBotBranch(caller: Caller, body: Record<string, unknown>): Promise<Record<string, unknown>> {
     const { room, git, remoteName, agentId } = await this.sharingTarget(caller, body.roomId);
     const branch = str(body.branch, 'branch', { max: 200 }).trim();
     const commit = str(body.commit, 'commit', { max: 64 }).trim().toLowerCase();
@@ -1070,85 +1074,210 @@ export class Hub extends EventEmitter {
     const afk = this.afkFor(room.id);
     if (afk?.publish === 'hold')
       throw new HubError(409, 'afk_hold', 'This AFK session holds publishing for the owner, so Grok Bots cannot deliver code now. They can still discuss and review');
-    const listed = (files: { path: string; status: string; category: string | null }[]) => files.map((f) => ({ path: f.path, status: f.status, review: f.category }));
-    // Already merged here and waiting for a review: the same call lists its files again, for the
-    // turn that carries on after the merge.
-    const waiting = (await this.unreviewedIn(git).catch(() => [])).find((u) => u.commit === commit);
-    if (waiting?.before && waiting.after)
-      return { merged: false, before: waiting.after, after: waiting.after, files: listed(await changedFiles(git, waiting.before, waiting.after)) };
+    const answer = (r: WaitingCommit) => ({
+      merged: false,
+      status: r.state,
+      commit: r.commit,
+      files: r.files,
+      totalFiles: r.totalFiles,
+      conflicts: r.conflicts,
+      reviewerId: r.reviewerId,
+    });
+    const known = this.bots.find(room.id, commit);
+    const rt = this.runtime(room.id);
+    if (known?.state === 'reviewed') {
+      if (rt.running?.agentId === agentId) rt.running.mergeAfter = commit;
+      return answer(known);
+    }
+    if (known?.state === 'waiting' && (rt.running?.review === commit || rt.queue.some((q) => q.review === commit))) return answer(known);
+    if (this.fetching.has(room.id)) throw new HubError(409, 'merge_running', 'Another merge_bot_branch call is running in this room. Try again after it');
+    this.fetching.add(room.id);
+    const store = this.bots.newStore();
+    let kept = false;
+    try {
+      const f = await fetchBotCommit({ git, remote: remoteName, branch, commit, store, requireGitHub: !this.allowNonGitHubRemotes });
+      if (!f) {
+        await this.commitInFolder(room, git, branch, commit, agentId, afk);
+        return { merged: true, status: 'merged', commit, files: [], totalFiles: 0, conflicts: [], reviewerId: null };
+      }
+      const now = this.store.getRoom(room.id);
+      if (this.shutDown || !now || teamEnded(now) || this.afkFor(room.id)?.id !== afk?.id)
+        throw new HubError(409, 'room_stopped', 'The team or session ended meanwhile. Nothing was merged');
+      // A newer commit of a branch replaces the older one that is not merged.
+      this.bots.remove((r) => r.roomId === room.id && (r.commit === commit || r.branch === branch));
+      const files = f.files.map(shownFile);
+      const rec: WaitingCommit = {
+        roomId: room.id,
+        commit,
+        branch,
+        requestedBy: agentId,
+        reviewerId: null,
+        createdAt: nowIso(),
+        state: f.conflicts.length ? 'conflict' : 'waiting',
+        git,
+        store,
+        from: f.from,
+        to: f.to,
+        files: files.slice(0, FILES_PAGE),
+        totalFiles: files.length,
+        conflicts: f.conflicts.slice(0, FILES_PAGE).map(showInvisible),
+        problem: null,
+      };
+      rec.reviewerId = rec.state === 'waiting' ? this.reviewerFor(now, agentId, known?.reviewerId ?? null) : null;
+      this.bots.save(rec);
+      kept = true;
+      this.emitBotCommits(room.id);
+      // Branch and file names come from the bot, so the system message gives only counts.
+      const count = `${files.length} changed file${files.length === 1 ? '' : 's'}`;
+      if (rec.state === 'conflict') {
+        this.postSystem(room.id, `The Grok Bot commit ${commit} conflicts with the branch here in ${f.conflicts.length} of ${count}. Nothing was merged. The bot has to push a new commit.`);
+        return answer(rec);
+      }
+      const first = files.filter((x) => x.review).length;
+      const note = this.postSystem(
+        room.id,
+        `The Grok Bot commit ${commit} waits for a review: ${count}${first ? `, ${first} of them to look at first` : ''}. It is not in the folder. ${cap(this.sysName(rec.reviewerId!))} gets a review turn next; the hub merges the commit only after that turn records a review.`,
+      );
+      this.enqueue(room.id, [{ agentId: rec.reviewerId!, triggerId: note.id, review: commit }]);
+      return answer(rec);
+    } catch (err) {
+      if (!(err instanceof TeamSharingError)) throw err;
+      this.afkGitProblem(room.id, err.code, 'fetch');
+      throw new HubError(409, err.code, err.message);
+    } finally {
+      this.fetching.delete(room.id);
+      if (!kept) this.bots.deleteStore(store);
+    }
+  }
+
+  /** Rooms where merge_bot_branch is fetching. */
+  private readonly fetching = new Set<string>();
+
+  /**
+   * merge_bot_branch named a commit the branch already contains. That is fine for the owner's own
+   * code, for reviewed code and for the hub's own commits. Otherwise somebody brought it in without
+   * a review, so no local agent works there until it is gone or the owner accepts it.
+   */
+  private async commitInFolder(room: Room, git: TeamGitDirs, branch: string, commit: string, agentId: string, afk: AfkInternal | null): Promise<void> {
+    if (!this.bots.unreviewed().some((u) => u.commit === commit)) {
+      if (this.bots.isMade(commit)) return;
+      const base = afk?.baseCommit ?? this.store.getTeamInternal(room.id)?.baseCommit;
+      if (await reachableFrom(git, commit, [...(base ? [base] : []), ...this.bots.reviewedCommits()])) return;
+      const before = base ? await mergeBaseOf(git, base, commit).catch(() => null) : null;
+      this.bots.addUnreviewed({ commit, commonDir: git.commonDir, branch, mergedBy: agentId, roomId: room.id, at: nowIso(), ...(before ? { before, after: commit } : {}) });
+    }
+    this.emitBotCommits(room.id);
+    this.postSystem(room.id, `The Grok Bot commit ${commit} is already in this room's folder, and nobody reviewed it. No local agent takes a turn here until it is gone from the folder or the owner accepts it.`);
+    // Turns that work there now, the calling one included, end after this answer.
+    const turns = this.turnsIn(folderKey(git.root));
+    setTimeout(() => turns.forEach((t) => t.abort.abort()), 0);
+    throw new HubError(409, 'unreviewed_in_folder', "This commit is already in the room's folder without a review. Run nothing there; the owner has to accept it or remove it");
+  }
+
+  /**
+   * Who reviews a commit: an agent in the room that can use the hub's tools, is available and did
+   * not ask for the merge; one that has not tried this commit before, if there is one. Alone, the
+   * agent that asked reviews it, in a turn of its own.
+   */
+  private reviewerFor(room: Room, askedBy: string, last: string | null): string {
+    const can = room.agentIds.filter((id) => {
+      const a = this.record(id);
+      return !!a && id !== askedBy && this.canDrive(id) && !this.unavailableReason(a) && !this.afkResting(room.id, id);
+    });
+    return can.find((id) => id !== last) ?? can[0] ?? askedBy;
+  }
+
+  /** Merges a reviewed commit, with no other local turn in its folder. Returns the message that says how it went. */
+  private async mergeReviewed(rec: WaitingCommit, self: RunningTurn): Promise<Message | null> {
+    const { roomId, commit, git } = rec;
+    const gone = () => this.shutDown || !this.store.getRoom(roomId) || !this.bots.find(roomId, commit);
     let open: () => void = () => {};
     const gate: MergeGate = { folder: folderKey(git.root), over: new Promise((r) => (open = r)) };
-    let ended: RunningTurn[] = [];
-    let recorded = false;
-    const pending = { roomId: room.id, mergedBy: agentId, branch, commit, at: nowIso() };
     try {
-      const r = await mergeBotBranchGit({
+      if ([...this.merges].some((m) => overlaps(m.folder, gate.folder))) throw new HubError(409, 'merge_running', 'Another merge into this worktree is running');
+      // From here no turn starts in this worktree until the merge is over.
+      this.merges.add(gate);
+      const r = await mergeReviewedCommit({
         git,
-        remote: remoteName,
-        branch,
+        branch: rec.branch,
         commit,
-        requireGitHub: !this.allowNonGitHubRemotes,
-        // Everything is fetched and checked. From here until the merge is recorded, no turn starts
-        // in this worktree, and the turns in it, this one included, are ended and gone first.
+        store: rec.store,
         beforeMerge: async () => {
-          if ([...this.merges].some((m) => overlaps(m.folder, gate.folder))) throw new HubError(409, 'merge_running', 'Another merge into this worktree is running. Try again after it');
-          this.merges.add(gate);
-          this.mergeCount++;
-          ended = this.turnsIn(gate.folder);
-          await this.endTurnsForMerge(ended, git.root);
-          if (this.shutDown || !this.store.getRoom(room.id) || ended.some((t) => t.cancelled) || (afk && afk.status !== 'running'))
-            throw new HubError(409, 'room_stopped', 'The room was stopped before the merge. Nothing was merged');
-        },
-        // Until a local agent reviews this code, every turn whose worktree contains this commit, in
-        // any room or team, is held. The commit is tracked, not the room, and it is recorded before
-        // Git changes a file, so a crash or a failed step after the merge cannot lose it.
-        merging: () => {
-          this.mergeStarted({ commit, commonDir: git.commonDir, branch, mergedBy: agentId, roomId: room.id, at: pending.at }, git.root);
-          recorded = true;
-          if (afk?.status === 'running') {
-            afk.pendingReviews.push(pending);
-            this.saveAfk(afk);
-          }
+          await this.endTurnsForMerge(this.turnsIn(gate.folder), git.root);
+          if (gone() || self.cancelled) throw new HubError(409, 'room_stopped', 'The room was stopped before the merge');
         },
       });
-      if (r.merged) this.mergeFinished(commit, git.root, r.before, r.after);
-      const files = listed(r.files);
-      const review = files.filter((f) => f.review);
-      // Branch and file names come from the bot, so the system message gives only counts.
-      const lines = [
-        `Merged a Grok Bot branch at commit ${commit} into the branch of ${room.team ? `team ${room.id}` : 'this AFK session'}: ${files.length} changed file${files.length === 1 ? '' : 's'}. This code is untrusted; the hub did not run it.`,
-      ];
-      if (review.length) lines.push(`${review.length} of them need review before anything is run.`);
-      if (r.merged) lines.push('To list the files, call merge_bot_branch again with the same branch and commit. After reviewing them, a local agent calls record_review.');
-      this.postSystem(room.id, lines.join('\n'));
-      return { merged: r.merged, before: r.before, after: r.after, files };
+      if (this.shutDown) return null;
+      this.bots.trust('made', r.after);
+      this.bots.remove((x) => x.roomId === roomId && x.commit === commit);
+      if (!this.store.getRoom(roomId)) return null;
+      this.emitBotCommits(roomId);
+      return this.postSystem(roomId, `Merged the reviewed Grok Bot commit ${commit} into the branch here: ${rec.totalFiles} changed file${rec.totalFiles === 1 ? '' : 's'}. The hub did not run any of it.`);
     } catch (err) {
-      const e = err instanceof TeamSharingError ? new HubError(409, err.code, err.message) : err;
-      if (err instanceof TeamSharingError) this.afkGitProblem(room.id, err.code, 'fetch');
-      // The record goes only when Git shows that nothing of the merge is left. After a timeout Git
-      // may still be stopping, so it stays then.
-      const clean = recorded && !(err instanceof TeamSharingError && err.code === 'timeout') && !this.shutDown && (await mergeLeftNothing(git, commit));
-      if (clean && !this.shutDown) {
-        this.mergeUndone(commit, git.root);
-        if (afk) {
-          afk.pendingReviews = afk.pendingReviews.filter((p) => p !== pending);
-          this.saveAfk(afk);
-        }
-      }
-      // The turn that asked is over, so the room hears why. Only the hub's own code, no bot text.
-      if (ended.length && !this.shutDown && this.store.getRoom(room.id))
-        this.postSystem(room.id, `The Grok Bot branch at commit ${commit} ${recorded && !clean ? 'may be merged only in part' : 'was not merged'} (${e instanceof HubError ? e.code : 'internal_error'}).${recorded && !clean ? ' Its worktree needs a review with record_review before anything is run there.' : ''}`);
-      throw e;
+      if (gone()) return null;
+      const code = err instanceof HubError || err instanceof TeamSharingError ? err.code : 'merge_failed';
+      if (code === 'merge_failed') console.error(`Merge of ${commit}: ${(err as Error).message}`);
+      this.bots.save({ ...rec, problem: code });
+      this.emitBotCommits(roomId);
+      return this.postSystem(roomId, `The reviewed Grok Bot commit ${commit} was not merged (${code}). Calling merge_bot_branch again with the same branch and commit merges it after that turn, without another review.`);
     } finally {
       this.merges.delete(gate);
       open();
     }
   }
 
+  /**
+   * At the end of a turn, before the room's next one: merges the commit whose review it recorded, or
+   * that it asked to merge again. Then the agent that asked for the merge continues, if nothing else
+   * is queued.
+   */
+  private async botCommitsAfterTurn(roomId: string, turn: QueuedTurn, running: RunningTurn, afk: AfkInternal | null): Promise<void> {
+    const commit = turn.review ?? running.mergeAfter;
+    if (!commit || running.cancelled || this.shutDown) return;
+    const rec = this.bots.find(roomId, commit);
+    if (!rec) return;
+    // This turn's program is gone, so the merge does not have to end it.
+    running.startedIn = undefined;
+    let note: Message | null = null;
+    if (rec.state === 'reviewed') note = await this.mergeReviewed(rec, running);
+    else if (turn.review && !running.endedForMerge)
+      note = this.postSystem(roomId, `The review turn for the Grok Bot commit ${commit} ended without record_review, so nothing was merged. Calling merge_bot_branch again with the same branch and commit asks for another review.`);
+    if (note && !running.cancelled && this.afkFor(roomId)?.id === afk?.id) this.continueAsker(roomId, rec, note.id);
+  }
+
+  /** Gives the agent that asked for a merge the next turn, if nothing is queued. */
+  private continueAsker(roomId: string, rec: WaitingCommit, triggerId: string): void {
+    const room = this.store.getRoom(roomId);
+    const rt = this.runtime(roomId);
+    if (!room || room.paused || teamEnded(room) || rt.queue.length || !room.agentIds.includes(rec.requestedBy) || this.afkResting(roomId, rec.requestedBy)) return;
+    rt.queue.push({ agentId: rec.requestedBy, triggerId });
+  }
+
+  /** Review turns that were dropped because the reviewer rests: the agent that asked can ask again. */
+  private reviewsDropped(roomId: string, dropped: QueuedTurn[]): void {
+    for (const q of dropped) {
+      const rec = q.review ? this.bots.find(roomId, q.review) : undefined;
+      if (!rec) continue;
+      const note = this.postSystem(roomId, `The Grok Bot commit ${rec.commit} still waits for a review. Calling merge_bot_branch again with the same branch and commit asks another agent.`);
+      this.continueAsker(roomId, rec, note.id);
+    }
+  }
+
+  /** Commits not merged when their team or session ends are dropped; the session's report lists them. */
+  private dropBotCommits(roomId: string, s: AfkInternal | null): void {
+    const gone = this.bots.remove((r) => r.roomId === roomId);
+    if (!gone.length) return;
+    if (s) for (const r of gone) this.notMerged(s, r);
+    this.emitBotCommits(roomId);
+  }
+
+  private notMerged(s: AfkInternal, r: WaitingCommit): void {
+    if (!s.pendingReviews.some((p) => p.commit === r.commit && p.roomId === r.roomId))
+      s.pendingReviews.push({ roomId: r.roomId, mergedBy: r.requestedBy, branch: r.branch, commit: r.commit, at: r.createdAt, state: r.state });
+  }
+
   /** Merges of Grok Bot code running now. No turn starts in their worktrees until they are over. */
   private readonly merges = new Set<MergeGate>();
-  /** Goes up with every merge, so a turn can tell that one ran while it was waiting. */
-  private mergeCount = 0;
   /** How long a merge waits for ended turns and their programs to be gone. */
   private mergeWaitMs = 30_000;
 
@@ -1160,7 +1289,7 @@ export class Hub extends EventEmitter {
   }
 
   /**
-   * Ends the turns before a merge writes unreviewed code where their programs work, and waits until
+   * Ends the turns before a merge changes files where their programs work, and waits until
    * those programs are gone. Throws if they do not go; then nothing may be merged.
    */
   private async endTurnsForMerge(turns: RunningTurn[], root: string): Promise<void> {
@@ -1170,9 +1299,9 @@ export class Hub extends EventEmitter {
       if (!t.abort.signal.aborted) {
         const note = this.postSystem(
           roomId,
-          `${cap(this.sysName(t.agentId))}'s turn was ended here, because a Grok Bot branch is being merged and nothing may run in its worktree meanwhile. The same agent gets a new turn after the merge; until a local agent calls record_review it gets no allowed commands.`,
+          `${cap(this.sysName(t.agentId))}'s turn was ended here, because a reviewed Grok Bot commit is being merged and nothing may run in its worktree meanwhile. The same agent gets a new turn after the merge.`,
         );
-        t.endedForReview = { noteId: note.id };
+        t.endedForMerge = { noteId: note.id };
       }
       t.abort.abort();
     }
@@ -1408,6 +1537,7 @@ export class Hub extends EventEmitter {
       tasks: rooms.map((r) => (this.store.getRoom(r) ? this.store.listTasks(r) : [])),
       teams: s.teamIds.map((r) => this.store.getRoom(r)?.team?.status ?? 'deleted'),
       approvals: this.store.listApprovals(null).filter((a) => rooms.includes(a.roomId)).map((a) => [a.id, a.status]),
+      botCommits: this.bots.waiting().filter((r) => rooms.includes(r.roomId)).map((r) => [r.commit, r.state]),
     });
   }
 
@@ -1452,8 +1582,10 @@ export class Hub extends EventEmitter {
     for (const r of this.afkRooms(s)) {
       const rt = this.runtimes.get(r);
       if (!rt || !rt.queue.some((q) => q.agentId === agentId)) continue;
-      this.dropQueued(rt, (q) => q.agentId === agentId, 'The agent is resting at its usage limit');
+      const dropped = rt.queue.filter((q) => q.agentId === agentId);
+      this.dropQueued(rt, (q) => dropped.includes(q), 'The agent is resting at its usage limit');
       this.postSystem(r, `${name} reached its usage limit, so its queued turns were dropped.`);
+      this.reviewsDropped(r, dropped);
     }
     let timers = this.afkTimers.get(s.id);
     if (!timers) this.afkTimers.set(s.id, (timers = new Map()));
@@ -1574,6 +1706,9 @@ export class Hub extends EventEmitter {
     const rt = this.runtimes.get(s.roomId);
     if (rt) this.dropQueued(rt, () => true, 'The AFK session ended');
     if (this.store.getRoom(s.roomId)) this.store.setStreak(s.roomId, 0);
+    this.dropBotCommits(s.roomId, s);
+    // Teams of a finished session go on; what waits there is still listed.
+    for (const id of s.teamIds) for (const r of this.bots.waiting(id)) this.notMerged(s, r);
     s.hubReport = buildHubReport(s, await this.afkReportContext(s));
     this.saveAfk(s);
     if (this.store.getRoom(s.roomId)) {
@@ -1645,45 +1780,7 @@ export class Hub extends EventEmitter {
     return note;
   }
 
-  // Unreviewed Grok Bot commits ---------------------------------------------------------------
-
-  /** Grok Bot commits merged by merge_bot_branch and not yet reviewed, kept across restarts. */
-  private unreviewed(): UnreviewedCommit[] {
-    try {
-      const v = JSON.parse(this.store.getMeta(UNREVIEWED_KEY) ?? '[]') as UnreviewedCommit[];
-      return Array.isArray(v) ? v : [];
-    } catch {
-      return [];
-    }
-  }
-
-  private saveUnreviewed(list: UnreviewedCommit[]): void {
-    this.store.setMeta(UNREVIEWED_KEY, JSON.stringify(list));
-  }
-
-  /** Records a commit right before Git merges it into the worktree `root`. */
-  private mergeStarted(u: UnreviewedCommit, root: string): void {
-    const list = this.unreviewed();
-    const old = list.find((x) => x.commit === u.commit);
-    if (old) {
-      old.merged ??= true;
-      old.merging = [...(old.merging ?? []), root];
-    } else list.push({ ...u, merged: false, merging: [root] });
-    this.saveUnreviewed(list);
-  }
-
-  private mergeFinished(commit: string, root: string, before: string, after: string): void {
-    const list = this.unreviewed();
-    for (const x of list) if (x.commit === commit) Object.assign(x, { merged: true, before, after, merging: (x.merging ?? []).filter((r) => r !== root) });
-    this.saveUnreviewed(list);
-  }
-
-  /** The merge into `root` failed and left nothing. Another worktree's record of the commit stays. */
-  private mergeUndone(commit: string, root: string): void {
-    const list = this.unreviewed();
-    for (const x of list) if (x.commit === commit) x.merging = (x.merging ?? []).filter((r) => r !== root);
-    this.saveUnreviewed(list.filter((x) => x.commit !== commit || x.merged !== false || x.merging!.length > 0));
-  }
+  // Grok Bot code: what waits, and what is in a folder without a review ------------------------
 
   /** The worktree a room's turns run in: an AFK session's, or a team's. */
   private async worktreeOf(room: Room): Promise<TeamGitDirs | null> {
@@ -1694,68 +1791,206 @@ export class Hub extends EventEmitter {
     return null;
   }
 
-  /** The unreviewed commits a worktree's HEAD contains, or that a merge there began to bring in. Throws if that cannot be read. */
-  private async unreviewedIn(git: TeamGitDirs): Promise<UnreviewedCommit[]> {
-    const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-    // Every recorded commit, whatever repository it was merged in: a second clone may hold it too.
-    const list = this.unreviewed();
-    if (!list.length) return [];
-    const found = new Set(await headContains(git, list.map((u) => u.commit)));
-    return list.filter((u) => found.has(u.commit) || u.merging?.some((r) => same(r, git.root)));
-  }
-
-  /** The unreviewed commits in the folder a room's turns work in. Throws if that cannot be read. */
+  /**
+   * The unreviewed Grok Bot commits in the folder a room's turns work in: in its HEAD, or in a merge
+   * there that is not finished. Every recorded commit counts, whatever clone it was found in. Throws
+   * if that cannot be read.
+   */
   private async unreviewedFor(room: Room): Promise<UnreviewedCommit[]> {
+    const list = this.bots.unreviewed();
+    if (!list.length) return [];
     const git = await this.worktreeOf(room);
-    if (git) return this.unreviewedIn(git);
-    // The owner's own checkout, which may contain a team's or a session's branch by now.
-    if (!room.projectPath) return [];
-    const list = this.unreviewed();
-    const found = new Set(await projectContains(room.projectPath, list.map((u) => u.commit)));
+    if (!git) {
+      // The owner's own checkout, which may contain a team's or a session's branch by now.
+      if (!room.projectPath) return [];
+      const found = new Set(await projectContains(room.projectPath, list.map((u) => u.commit)));
+      return list.filter((u) => found.has(u.commit));
+    }
+    const found = new Set(await headContains(git, list.map((u) => u.commit)));
+    const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+    // An earlier version of the hub was stopped inside a merge here: files of it may be left.
+    for (const u of list) if (!found.has(u.commit) && u.merging?.some((r) => same(r, git.root)) && !(await mergeLeftNothing(git, u.commit))) found.add(u.commit);
     return list.filter((u) => found.has(u.commit));
   }
 
-  /**
-   * Whether a turn in this room must go without allowed commands and with Codex read-only, during
-   * an AFK session or not. Held when it cannot be told.
-   */
-  private async reviewHoldFor(room: Room): Promise<boolean> {
-    if (!this.unreviewed().length) return false;
+  /** Why no local agent may take a turn in this room, or null. */
+  private async unreviewedProblem(room: Room): Promise<string | null> {
+    if (!this.bots.unreviewed().length) return null;
+    const ends = 'Local agents take turns here again when it is gone from the folder, or when the owner accepts it in the room';
     try {
-      return (await this.unreviewedFor(room)).length > 0;
-    } catch {
-      return true;
+      const found = await this.unreviewedFor(room);
+      if (!found.length) return null;
+      return `This room's folder contains Grok Bot code that nobody reviewed (commit ${found.map((u) => u.commit.slice(0, 12)).join(', ')}), so no local agent works here. ${ends}`;
+    } catch (err) {
+      return `The hub could not tell whether this room's folder contains Grok Bot code that nobody reviewed, so no local agent works here: ${(err as Error).message}`;
     }
   }
 
-  /** MCP record_review: a local agent reviewed the Grok Bot code in this room's folder, during a session or after it. */
-  async recordReview(caller: Caller, body: Record<string, unknown>): Promise<{ ok: true; commits: string[] }> {
-    if (caller.kind !== 'agent') throw new HubError(403, 'not_an_agent', 'Only agents taking a turn can record a review');
-    const roomId = this.agentRoom(caller, body.roomId);
-    const { agentId } = caller;
-    const s = this.afkFor(roomId);
-    const a = this.record(agentId);
-    if (!a || a.provider === 'grokbot') throw new HubError(403, 'not_a_local_agent', 'Only a local agent, not a Grok Bot, can record a review');
+  /** The commit a review turn reads. */
+  private underReview(caller: Caller): WaitingCommit {
+    if (caller.kind !== 'agent') throw new HubError(403, 'not_an_agent', 'Only an agent in a review turn can use this tool');
+    const rec = caller.review ? this.bots.find(caller.roomId, caller.review) : undefined;
+    if (!rec || rec.state === 'conflict') throw new HubError(409, 'not_in_review', 'This tool works only in a review turn, which the hub starts after merge_bot_branch, and only while that commit waits');
+    return rec;
+  }
+
+  /** MCP review_diff: the files of the commit under review, or the diff of one, in pages. */
+  async reviewDiff(caller: Caller, body: Record<string, unknown>): Promise<BotCommitPage> {
+    const rec = this.underReview(caller);
+    return this.botCommitPage(rec, rec, body.file ?? null, body.page ?? null);
+  }
+
+  /** MCP record_review: the review turn's agent read the commit and found it safe to merge. */
+  recordReview(caller: Caller, body: Record<string, unknown>): { ok: true; commit: string; merge: 'after_this_turn' } {
+    const rec = this.underReview(caller);
+    const { roomId, agentId } = caller as Extract<Caller, { kind: 'agent' }>;
+    if (typeof body.commit !== 'string' || body.commit.trim().toLowerCase() !== rec.commit)
+      throw new HubError(400, 'invalid_request', `commit must be the full hash of the commit under review, ${rec.commit}`);
     const summary = textField(body.summary, 'summary', MAX_REVIEW);
-    // The review covers exactly the unreviewed Grok Bot commits this room's worktree contains now.
-    const room = this.mustRoom(roomId);
-    const covered = await this.unreviewedFor(room).catch(() => null);
-    if (covered === null) throw new HubError(409, 'review_unknown', "The hub could not read this room's folder, so it cannot tell which Grok Bot commits it contains. Nothing was recorded");
-    if (!covered.length) throw new HubError(409, 'no_review_needed', "This room's folder contains no Grok Bot code waiting for a review");
-    const commits = new Set(covered.map((u) => u.commit));
-    this.saveUnreviewed(this.unreviewed().filter((u) => !commits.has(u.commit)));
-    const at = nowIso();
-    for (const u of covered) s?.reviews.push({ roomId, agentId, branch: u.branch, commit: u.commit, summary, at });
-    for (const other of this.afkRunning.values()) {
-      other.pendingReviews = other.pendingReviews.filter((p) => !commits.has(p.commit));
-      if (other !== s) this.saveAfk(other);
+    const done = { ok: true, commit: rec.commit, merge: 'after_this_turn' } as const;
+    if (rec.state === 'reviewed') return done;
+    this.bots.save({ ...rec, state: 'reviewed', reviewerId: agentId, problem: null });
+    this.bots.trust('reviewed', rec.commit);
+    const s = this.afkFor(roomId);
+    if (s) {
+      s.reviews.push({ roomId, agentId, branch: rec.branch, commit: rec.commit, summary, at: nowIso() });
+      this.saveAfk(s);
     }
-    if (s) this.saveAfk(s);
-    this.postSystem(
+    // The review is the agent's text, so it is never posted as a system message; its mentions start no turns.
+    this.insert(roomId, { kind: 'agent', id: agentId, name: this.record(agentId)?.name ?? agentId }, `Review of the Grok Bot commit ${rec.commit}:\n\n${summary}`, null);
+    this.emitBotCommits(roomId);
+    return done;
+  }
+
+  /** One page of a commit's files, or of the diff of the file shown as `file`. */
+  private async botCommitPage(range: BotCommitRange, c: { commit: string; branch: string }, file: unknown, pageArg: unknown): Promise<BotCommitPage> {
+    const page = pageArg === null ? 1 : Number(pageArg);
+    if (file !== null && typeof file !== 'string') throw new HubError(400, 'invalid_request', 'file must be a path from the list');
+    const head = { commit: c.commit, branch: showInvisible(c.branch), page };
+    const check = (pages: number) => {
+      if (!Number.isInteger(page) || page < 1 || page > pages) throw new HubError(400, 'invalid_request', `page must be 1 to ${pages}`);
+      return pages;
+    };
+    try {
+      const all = await botCommitFiles(range);
+      if (file === null) {
+        const pages = check(Math.max(1, Math.ceil(all.length / FILES_PAGE)));
+        return { ...head, pages, files: all.slice((page - 1) * FILES_PAGE, page * FILES_PAGE).map(shownFile), totalFiles: all.length };
+      }
+      // Two paths can look the same once written out; then both are shown.
+      const named = all.filter((f) => showInvisible(f.path) === file);
+      if (!named.length) throw new HubError(404, 'not_found', 'This commit changes no such file. Use a path from the list');
+      const parts = [];
+      for (const f of named) parts.push(await botCommitDiff(range, f.path));
+      const text = parts.map((p) => p.text).join('\n');
+      const pages = check(Math.max(1, Math.ceil(text.length / DIFF_PAGE)));
+      return {
+        ...head,
+        pages,
+        file,
+        status: named[0]!.status,
+        diff: text.slice((page - 1) * DIFF_PAGE, page * DIFF_PAGE),
+        binary: parts.some((p) => p.binary),
+        truncated: parts.some((p) => p.truncated),
+      };
+    } catch (err) {
+      if (err instanceof TeamSharingError) throw new HubError(409, err.code, err.message);
+      throw err;
+    }
+  }
+
+  /** The unreviewed commits in a room's folder; all of them if the hub cannot tell, so the owner can still accept one. */
+  private async inFolder(room: Room): Promise<UnreviewedCommit[]> {
+    return this.unreviewedFor(room).catch(() => this.bots.unreviewed());
+  }
+
+  private unreviewedRange(u: UnreviewedCommit): BotCommitRange {
+    if (!u.before || !u.after) throw new TeamSharingError('diff_unavailable', 'Git cannot tell what this commit changed here.');
+    return { git: { root: u.commonDir, gitDir: u.commonDir, commonDir: u.commonDir }, store: null, from: u.before, to: u.after };
+  }
+
+  /** GET /api/rooms/:id/bot-commits. */
+  async botCommits(roomId: string): Promise<BotCommit[]> {
+    const room = this.mustRoom(roomId);
+    const botId = (branch: string) => {
+      const id = branch.split('/')[1] ?? '';
+      return this.record(id)?.provider === 'grokbot' ? id : null;
+    };
+    const out: BotCommit[] = this.bots.waiting(roomId).map((r) => ({
       roomId,
-      `${cap(this.sysName(a.id))} recorded a review of ${covered.length === 1 ? 'the Grok Bot commit' : `${covered.length} Grok Bot commits`} in this room's folder (${covered.map((u) => u.commit.slice(0, 12)).join(', ')}). ${s ? "The session's allowed commands apply" : "Codex's write access applies"} again from the next turn wherever no other unreviewed Grok Bot commit remains.`,
-    );
-    return { ok: true, commits: [...commits] };
+      commit: r.commit,
+      branch: showInvisible(r.branch),
+      botId: botId(r.branch),
+      state: r.state,
+      requestedBy: r.requestedBy,
+      reviewerId: r.reviewerId,
+      createdAt: r.createdAt,
+      files: r.files,
+      totalFiles: r.totalFiles,
+      conflicts: r.conflicts,
+      problem: r.problem,
+    }));
+    for (const u of await this.inFolder(room)) {
+      const files = await Promise.resolve()
+        .then(() => botCommitFiles(this.unreviewedRange(u)))
+        .catch(() => []);
+      out.push({
+        roomId,
+        commit: u.commit,
+        branch: showInvisible(u.branch),
+        botId: botId(u.branch),
+        state: 'in_folder',
+        requestedBy: u.mergedBy,
+        reviewerId: null,
+        createdAt: u.at,
+        files: files.slice(0, FILES_PAGE).map(shownFile),
+        totalFiles: files.length,
+        conflicts: [],
+        problem: null,
+      });
+    }
+    return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  /** GET /api/rooms/:id/bot-commits/:commit/diff. */
+  async botCommitDiff(roomId: string, commit: string, file: string | null, page: string | null): Promise<BotCommitPage> {
+    const room = this.mustRoom(roomId);
+    const rec = this.bots.find(roomId, commit);
+    if (rec) return this.botCommitPage(rec, rec, file, page);
+    const u = (await this.inFolder(room)).find((x) => x.commit === commit);
+    if (!u) throw new HubError(404, 'not_found', 'No such Grok Bot commit in this room');
+    let range: BotCommitRange;
+    try {
+      range = this.unreviewedRange(u);
+    } catch (err) {
+      throw new HubError(409, 'diff_unavailable', (err as Error).message);
+    }
+    return this.botCommitPage(range, u, file, page);
+  }
+
+  /** POST /api/rooms/:id/bot-commits/accept: the owner lets agents work with a commit nobody reviewed. */
+  async acceptBotCommit(roomId: string, body: Record<string, unknown>): Promise<void> {
+    const room = this.mustRoom(roomId);
+    if (typeof body.commit !== 'string' || !/^[0-9a-f]{40}$/.test(body.commit) || body.confirm !== ACCEPT_TEXT)
+      throw new HubError(400, 'confirmation_needed', `Send the full commit hash and confirm: "${ACCEPT_TEXT}"`);
+    const { commit } = body;
+    if (!(await this.inFolder(room)).some((u) => u.commit === commit)) throw new HubError(409, 'not_in_folder', "This commit is not an unreviewed one in the room's folder");
+    this.bots.trust('reviewed', commit);
+    this.postSystem(roomId, `The owner accepted the Grok Bot commit ${commit}, which nobody reviewed. Agents may work with it and run it.`);
+    for (const r of this.store.listRooms()) if (r.projectPath) this.emitBotCommits(r.id);
+  }
+
+  private botEvents: Promise<void> = Promise.resolve();
+
+  /** Announces a room's list, in the order of the changes. */
+  private emitBotCommits(roomId: string): void {
+    this.botEvents = this.botEvents
+      .then(async () => {
+        if (this.shutDown) return;
+        const commits = await this.botCommits(roomId);
+        if (!this.shutDown) this.emitEvent({ type: 'bot-commits.updated', roomId, commits }, roomId);
+      })
+      .catch(() => {}); // the room is gone
   }
 
   /** DELETE /api/rooms/:id/lessons. */
@@ -1789,9 +2024,9 @@ export class Hub extends EventEmitter {
   }
 
   /** A random token that lets an agent use the MCP tools as itself, for one turn. */
-  issueTurnToken(agentId: string, roomId: string): string {
+  issueTurnToken(agentId: string, roomId: string, review?: string): string {
     const token = randomBytes(32).toString('base64url');
-    this.turnCallers.set(token, { agentId, roomId });
+    this.turnCallers.set(token, review ? { agentId, roomId, review } : { agentId, roomId });
     return token;
   }
 
@@ -2424,6 +2659,7 @@ export class Hub extends EventEmitter {
     if (room.team) await this.removeTeamParts(room);
     this.stopRoom(id);
     this.runtimes.delete(id);
+    this.bots.remove((r) => r.roomId === id);
     this.store.deleteRoom(id);
     if (!room.projectPath) {
       try {
@@ -2731,6 +2967,7 @@ export class Hub extends EventEmitter {
     if (resting.length) {
       this.dropQueued(rt, (q) => resting.includes(q), 'The agent is resting at its usage limit');
       for (const id of new Set(resting.map((q) => q.agentId))) this.postSystem(roomId, `${cap(this.sysName(id))} is resting at its usage limit, so its turn was dropped.`);
+      this.reviewsDropped(roomId, resting);
       if (!rt.queue.length) return;
     }
     // The 8-turn pause does not apply in an AFK session's room.
@@ -2745,7 +2982,7 @@ export class Hub extends EventEmitter {
       return;
     }
     const next = rt.queue.shift()!;
-    const running: RunningTurn = { agentId: next.agentId, abort: new AbortController(), messageId: null };
+    const running: RunningTurn = { agentId: next.agentId, abort: new AbortController(), messageId: null, review: next.review };
     rt.running = running;
     running.over = this.runTurn(room, next, running).finally(() => {
       if (rt.running === running) rt.running = null;
@@ -2792,40 +3029,39 @@ export class Hub extends EventEmitter {
       const author: Author = { kind: 'agent', id: agent.id, name: agent.name };
       const unavailable = this.unavailableReason(agent);
       const webProblem = unavailable ? null : this.webAccessProblem(current, agent);
-      const reason = unavailable ?? webProblem;
-      if (reason) {
+      const refuse = async (reason: string, why: string) => {
         const failed = this.insert(room.id, author, '', trigger.id, 'failed', reason);
         turn.waiter?.onStart(failed);
         this.addUsage(room.id, agent.id, { inputTokens: null, outputTokens: null });
         turn.waiter?.onEnd(failed);
+        await this.botCommitsAfterTurn(room.id, turn, running, afk);
         await this.afkAfterTurn(room.id, agent.id, turn, failed).catch((e: Error) => console.error(`AFK: ${e.message}`));
         // A working team is never left idle: the lead hears why the member could not answer.
         if (!turn.waiter && current.team?.status === 'working' && !current.paused) {
-          const why = webProblem ? 'web research is off in this room and the hub cannot turn off its own web search' : this.unavailableCategory(agent);
           const note = this.postSystem(room.id, `${cap(this.sysName(agent.id))} could not answer: ${why}. The full reason is on its failed message.`);
           this.teamIdleCheck(room.id, agent.id, note.id, `Paused: the lead, ${this.sysName(agent.id)}, could not answer (${why}). Post a message here to continue.`);
         }
-        return;
-      }
+      };
       // AFK mode: the session this turn belongs to, its allowed commands and lessons.
-      let afk: AfkInternal | null;
-      let reviewHold: boolean;
+      let afk = this.afkFor(room.id);
+      if (unavailable) return await refuse(unavailable, this.unavailableCategory(agent));
+      if (webProblem) return await refuse(webProblem, 'web research is off in this room and the hub cannot turn off its own web search');
       const folder = folderKey(cwd);
       for (;;) {
         // No turn starts while Grok Bot code is merged into its folder.
         const merging = [...this.merges].filter((m) => overlaps(m.folder, folder));
         if (merging.length) await Promise.race([Promise.all(merging.map((m) => m.over)), aborted(running.abort.signal)]);
-        const seen = this.mergeCount;
-        afk = this.afkFor(room.id);
-        // Held if its worktree contains an unreviewed Grok Bot commit, or if the hub cannot tell.
-        // In every room, not only during a session: the hold lasts until a review is recorded.
-        reviewHold = await this.reviewHoldFor(current);
+        // Nor while the folder contains Grok Bot code nobody reviewed, or the hub cannot tell. Grok
+        // Bots work in their own cloud, so nothing of it runs here.
+        const problem = agent.provider === 'grokbot' ? null : await this.unreviewedProblem(current);
         // The hub may have shut down during that check (its database is then closed): start nothing.
         if (this.shutDown) return;
-        if (running.abort.signal.aborted) break; // the agent is not started
-        // A merge that began during the check may have brought code the check did not see.
-        if (seen === this.mergeCount && ![...this.merges].some((m) => overlaps(m.folder, folder))) break;
+        if (problem && !running.abort.signal.aborted) return await refuse(problem, 'its folder contains Grok Bot code nobody reviewed, or the hub cannot tell');
+        if (running.abort.signal.aborted || ![...this.merges].some((m) => overlaps(m.folder, folder))) break;
       }
+      afk = this.afkFor(room.id);
+      // A review turn whose commit was replaced or dropped meanwhile has nothing to read.
+      if (turn.review && this.bots.find(room.id, turn.review)?.state !== 'waiting') return;
       // Nothing waits between the check above and this, so a merge either sees this turn or was seen.
       running.startedIn = folder;
       const allNotes = this.store.listNotes(room.id);
@@ -2851,7 +3087,7 @@ export class Hub extends EventEmitter {
           else if (afk && afk.roomId === room.id) teamGit = afk.git;
         }
         if (this.mcpUrl && MCP_PROVIDERS.has(agent.provider)) {
-          turnToken = this.issueTurnToken(agent.id, room.id);
+          turnToken = this.issueTurnToken(agent.id, room.id, turn.review);
         }
         const history = this.store.listMessages(room.id, null, 40) ?? [];
         const roomAgents = current.agentIds
@@ -2863,10 +3099,10 @@ export class Hub extends EventEmitter {
           agentName: agent.name,
           model: agent.model,
           instructions: agent.instructions,
-          access: canEdit ? 'edit' : 'read',
+          access: canEdit && !turn.review ? 'edit' : 'read',
           projectPath: (current.team || afk?.roomId === room.id) && current.projectPath ? cwd : current.projectPath,
-          allowedCommands: afk && !reviewHold ? afk.allowedCommands : [],
-          reviewHold,
+          allowedCommands: afk && !turn.review ? afk.allowedCommands : [],
+          reviewTurn: !!turn.review,
           teamGit,
           roomId: room.id,
           roomName: current.name,
@@ -2876,7 +3112,7 @@ export class Hub extends EventEmitter {
             roomName: current.name,
             others: roomAgents.filter((a) => a.id !== agent.id),
             cwd,
-            canEdit,
+            canEdit: canEdit && !turn.review,
             history: history.filter((m) => m.id !== msg.id),
             trigger,
             tools: !!turnToken,
@@ -2892,15 +3128,14 @@ export class Hub extends EventEmitter {
                   leadId: afk.leadId,
                   leadName: this.record(afk.leadId)?.name ?? afk.leadId,
                   allowedCommands: afk.allowedCommands,
-                  commandsWithheld: reviewHold,
                   publish: afk.publish,
                   inTeam: afk.roomId !== room.id,
                 }
               : undefined,
-            webAccess: current.webAccess,
-            reviewHold,
+            webAccess: current.webAccess && !turn.review,
+            review: turn.review,
           }),
-          webAccess: current.webAccess,
+          webAccess: current.webAccess && !turn.review,
           trigger: { id: trigger.id, authorName: trigger.author.name, authorKind: trigger.author.kind, text: trigger.text },
           roomAgents,
           cwd,
@@ -2951,14 +3186,17 @@ export class Hub extends EventEmitter {
           rt.queue.push(...targets.map((agentId) => ({ agentId, triggerId: final.id })));
         }
       }
+      // Grok Bot code: merged now if this turn recorded its review or asked for the merge again.
+      await this.botCommitsAfterTurn(room.id, turn, running, afk);
       // A team never sits idle while "working": an unmentioned reply goes back to the lead, and a
       // lead that hands off to nobody pauses the team. Turns still count toward turnLimit.
       if (!turn.waiter && (final.status === 'complete' || final.status === 'failed')) this.teamIdleCheck(room.id, agent.id, final.id);
-      // A turn ended by merge_bot_branch: the same agent continues, under the review hold.
-      if (running.endedForReview && final.status === 'stopped') {
+      // A turn that was ended for a merge: the same agent continues.
+      if (running.endedForMerge && final.status === 'stopped') {
         const latest = this.store.getRoom(room.id);
-        if (latest && !latest.paused && latest.agentIds.includes(agent.id) && !running.cancelled)
-          this.runtime(room.id).queue.push({ agentId: agent.id, triggerId: running.endedForReview.noteId });
+        const review = turn.review && this.bots.find(room.id, turn.review)?.state === 'waiting' ? turn.review : undefined;
+        if (latest && !latest.paused && latest.agentIds.includes(agent.id) && !running.cancelled && (review || !turn.review))
+          this.runtime(room.id).queue.push({ agentId: agent.id, triggerId: running.endedForMerge.noteId, review });
       }
       // AFK mode: usage limits, the stuck checks, and the lead's next turn.
       await this.afkAfterTurn(room.id, agent.id, turn, final).catch((e: Error) => console.error(`AFK: ${e.message}`));

@@ -186,6 +186,13 @@ export function createMainHandler(opts: MainHandlerOptions) {
   add('POST', '/api/rooms/:id/tasks', ({ params, body }) => hub.createTask(params[0]!, body));
   add('PATCH', '/api/tasks/:id', ({ params, body }) => hub.updateTask(params[0]!, body));
   add('GET', '/api/rooms/:id/usage', ({ params }) => hub.listUsage(params[0]!));
+  // Grok Bot code (PROTOCOL: "Grok Bot code: review first, merge after"), for the owner only.
+  add('GET', '/api/rooms/:id/bot-commits', ({ params }) => hub.botCommits(params[0]!));
+  add('GET', '/api/rooms/:id/bot-commits/:commit/diff', ({ params, url }) => hub.botCommitDiff(params[0]!, params[1]!, url.searchParams.get('file'), url.searchParams.get('page')));
+  add('POST', '/api/rooms/:id/bot-commits/accept', async ({ params, body }) => {
+    await hub.acceptBotCommit(params[0]!, body);
+    return null;
+  });
   // AFK mode: only the signed-in browser reaches these routes.
   add('POST', '/api/rooms/:id/afk', ({ params, body }) => hub.startAfk(params[0]!, body));
   add('GET', '/api/rooms/:id/afk', ({ params }) => hub.listAfk(params[0]!));

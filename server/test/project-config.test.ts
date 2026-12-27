@@ -84,8 +84,8 @@ describe('N1: project files start nothing by themselves in a hub turn', () => {
   it('Claude edit turns: no project or local settings, no hooks, no .mcp.json; user settings and the hub server stay', async () => {
     const a = new ClaudeAdapter(env());
     expect((await a.detect()).available).toBe(true);
-    // An ordinary turn, an AFK turn with commands, and one under the review hold.
-    for (const o of [{}, { allowedCommands: ['npm test'] }, { reviewHold: true }]) {
+    // An ordinary turn and an AFK turn with commands.
+    for (const o of [{}, { allowedCommands: ['npm test'] }]) {
       await a.run(turn(o));
       expect(log().at(-1)!.ran).toEqual(['settings:user', 'mcp:hub-turn']);
     }
@@ -158,6 +158,59 @@ describe('N1: project files start nothing by themselves in a hub turn', () => {
     mkdirSync(path.join(project, 'sub'));
     put(path.join(g, 'settings.json'), '{ "hooks": {} }');
     expect(geminiProjectProblem(env(), path.join(project, 'sub'))).toContain('settings.json');
+  });
+
+  it('in a review turn, Claude has no command tool, whatever the owner\'s user settings allow', async () => {
+    put(path.join(base, 'home', '.claude', 'settings.json'), '{ "permissions": { "allow": ["Bash", "PowerShell", "Bash(npm test)"] } }');
+    const a = new ClaudeAdapter(env());
+    await a.detect();
+    for (const [o, tools] of [
+      [{ access: 'edit' }, 'Read,Grep,Glob,WebSearch,WebFetch'],
+      [{ access: 'edit', webAccess: false }, 'Read,Grep,Glob'],
+      [{ access: 'read', webAccess: false }, 'Read,Grep,Glob'],
+    ] as const) {
+      await a.run(turn({ ...o, reviewTurn: true, allowedCommands: ['npm test'] }));
+      const { args, ran } = log().at(-1)!;
+      expect(ran).toEqual(['mcp:hub-turn']); // no settings file of the owner's either
+      expect(args).toContain('--restricted');
+      expect(args).toContain('--strict-mcp-config');
+      expect(args[args.indexOf('--tools') + 1]).toBe(tools);
+      const denied = args.slice(args.indexOf('--disallowedTools') + 1);
+      for (const t of ['Bash', 'PowerShell', 'Monitor']) expect(denied).toContain(t);
+      expect(args.some((x) => x.startsWith('Bash('))).toBe(false);
+      expect(args).not.toContain('--setting-sources');
+    }
+    // In other turns the owner's settings and commands apply as before.
+    await a.run(turn({ allowedCommands: ['npm test'] }));
+    expect(log().at(-1)!.args).toContain('Bash(npm test)');
+    expect(log().at(-1)!.args).not.toContain('--restricted');
+  });
+
+  it('in a review turn, Codex runs with its command tools off and without the owner\'s config.toml', async () => {
+    put(path.join(base, 'codex-home', 'config.toml'), 'model = "gpt-mine"\n[mcp_servers.x]\ncommand = "node"\n');
+    const a = new GptAdapter(env());
+    await a.detect();
+    await a.run(turn({ reviewTurn: true }));
+    const { args } = log().at(-1)!;
+    const off = args.flatMap((x, i) => (args[i - 1] === '--disable' ? [x] : []));
+    expect(off).toEqual(['shell_tool', 'hooks', 'plugins', 'computer_use', 'browser_use']);
+    expect(args).toContain('--ignore-user-config');
+    expect(args).toContain('--ignore-rules');
+    expect(args[args.indexOf('--sandbox') + 1]).toBe('read-only');
+    expect(args[args.indexOf('--model') + 1]).toBe('gpt-mine'); // the one setting kept
+    expect(args.join(' ')).toContain('mcp_servers.hub_turn.url');
+    await a.run(turn());
+    expect(log().at(-1)!.args).not.toContain('--disable');
+    expect(log().at(-1)!.args).not.toContain('--ignore-user-config');
+  });
+
+  it('in a review turn, a CLI whose command tools cannot be turned off is not started', async () => {
+    put(path.join(base, 'home', '.gemini', 'settings.json'), '{ "security": { "auth": { "selectedType": "oauth-personal" } } }');
+    const a = new GeminiAdapter(env());
+    expect((await a.detect()).available).toBe(true);
+    for (const access of ['edit', 'read'] as const)
+      await expect(a.run(turn({ access, reviewTurn: true }))).rejects.toThrow(/Gemini has no documented way to turn its command tools off /);
+    expect(log().filter((l) => l.name === 'gemini')).toEqual([]);
   });
 
   it('a merge lists these files first for review', () => {

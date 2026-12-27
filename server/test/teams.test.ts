@@ -377,7 +377,7 @@ describe('team worktrees and GitHub sharing', () => {
     expect(git(project, 'ls-remote', 'origin', team.team!.branch!).trim().split(/\s+/)[0]).toBe(approval.push!.commit);
     await idle(t!, team.id);
 
-    // A Grok Bot pushed its own branch; the lead merges it at the named commit.
+    // A Grok Bot pushed its own branch; the lead asks to merge it at the named commit.
     const clone = path.join(path.dirname(bare), 'bot');
     git(path.dirname(bare), 'clone', '-q', '-b', team.team!.branch!, bare, clone);
     git(clone, 'checkout', '-q', '-b', 'grokbot/bot-a/style');
@@ -390,7 +390,10 @@ describe('team worktrees and GitHub sharing', () => {
     const merged = await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot-a/style', commit: botCommit });
     expect(merged.isError, merged.text).toBe(false);
     expect(merged.json.files).toEqual([{ path: 'package.json', status: 'added', review: 'package' }]);
-    expect((await messages(t!, team.id)).some((m: Message) => m.author.kind === 'system' && /1 changed file\. .*\n1 of them need review/.test(m.text))).toBe(true);
+    expect(merged.json).toMatchObject({ merged: false, status: 'waiting', totalFiles: 1 }); // the review comes first: pr7-merge-turn.test.ts
+    expect((await messages(t!, team.id)).some((m: Message) => m.author.kind === 'system' && /waits for a review: 1 changed file, 1 of them to look at first\./.test(m.text))).toBe(true);
+    await idle(t!, team.id);
+    expect(existsSync(path.join(wt, 'package.json'))).toBe(false);
     expect((await messages(t!, team.id)).some((m: Message) => m.author.kind === 'system' && /package\.json|grokbot\//.test(m.text))).toBe(false);
 
     // Uncommitted work in a team worktree blocks deleting the parent; nothing is deleted.

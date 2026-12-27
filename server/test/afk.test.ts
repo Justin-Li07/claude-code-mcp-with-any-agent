@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -139,7 +139,7 @@ describe('AFK: starting', () => {
     expect(git(input.cwd, 'symbolic-ref', '--short', 'HEAD').trim()).toBe(s.branch);
     expect(input.projectPath).toBe(input.cwd);
     expect(input.allowedCommands).toEqual(['npm test']);
-    expect(input.reviewHold).toBe(false);
+    expect(input.reviewTurn).toBe(false);
     expect(input.prompt).toContain('This room runs an AFK session');
     expect(input.prompt).toContain('You are the lead (@mock-a)');
     expect((await messages(t!, room.id)).some((m) => m.author.kind === 'system' && m.text.startsWith(`AFK session ${s.id} started.`))).toBe(true);
@@ -277,7 +277,7 @@ describe('AFK: tools and the report', () => {
     expect((await call(other, 'request_approval', { title: fake.title, details: 'd' })).isError).toBe(false);
     for (let i = 1; i < 10; i++) expect((await call(other, 'request_approval', { title: `t${i}`, details: 'd' })).isError).toBe(false);
     expect((await call(other, 'request_approval', { title: fake.held, details: 'd' })).text).toMatch(/^approval_limit/);
-    expect((await call(other, 'record_review', { summary: 'ok' })).text).toMatch(/^no_review_needed/);
+    expect((await call(other, 'record_review', { commit: 'a'.repeat(40), summary: 'ok' })).text).toMatch(/^not_in_review/);
     expect((await call(other, 'finish_afk', { report: 'mine' })).text).toMatch(/^not_the_lead/);
 
     const done = await call(lead, 'finish_afk', { report: fake.report });
@@ -361,7 +361,7 @@ describe('AFK: tools and the report', () => {
     expect(remoteRef(bare, s.branch)).toBe(a.push!.commit);
   });
 
-  it("with publish 'team-branches', share_branch is approved at once, and merged Grok Bot code withholds the allowed commands until reviewed", async () => {
+  it("with publish 'team-branches', share_branch is approved at once, and a Grok Bot commit is reviewed before it is merged", async () => {
     await start();
     const { room, project, bare } = await afkRoom({ agentIds: ['mock-a', 'mock-b'], shareToGitHub: true });
     // A Grok Bot's branch on the remote.
@@ -389,19 +389,23 @@ describe('AFK: tools and the report', () => {
     expect((await t!.api<Approval[]>('GET', '/api/approvals')).body.filter((x) => x.standing).map((x) => x.id)).toEqual([standing.id]);
     expect(remoteRef(bare, s.branch)).toBe(shared.push!.commit);
 
+    // The reviewer's turn, as a real agent takes it.
+    const mock = t!.app.mock!;
+    const plain = mock.run.bind(mock);
+    mock.run = async (i) => {
+      if (!i.reviewTurn) return plain(i);
+      mock.inputs.push(i);
+      const reviewer = await connect(t!.app.hub.issueTurnToken(i.agentId, room.id, botCommit));
+      expect((await call(reviewer, 'record_review', { commit: botCommit, summary: '## Reviews\nbot.js only logs' })).json).toEqual({ ok: true, commit: botCommit, merge: 'after_this_turn' });
+      return { inputTokens: null, outputTokens: null };
+    };
     const merged = await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: botCommit });
-    expect(merged.isError, merged.text).toBe(false);
+    expect(merged.json).toMatchObject({ merged: false, status: 'waiting', reviewerId: 'mock-b' });
+    expect(existsSync(path.join(wt, 'bot.js'))).toBe(false);
     abortRunning(room.id);
-    const m1 = (await t!.api<Message>('POST', `/api/rooms/${room.id}/messages`, { text: '@mock-b [mock:slow]' })).body;
-    const held = await until(() => t!.app.mock!.inputs.find((i) => i.trigger.id === m1.id));
-    expect(held).toMatchObject({ reviewHold: true, allowedCommands: [] });
-    expect(held.prompt).toContain('no local agent has reviewed it yet');
-    const reviewer = await connect(t!.app.hub.issueTurnToken('mock-b', room.id));
-    expect((await call(reviewer, 'record_review', { summary: '## Reviews\nbot.js only logs' })).json).toEqual({ ok: true, commits: [botCommit] });
-    abortRunning(room.id);
-    const m2 = (await t!.api<Message>('POST', `/api/rooms/${room.id}/messages`, { text: '@mock-b [mock:slow]' })).body;
-    const free = await until(() => t!.app.mock!.inputs.find((i) => i.trigger.id === m2.id));
-    expect(free).toMatchObject({ reviewHold: false, allowedCommands: ['npm test'] });
+    expect(await until(() => mock.inputs.find((i) => i.roomId === room.id && i.reviewTurn))).toMatchObject({ agentId: 'mock-b', access: 'read', allowedCommands: [] });
+    await until(async () => (await messages(t!, room.id)).some((m) => m.text.includes('Merged the reviewed Grok Bot commit')), 20_000);
+    expect(existsSync(path.join(wt, 'bot.js'))).toBe(true);
 
     const fin = (await call(lead, 'finish_afk', { report: 'done' })).json as AfkSession;
     const reviews = fin.hubReport!.sections.find((x) => x.kind === 'reviews')!.entries;

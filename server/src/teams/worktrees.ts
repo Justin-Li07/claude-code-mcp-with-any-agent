@@ -909,8 +909,18 @@ export async function findTeamGitDirs(projectPath: string, worktreeRoot: string)
   return null;
 }
 
+/** The commits a merge that is not finished yet is bringing into a worktree. */
+export async function mergeHeads(gitDir: string): Promise<string[]> {
+  try {
+    return (await fs.readFile(path.join(gitDir, 'MERGE_HEAD'), 'utf8')).split(/\r?\n/).filter((l) => SHA_PATTERN.test(l));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
+  }
+}
+
 /**
- * Which of these commits the HEAD of a project folder contains, for a room that works in the
+ * Which of these commits the HEAD of a project folder, or a merge in progress there, contains, for a room that works in the
  * owner's own checkout. A commit the repository does not have is left out, and a folder in no
  * repository has none. Throws if the answer cannot be found, so the caller can hold.
  */
@@ -922,6 +932,9 @@ export async function projectContains(projectPath: string, commits: string[]): P
       if (path.dirname(dir) === dir) return [];
     }
   }
+  const gitDir = (await runGit(info.root, ['rev-parse', '--absolute-git-dir'])).stdout.trim();
+  if (!gitDir) throw new TeamWorktreeError('git_failed', `Git could not read the repository at ${info.root}.`);
+  const tips = ['HEAD', ...(await mergeHeads(gitDir))];
   const found: string[] = [];
   for (const commit of commits) {
     if (!SHA_PATTERN.test(commit)) continue;
@@ -929,9 +942,14 @@ export async function projectContains(projectPath: string, commits: string[]): P
     const there = await runGit(info.root, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`]);
     if (there.code === 1 && there.stderr.trim() === '') continue;
     if (there.code !== 0) throw new TeamWorktreeError('git_failed', `Git could not look up commit ${commit}: ${there.stderr.trim()}`);
-    const result = await runGit(info.root, ['merge-base', '--is-ancestor', commit, 'HEAD']);
-    if (result.code === 0) found.push(commit);
-    else if (result.code !== 1) throw new TeamWorktreeError('git_failed', `git merge-base failed: ${result.stderr.trim()}`);
+    for (const tip of tips) {
+      const result = await runGit(info.root, ['merge-base', '--is-ancestor', commit, tip]);
+      if (result.code === 0) {
+        found.push(commit);
+        break;
+      }
+      if (result.code !== 1) throw new TeamWorktreeError('git_failed', `git merge-base failed: ${result.stderr.trim()}`);
+    }
   }
   return found;
 }

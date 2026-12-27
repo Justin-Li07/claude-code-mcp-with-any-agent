@@ -3,7 +3,7 @@
 // commands), S5 (no push after Stop) and S6 (Grok Bot note at start). Mock agents, local bare
 // repositories and a throwaway global Git config only.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, promises as fs, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, promises as fs, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -120,107 +120,26 @@ async function teamBranchesSession(dataDir?: string) {
   return { project, bare, room, s, wt, lead };
 }
 
-describe('B1: unreviewed Grok Bot commits are tracked, not rooms', () => {
-  it("the verifier's steps: a team started after the merge is held, a member reviews it there, then both are free", async () => {
-    const { project, room, lead } = await teamBranchesSession();
+describe('B1: a commit that waits for its review is in no folder', () => {
+  it("the verifier's steps: a team started before the review does not contain it, and nobody else can record a review", async () => {
+    const { project, room, lead, wt } = await teamBranchesSession();
     const bot = botCommit(project, 'bot.js');
-    const merged = await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: bot });
-    expect(merged.isError, merged.text).toBe(false);
+    const asked = await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: bot });
+    expect(asked.json, asked.text).toMatchObject({ merged: false, status: 'waiting', reviewerId: 'mock-b' });
     // Before any review, in the same turn, the lead starts a team.
     const started = await call(lead, 'start_team', { name: 'bypass team', goal: '[mock:slow]', members: [{ agentId: 'mock-b' }] });
     expect(started.isError, started.text).toBe(false);
     const team = started.json as Room;
     const first = await until(() => t!.app.mock!.inputs.find((i) => i.roomId === team.id), 20_000);
-    expect(existsSync(path.join(first.cwd, 'bot.js'))).toBe(true);
-    expect(first).toMatchObject({ reviewHold: true, allowedCommands: [] });
-    // The session room is held too.
-    expect(await turnFor(room.id, 'mock-b')).toMatchObject({ reviewHold: true, allowedCommands: [] });
-    // A member of the team reviews it in the team room.
-    const member = await connect(hubOf().issueTurnToken('mock-b', team.id));
-    expect((await call(member, 'record_review', { roomId: team.id, summary: 'bot.js only logs' })).json).toEqual({ ok: true, commits: [bot] });
-    expect((await call(member, 'record_review', { roomId: team.id, summary: 'again' })).text).toMatch(/^no_review_needed/);
-    expect(await turnFor(team.id, 'mock-b')).toMatchObject({ reviewHold: false, allowedCommands: ['npm test'] });
-    expect(await turnFor(room.id, 'mock-b')).toMatchObject({ reviewHold: false, allowedCommands: ['npm test'] });
-  });
-
-  it('a team branch with Grok Bot code merged back into the session branch holds the session room', async () => {
-    const { project, room, lead, wt } = await teamBranchesSession();
-    const started = await call(lead, 'start_team', { name: 'merger', goal: '[mock:slow]', members: [{ agentId: 'mock-b' }] });
-    const team = started.json as Room;
-    await until(() => t!.app.mock!.inputs.find((i) => i.roomId === team.id), 20_000);
-    expect(await turnFor(room.id, 'mock-b')).toMatchObject({ reviewHold: false });
-    const bot = botCommit(project, 'bot.js');
-    const member = await connect(hubOf().issueTurnToken('mock-b', team.id));
-    expect((await call(member, 'merge_bot_branch', { roomId: team.id, branch: 'grokbot/bot/feature', commit: bot })).isError).toBe(false);
-    // The session room's worktree does not contain it yet.
-    expect(await turnFor(room.id, 'mock-b')).toMatchObject({ reviewHold: false, allowedCommands: ['npm test'] });
-    // An agent merges the team branch back into the session branch (a nested merge).
-    git(wt, 'merge', '-q', '--no-edit', team.team!.branch!);
-    expect(await turnFor(room.id, 'mock-b')).toMatchObject({ reviewHold: true, allowedCommands: [] });
-    // A review in the session room clears exactly that commit.
-    const reviewer = await connect(hubOf().issueTurnToken('mock-b', room.id));
-    expect((await call(reviewer, 'record_review', { summary: 'ok' })).json).toEqual({ ok: true, commits: [bot] });
-    expect(await turnFor(room.id, 'mock-b')).toMatchObject({ reviewHold: false });
-  });
-
-  it('a second Grok Bot commit after a review needs its own review; a Grok Bot cannot review; an unreadable worktree holds', async () => {
-    const { project, room, lead, wt } = await teamBranchesSession();
-    const first = botCommit(project, 'one.js');
-    await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: first });
-    const reviewer = await connect(hubOf().issueTurnToken('mock-b', room.id));
-    expect((await call(reviewer, 'record_review', { summary: 'one ok' })).json).toEqual({ ok: true, commits: [first] });
-    const second = botCommit(project, 'two.js');
-    await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: second });
-    expect(await turnFor(room.id, 'mock-b')).toMatchObject({ reviewHold: true, allowedCommands: [] });
-    const r2 = await connect(hubOf().issueTurnToken('mock-b', room.id));
-    expect((await call(r2, 'record_review', { summary: 'two ok' })).json).toEqual({ ok: true, commits: [second] });
-    // Unreviewed code again, then the worktree cannot be read: the turn is held, and no review is recorded.
-    const third = botCommit(project, 'three.js');
-    await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: third });
-    renameSync(path.join(wt, '.git'), path.join(wt, '.git-moved'));
-    try {
-      expect(await turnFor(room.id, 'mock-b')).toMatchObject({ reviewHold: true, allowedCommands: [] });
-      const r3 = await connect(hubOf().issueTurnToken('mock-b', room.id));
-      expect((await call(r3, 'record_review', { summary: 'x' })).text).toMatch(/^review_unknown/);
-    } finally {
-      renameSync(path.join(wt, '.git-moved'), path.join(wt, '.git'));
-    }
-    // A Grok Bot is never a reviewer.
-    const bot = (await t!.api<Agent>('POST', '/api/agents', { name: 'Bot', provider: 'grokbot', webhookUrl: 'https://example.com/hook', webhookKey: 'key-123' })).body;
-    await t!.api('PATCH', `/api/rooms/${room.id}`, { agentIds: ['mock-a', 'mock-b', bot.id] });
-    const asBot = await connect(hubOf().issueTurnToken(bot.id, room.id));
-    expect((await call(asBot, 'record_review', { summary: 'trust me' })).text).toMatch(/^not_a_local_agent/);
-    const fin = (await call(lead, 'finish_afk', { report: 'done' })).json as AfkSession;
-    const reviews = fin.hubReport!.sections.find((x) => x.kind === 'reviews')!.entries.map((e) => e.text);
-    expect(reviews.filter((x) => x.startsWith('Reviewed:'))).toHaveLength(2);
-    expect(reviews.some((x) => x.startsWith('Not reviewed:') && x.includes(third.slice(0, 12)))).toBe(true);
-  });
-
-  it('the record survives a restart: a later session whose worktree contains the commit is held', async () => {
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'hub-pr7v-data-'));
-    try {
-      const { project, room, lead, s } = await teamBranchesSession(dataDir);
-      const bot = botCommit(project, 'bot.js');
-      await call(lead, 'merge_bot_branch', { branch: 'grokbot/bot/feature', commit: bot });
-      for (const c of clients.splice(0)) await c.close().catch(() => {});
-      await t!.close();
-      t = undefined;
-      // The owner brings the session's branch into main while the hub is closed.
-      git(project, 'merge', '-q', '--no-edit', s.branch);
-      t = await startTestApp({ allowNonGitHubRemotes: true, dataDir });
-      const again = (await t.api<AfkSession>('POST', `/api/rooms/${room.id}/afk`, { goal: '[mock:slow]', publish: 'team-branches', allowedCommands: ['npm test'] })).body;
-      expect(again.status).toBe('running');
-      const input = await until(() => t!.app.mock!.inputs.find((i) => i.roomId === room.id), 20_000);
-      expect(existsSync(path.join(input.cwd, 'bot.js'))).toBe(true);
-      expect(input).toMatchObject({ reviewHold: true, allowedCommands: [] });
-      const reviewer = await connect(hubOf().issueTurnToken('mock-b', room.id));
-      expect((await call(reviewer, 'record_review', { summary: 'ok now' })).json).toEqual({ ok: true, commits: [bot] });
-      expect(await turnFor(room.id, 'mock-b')).toMatchObject({ reviewHold: false, allowedCommands: ['npm test'] });
-    } finally {
-      await t?.close();
-      t = undefined;
-      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
-    }
+    expect(existsSync(path.join(first.cwd, 'bot.js'))).toBe(false);
+    expect(existsSync(path.join(wt, 'bot.js'))).toBe(false);
+    expect(first).toMatchObject({ reviewTurn: false, allowedCommands: ['npm test'] });
+    // Outside its review turn no agent records a review: not a member, the lead, or a Grok Bot.
+    const grok = (await t!.api<Agent>('POST', '/api/agents', { name: 'Bot', provider: 'grokbot', webhookUrl: 'https://example.com/hook', webhookKey: 'key-123' })).body;
+    await t!.api('PATCH', `/api/rooms/${room.id}`, { agentIds: ['mock-a', 'mock-b', grok.id] });
+    for (const [agent, r] of [['mock-b', team.id], ['mock-a', room.id], ['mock-b', room.id], [grok.id, room.id]] as const)
+      expect((await call(await connect(hubOf().issueTurnToken(agent, r)), 'record_review', { commit: bot, summary: 'trust me' })).text, agent).toMatch(/^not_in_review/);
+    expect((await call(await connect(t!.ownerKey), 'record_review', { roomId: room.id, commit: bot, summary: 'x' })).text).toMatch(/^not_an_agent/);
   });
 });
 

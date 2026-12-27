@@ -9,7 +9,7 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { gitNetworkLimit, mergeBotBranch, pushTeamCommit, TeamSharingError } from '../src/teams/sharing.js';
+import { gitNetworkLimit, fetchBotCommit, pushTeamCommit, TeamSharingError } from '../src/teams/sharing.js';
 import { createTeamWorktree, looksLikeMissingSignIn, nonInteractiveGitEnv, notSignedInMessage } from '../src/teams/worktrees.js';
 import type { AfkSession, Approval } from '../src/types.js';
 import { createRoom, startTestApp, until, type TestApp } from './helpers.js';
@@ -144,7 +144,7 @@ describe('Git never waits for a sign-in', () => {
 
   it('a fetch with no stored sign-in fails at once instead of prompting', async () => {
     const { wt } = await project(url);
-    const err = await mergeBotBranch({ git: wt.git, remote: 'origin', branch: 'grokbot/bot/x', commit: 'a'.repeat(40), requireGitHub: false }).catch((e: unknown) => e);
+    const err = await fetchBotCommit({ git: wt.git, remote: 'origin', branch: 'grokbot/bot/x', commit: 'a'.repeat(40), requireGitHub: false, store: path.join(base, 'store') }).catch((e: unknown) => e);
     expect((err as TeamSharingError).code).toBe('not_signed_in');
     expect((err as TeamSharingError).message).toContain(`Git is not signed in to ${new URL(url).host}`);
     expect(helperCalls().some((c) => c.op === 'get')).toBe(true);

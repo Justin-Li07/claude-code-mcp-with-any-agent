@@ -106,7 +106,7 @@ describe('MCP over Streamable HTTP', () => {
     const c = await connectHttp();
     const { tools } = await c.listTools();
     expect(tools.map((x) => x.name).sort()).toEqual(
-      ['ask_agent', 'create_task', 'list_agents', 'list_rooms', 'list_tasks', 'post_message', 'read_messages', 'request_approval', 'update_task', 'start_team', 'finish_team', 'list_teams', 'share_branch', 'merge_bot_branch', 'search_memory', 'remember', 'finish_afk', 'afk_note', 'record_lesson', 'record_review'].sort(),
+      ['ask_agent', 'create_task', 'list_agents', 'list_rooms', 'list_tasks', 'post_message', 'read_messages', 'request_approval', 'update_task', 'start_team', 'finish_team', 'list_teams', 'share_branch', 'merge_bot_branch', 'search_memory', 'remember', 'finish_afk', 'afk_note', 'record_lesson', 'record_review', 'review_diff'].sort(),
     );
     for (const tool of tools) expect(tool.description?.length).toBeGreaterThan(20);
 
@@ -291,7 +291,7 @@ describe('MCP over stdio', () => {
     t = await startTestApp();
     const room = await createRoom(t);
     const c = await connectStdio(t.port, 'stdio-client');
-    expect((await c.listTools()).tools).toHaveLength(20);
+    expect((await c.listTools()).tools).toHaveLength(21);
     const rooms = await call<Room[]>(c, 'list_rooms');
     expect(rooms.isError).toBe(false);
     expect(rooms.json.map((r) => r.id)).toEqual([room.id]);

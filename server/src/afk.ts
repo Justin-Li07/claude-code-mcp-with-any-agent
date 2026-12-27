@@ -14,7 +14,7 @@ export const MAX_COMMAND = 200;
 export const MAX_REPORT = 20_000;
 export const MAX_AFK_NOTE = 2_000;
 export const MAX_AFK_NOTES = 200;
-export const MAX_REVIEW = 5_000;
+export const MAX_REVIEW = 2_000;
 export const MAX_LESSON = 2_000;
 export const MAX_LESSON_CHARS = 10_000;
 /** Pending approvals one agent may have across a session's room and teams. */
@@ -40,8 +40,11 @@ export interface AfkInternal extends AfkSession {
   unchangedInRow: number;
   fingerprint: string | null;
   log: { kind: AfkNoteKind; agentId: string; roomId: string; text: string; at: string }[];
-  /** Grok Bot merges waiting for a local agent's review, by worktree room. branch is the bot's. */
-  pendingReviews: { roomId: string; mergedBy: string; branch: string; commit: string; at: string }[];
+  /**
+   * Grok Bot commits that were not merged when their room's work ended. branch is the bot's. Without
+   * a state: merged unreviewed by a hub version before the review came first.
+   */
+  pendingReviews: { roomId: string; mergedBy: string; branch: string; commit: string; at: string; state?: 'waiting' | 'reviewed' | 'conflict' }[];
   reviews: { roomId: string; agentId: string; branch: string; commit: string; summary: string; at: string }[];
   /** Requests over the pending-approval limit. */
   held: { agentId: string; roomId: string; title: string; at: string }[];
@@ -227,10 +230,16 @@ export function buildHubReport(s: AfkInternal, ctx: ReportContext): AfkHubReport
   notes('decisions', 'decision', 'A decision');
   notes('blocked', 'blocked', 'A blocked command');
 
-  if (!s.reviews.length && !s.pendingReviews.length) add('reviews', 'No Grok Bot code was merged during the session.');
-  for (const r of s.reviews) add('reviews', `Reviewed: the merge of commit ${r.commit.slice(0, 12)} in room ${r.roomId}, at ${r.at}. The review:`, agent(r.agentId, r.summary));
+  if (!s.reviews.length && !s.pendingReviews.length) add('reviews', 'No Grok Bot code was reviewed or left waiting during the session.');
+  for (const r of s.reviews) add('reviews', `Reviewed: Grok Bot commit ${r.commit.slice(0, 12)} in room ${r.roomId}, at ${r.at}. The review:`, agent(r.agentId, r.summary));
   for (const p of s.pendingReviews)
-    add('reviews', `Not reviewed: the merge of commit ${p.commit.slice(0, 12)} in room ${p.roomId}. Allowed commands stayed withheld there. The merged branch:`, agent(p.mergedBy, p.branch));
+    add(
+      'reviews',
+      p.state
+        ? `Not merged: Grok Bot commit ${p.commit.slice(0, 12)} in room ${p.roomId} (${{ waiting: 'nobody recorded a review', reviewed: 'reviewed, but the merge did not succeed', conflict: 'it conflicts with the branch' }[p.state]}). The bot's branch:`
+        : `Not reviewed: the merge of commit ${p.commit.slice(0, 12)} in room ${p.roomId}. No local agent takes a turn where that commit is. The merged branch:`,
+      agent(p.mergedBy, p.branch),
+    );
 
   if (!ctx.lessons.length) add('lessons', 'None.');
   for (const l of ctx.lessons) add('lessons', `Lesson ${l.id}, added at ${l.createdAt}:`, agent(s.leadId, l.text));

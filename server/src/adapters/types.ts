@@ -58,10 +58,11 @@ export interface TurnInput {
    */
   allowedCommands?: string[];
   /**
-   * AFK mode: Grok Bot code was merged into this worktree and no local agent has reviewed it yet.
-   * The turn gets no allowed commands, and Codex runs with its read-only sandbox.
+   * A review turn: the agent reads unreviewed Grok Bot code with review_diff. Always with access
+   * 'read'. The run has no tool that runs commands, whatever the owner's own CLI settings allow; a
+   * CLI that cannot be started that way fails the turn.
    */
-  reviewHold?: boolean;
+  reviewTurn?: boolean;
 }
 
 export interface TurnResult {
