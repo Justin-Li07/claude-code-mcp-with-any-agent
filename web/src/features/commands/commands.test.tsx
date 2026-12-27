@@ -151,7 +151,7 @@ describe('a waiting command', () => {
       const box = card().querySelector<HTMLElement>('.cmd-text')!;
       expect(box.textContent).toBe(command);
       expect(card()).toHaveTextContent('It contains a long run of spaces');
-      expect(btn(ONCE)).toHaveAccessibleDescription(/You are not seeing the whole command\. There is more below/);
+      expect(btn(ONCE)).toHaveAccessibleDescription(/Not the whole command\. There is more below/);
       expect(box).toHaveAttribute('tabindex', '0');
       box.scrollTop = 2000;
       fireEvent.scroll(box);
@@ -410,7 +410,7 @@ describe('several at once, and who is waiting', () => {
   it('two rooms ask: a count, links, marks, and the agent waits instead of working', async () => {
     const other = request({ id: 'c3', roomId: 'r2', messageId: 'm9' });
     await mount(server({ list: [request(), request({ id: 'c2', createdAt: '2026-12-27T08:00:01.000Z', command: 'second' }), other] }), { sidebar: true });
-    expect(screen.getByText('2 commands wait in this room.').parentElement).toHaveTextContent('This is 1 of 2.');
+    expect(screen.getByRole('group', { name: 'Waiting commands' })).toHaveTextContent('2 commands wait here, this is 1');
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     expect(card()).toHaveTextContent('second');
     expect(screen.getByText(/1 command waits for you in/)).toContainElement(screen.getByRole('link', { name: 'Shop' }));
@@ -457,7 +457,7 @@ describe('contract v1.36', () => {
   it('a command that runs project files: said as a warning and beside the button for the whole room', async () => {
     await mount(server({ list: [request({ warnings: ['runs_project_file'] })] }));
     expect(screen.getByRole('list', { name: 'Warnings from Tessera' })).toHaveTextContent('What it does can then change after you allowed it');
-    expect(btn(ROOM)).toHaveAccessibleDescription(/Allowed in this room, it may also run whatever is written in them later, without asking you\./);
+    expect(btn(ROOM)).toHaveAccessibleDescription(/it may then run whatever is written in them later, without asking you\..*It may run files that .?Claude.? can change later/);
   });
 
   it('shows hours while there are hours', async () => {

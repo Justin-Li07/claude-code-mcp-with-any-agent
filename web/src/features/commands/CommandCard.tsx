@@ -248,6 +248,7 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
       <p className="cmd-note" id={roomId}>
         <strong>Allow this exact command in this room</strong> covers only this exact text, in this folder, from <SafeName text={name} />. It ends when Tessera
         restarts, and never applies in away mode.
+        {runsFiles && ' The text stays the same, but the files it runs may not: it may then run whatever is written in them later, without asking you.'}
       </p>
 
       <label className="cmd-label" htmlFor={`${uid}-note`}>
@@ -276,17 +277,17 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
           {(view.above || view.below) && (
             <p className="cmd-more">
               <span>
-                <strong>You are not seeing the whole command.</strong> There is more {view.above && view.below ? 'above and below' : view.above ? 'above' : 'below'}.
+                <strong>Not the whole command.</strong> There is more {view.above && view.below ? 'above and below' : view.above ? 'above' : 'below'}.
               </span>
               <button type="button" className="btn btn-sm" onClick={showMore}>
-                {view.below ? 'Show more of it' : 'Back to its start'}
+                {view.below ? 'Show more' : 'To the start'}
               </button>
             </p>
           )}
         </div>
         {runsFiles && (
           <p className="cmd-note cmd-note-warn" id={filesId}>
-            It may run files that <SafeName text={name} /> can change. Allowed in this room, it may also run whatever is written in them later, without asking you.
+            It may run files that <SafeName text={name} /> can change later.
           </p>
         )}
         {entry.error && (

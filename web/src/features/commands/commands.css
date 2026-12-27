@@ -1,8 +1,15 @@
 /* Cards for commands that wait for the owner. Theme tokens only. */
 
-/* A card needs more room than the slot gives by default; its buttons stay in view at the bottom. */
+/*
+ * A card needs more room than the slot gives by default, but never more than is free: the slot's row
+ * may shrink, and the buttons stay in view at its bottom. Below 15rem the page scrolls instead.
+ */
+.room:has(.cmd-card) {
+  grid-template-rows: auto auto minmax(1.5rem, 1fr) auto minmax(15rem, auto) auto;
+}
 .slot-above:has(.cmd-card) {
-  max-height: 72vh;
+  max-height: 62vh;
+  min-height: 0;
 }
 .cmd {
   display: flex;
@@ -193,6 +200,12 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.cmd-line-pager {
+  flex-wrap: nowrap;
+}
+.cmd-line-pager > span:first-child {
+  flex: 1 1 0;
+}
 .cmd-pager {
   display: flex;
   gap: var(--t-space-1);
@@ -296,4 +309,29 @@
   font-size: 0.72rem;
   font-weight: 700;
   text-align: center;
+}
+
+@media (max-width: 760px) {
+  .cmd-footer {
+    padding-top: var(--t-space-1);
+    padding-bottom: var(--t-space-2);
+    gap: var(--t-space-1);
+  }
+  .cmd-actions {
+    gap: 6px;
+  }
+  .cmd-btn {
+    padding: 6px 10px;
+    font-size: var(--t-text-sm);
+  }
+  .cmd-more {
+    gap: var(--t-space-1) var(--t-space-2);
+  }
+  .cmd-line-pager {
+    padding: var(--t-space-1) var(--t-space-2);
+  }
+  /* One more button in the header has to fit in 320 px. */
+  .room-header-actions {
+    flex-wrap: wrap;
+  }
 }

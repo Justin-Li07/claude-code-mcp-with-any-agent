@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Agent, Message, Room } from '../../api/types';
 import { isolateName, SafeName } from '../../lib/safeText';
-import { routeHash, useAppState, useStore } from '../../state/hooks';
+import { routeHash, ServicesContext, useAppState, useStore } from '../../state/hooks';
 import { useNow } from '../afk/parts';
 import type { RoomPart } from '../feature';
 import { CommandCard } from './CommandCard';
@@ -37,22 +37,14 @@ export function CommandsAbove({ part, room, agents }: { part: CommandsPart; room
   return (
     <div className="cmd">
       <Announcer hub={hub} here={here} elsewhere={elsewhere} agents={agents} />
-      {failed && (
-        <div className="cmd-line" role="note">
-          <span>Tessera could not check whether a command waits for you. It keeps trying.</span>
-          <button type="button" className="btn btn-sm" onClick={() => void hub.refresh()}>
-            Try now
-          </button>
-        </div>
-      )}
-      {elsewhere.length > 0 && <Elsewhere entries={elsewhere} />}
-      {ended.slice(0, 2).map((e) => (
-        <Result key={e.request.id} entry={e} hub={hub} />
-      ))}
+      {/* The card comes first, so its buttons are in view even in a small window. */}
       {here.length > 1 && (
-        <div className="cmd-line" role="group" aria-label="Waiting commands">
+        <div className="cmd-line cmd-line-pager" role="group" aria-label="Waiting commands">
           <span>
-            <strong>{commands(here.length)} wait in this room.</strong> This is {at + 1} of {here.length}.
+            <strong>
+              {here.length} commands wait here
+            </strong>
+            , this is {at + 1}
           </span>
           <span className="cmd-pager">
             <button type="button" className="btn btn-sm" disabled={at === 0} onClick={() => setChosen(here[at - 1].request.id)}>
@@ -65,6 +57,18 @@ export function CommandsAbove({ part, room, agents }: { part: CommandsPart; room
         </div>
       )}
       {current && <CommandCard key={current.request.id} entry={current} agent={agents[current.request.agentId]} hub={hub} />}
+      {failed && (
+        <div className="cmd-line" role="note">
+          <span>Tessera could not check whether a command waits for you. It keeps trying.</span>
+          <button type="button" className="btn btn-sm" onClick={() => void hub.refresh()}>
+            Try now
+          </button>
+        </div>
+      )}
+      {elsewhere.length > 0 && <Elsewhere entries={elsewhere} />}
+      {ended.slice(0, 2).map((e) => (
+        <Result key={e.request.id} entry={e} hub={hub} />
+      ))}
     </div>
   );
 }
@@ -189,6 +193,11 @@ export function CommandBlocksAway({ roomId, onShow }: { roomId: string; onShow: 
 
 /** Beside a room's name: its own waiting commands, and those of its teams, which may be folded away. */
 export function WaitingRoom({ room }: { room: Room }) {
+  // The sidebar can also be shown by itself, without the app's services.
+  return useContext(ServicesContext) && <RoomMark room={room} />;
+}
+
+function RoomMark({ room }: { room: Room }) {
   const { s } = useCommands();
   const { rooms } = useAppState();
   const own = waiting(s, room.id).length;
