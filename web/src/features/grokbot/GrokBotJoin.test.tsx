@@ -146,10 +146,10 @@ function clip(fail = false) {
   return c as ClipboardLike & { text: string; fail: boolean };
 }
 
-function setup(opts: { conn?: GrokBotConnection; turnOn?: GrokBotConnection; clipFail?: boolean; rooms?: Room[]; pendingOnly?: boolean } = {}) {
+function setup(opts: { conn?: GrokBotConnection; turnOn?: GrokBotConnection; clipFail?: boolean; rooms?: Room[]; pendingOnly?: boolean; now?: () => number } = {}) {
   const f = fakePairing();
   const cc = connectionController(opts.conn ?? conn(), opts.turnOn);
-  const pairing = new GrokPairingController(f.deps, cc.c);
+  const pairing = new GrokPairingController(f.deps, cc.c, opts.now);
   const clipboard = clip(opts.clipFail);
   const onAddToRoom = vi.fn(async () => {});
   const user = userEvent.setup();
@@ -330,8 +330,10 @@ describe('Add Grok Bot by one message (contract v1.22)', () => {
   });
 
   // The hub answers 404 to No thanks while an Allow in another tab holds the bot, and still lists it.
+  // The clock stands just after the bot asked to join, so it has not expired whatever today's date is.
+  const soonAfterJoin = () => T0 + 5000;
   async function refuseWhileAllowedElsewhere() {
-    const s = setup();
+    const s = setup({ now: soonAfterJoin });
     s.f.setPending([pend({ has: { url: true, key: true }, missing: [] })]);
     await act(async () => s.pairing.refresh());
     s.f.deps.refuse.mockRejectedValueOnce(new ApiError(404, 'not_found', 'No such Grok Bot is waiting'));
@@ -358,7 +360,7 @@ describe('Add Grok Bot by one message (contract v1.22)', () => {
   });
 
   it('No thanks on a bot that is really gone removes the row', async () => {
-    const { f, pairing, user } = setup();
+    const { f, pairing, user } = setup({ now: soonAfterJoin });
     f.setPending([pend()]);
     await act(async () => pairing.refresh());
     await screen.findByRole('listitem');
