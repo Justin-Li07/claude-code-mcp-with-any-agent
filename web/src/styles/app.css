@@ -259,7 +259,9 @@ kbd {
   padding: 6px 10px;
   font-size: var(--t-text-sm);
 }
+
 .sidebar-scroll {
+  position: relative; /* as .room-panel */
   flex: 1;
   overflow-y: auto;
   padding: 4px 8px 12px;
@@ -1058,6 +1060,7 @@ kbd {
 
 /* ---------- Side panel ---------- */
 .room-panel {
+  position: relative; /* holds its hidden labels, which would otherwise make the whole page scroll */
   grid-area: panel;
   border-left: 1px solid var(--t-border);
   background: var(--t-surface);
