@@ -14,7 +14,7 @@ interface CommandRequest {
   warnings: CommandWarning[];
   status: 'pending' | 'allowed' | 'denied' | 'expired';
   scope: 'once' | 'room' | null; // only when allowed
-  note: string | null;          // the owner's, given to the agent with either answer
+  note: string | null;          // the owner's; given to the agent only with a no, since Claude Code takes no text with a yes
   createdAt: string; expiresAt: string; decidedAt: string | null; // decidedAt also when it expired
 }
 type CommandWarning =

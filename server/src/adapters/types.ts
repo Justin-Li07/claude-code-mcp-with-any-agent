@@ -87,8 +87,11 @@ export interface TurnInput {
    * The turn gets no allowed commands, and Codex runs with its read-only sandbox.
    */
   reviewHold?: boolean;
-  /** The room lets agents ask the owner to run commands. No driver uses it before slice 2A. */
-  askOwner?: boolean;
+  /**
+   * The room lets the agent ask the owner to run commands, through the hub's tool ask_owner.
+   * `waiting` is true while a question is open: that time does not count toward the turn's limit.
+   */
+  askOwner?: { waiting(): boolean };
   /** Folders outside cwd the agent may read, never change. No driver uses it before slice 3C. */
   readDirs?: string[];
   /** Pictures to show the agent. No driver uses it before slice 3C. */

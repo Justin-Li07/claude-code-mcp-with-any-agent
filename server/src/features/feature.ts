@@ -40,6 +40,8 @@ export interface FeatureHost {
    * function is called. Rejects when the signal fires.
    */
   lockFolder(roomId: string, signal: AbortSignal): Promise<() => void>;
+  /** True while an AFK session runs in the room or, for a team, in its parent: nobody is there to answer. */
+  ownerAway(roomId: string): boolean;
   /** A system message. Only the hub's own words: never agent text, names of files, or commands. */
   postSystem(roomId: string, text: string): void;
 }
@@ -111,6 +113,8 @@ export interface FeatureTool {
   annotations?: ToolAnnotations;
   /** Who sees the tool. Default: agents in a turn only. */
   for?: 'agents' | 'everyone';
+  /** Hides the tool from a caller when it returns false. Asked when the client connects. */
+  when?: (caller: Caller) => boolean;
   /** Returns a value sent as JSON, or a complete CallToolResult made with rawToolResult. */
   call(args: Record<string, unknown>, ctx: ToolCallContext): unknown;
 }
@@ -149,6 +153,8 @@ export interface Feature {
   onActivity?(turn: TurnContext, update: ActivityUpdate): void;
   /** The agent is done, or was stopped or failed; `final` is not sent to anyone yet. */
   afterTurn?(turn: TurnContext, final: Message): void | Promise<void>;
+  /** A room's settings changed, or an AFK session started in it or in a team's parent room. */
+  roomChanged?(roomId: string): void;
   /** A room is gone. Rows with ON DELETE CASCADE are already deleted; files are the feature's job. */
   roomDeleted?(roomId: string): void;
   /** The hub is closing. */

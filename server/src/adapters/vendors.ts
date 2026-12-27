@@ -20,6 +20,7 @@ import type { Launch } from '../spawn.js';
 import { runQuick } from '../spawn.js';
 import { isRemovedVar, subscriptionEnv } from './billing.js';
 import { json, locate, runCliTurn, TextJoiner, type Env } from './cli.js';
+import { ASK_TOOL, ASK_WAIT_MS } from '../features/commands/ask.js';
 import { ClaudeSteps, CodexSteps } from './steps.js';
 import type { Detection, Driver, TurnInput, TurnResult } from './types.js';
 import { AdapterError, isAbort } from './types.js';
@@ -28,6 +29,8 @@ import { AdapterError, isAbort } from './types.js';
 export const TURN_MCP_SERVER = 'hub-turn';
 const TURN_MCP_SERVER_CODEX = 'hub_turn';
 export const TURN_TOKEN_VAR = 'AGENT_HUB_TURN_TOKEN';
+/** Claude Code's limit for one call of the hub's tools in a turn that can ask the owner: longer than the hub itself waits. */
+const ASK_TIMEOUT_MS = ASK_WAIT_MS + 10 * 60_000;
 
 const SHIM_REASON = (name: string) =>
   `${name} is installed as a Windows batch file that cannot be started safely. Reinstall it with npm`;
@@ -153,7 +156,10 @@ export class ClaudeAdapter extends VendorDriver {
     if (input.mcp) {
       // The hub's tools for this turn. The token stays in the environment: Claude Code expands
       // ${VAR} in MCP configuration, so neither the command line nor any file holds it.
-      const config = { mcpServers: { [TURN_MCP_SERVER]: { type: 'http', url: input.mcp.url, headers: { Authorization: `Bearer \${${TURN_TOKEN_VAR}}` } } } };
+      // In a room that asks, Claude Code puts what its own rules would stop to the hub's ask_owner tool.
+      const ask = !!input.askOwner && input.access === 'edit';
+      const config = { mcpServers: { [TURN_MCP_SERVER]: { type: 'http', url: input.mcp.url, headers: { Authorization: `Bearer \${${TURN_TOKEN_VAR}}` }, ...(ask ? { timeout: ASK_TIMEOUT_MS } : {}) } } };
+      if (ask) args.push('--permission-prompt-tool', `mcp__${TURN_MCP_SERVER}__${ASK_TOOL}`);
       args.push('--mcp-config', JSON.stringify(config), '--allowedTools', `mcp__${TURN_MCP_SERVER}`);
     }
     // AFK mode: one exact Bash rule per allowed command. Claude Code matches `Bash(cmd)` against

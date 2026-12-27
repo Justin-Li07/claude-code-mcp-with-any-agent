@@ -383,8 +383,22 @@ export class Hub extends EventEmitter {
       toolRoom: (caller, id) => this.mustRoom(caller.kind === 'agent' ? this.agentRoom(caller, id) : str(id, 'roomId')).id,
       reviewHold: (id) => this.reviewHoldFor(this.mustRoom(id)),
       lockFolder: (id, signal) => this.locks.acquire([folderKey(this.roomFolder(this.mustRoom(id)))], [], signal),
+      ownerAway: (id) => {
+        const parent = this.store.getRoom(id)?.team?.parentRoomId;
+        return !!this.afkFor(id) || (!!parent && this.afkRunning.has(parent));
+      },
       postSystem: (id, text) => void this.postSystem(id, text),
     };
+  }
+
+  private roomChanged(id: string): void {
+    for (const f of this.features) {
+      try {
+        f.roomChanged?.(id);
+      } catch (err) {
+        console.error(`Feature ${f.name}, roomChanged: ${(err as Error).message}`);
+      }
+    }
   }
 
   async closeFeatures(): Promise<void> {
@@ -1389,6 +1403,7 @@ export class Hub extends EventEmitter {
         this.emitRoom(roomId);
       }
       this.saveAfk(s);
+      for (const r of this.store.listRooms()) if (r.id === roomId || r.team?.parentRoomId === roomId) this.roomChanged(r.id);
       this.afkAwake.set(s.id, this.keepAwake(`AFK session ${s.id}`));
       this.postSystem(
         roomId,
@@ -2336,7 +2351,9 @@ export class Hub extends EventEmitter {
 
   private emitRoom(id: string): void {
     const r = this.store.getRoom(id);
-    if (r) this.emitEvent({ type: 'room.updated', room: r }, id);
+    if (!r) return;
+    this.emitEvent({ type: 'room.updated', room: r }, id);
+    this.roomChanged(id);
   }
 
   private agentIdsField(v: unknown, roomId: string | null = null): string[] {
@@ -2928,7 +2945,8 @@ export class Hub extends EventEmitter {
           if (internal?.worktreePath) teamGit = (await this.teamGit(current, internal).catch(() => null)) ?? { root: cwd, gitDir: '', commonDir: '' };
           else if (afk && afk.roomId === room.id) teamGit = afk.git;
         }
-        if (this.mcpUrl && MCP_PROVIDERS.has(agent.provider)) {
+        // Mock agents get the tools only where [mock:ask] needs them.
+        if (this.mcpUrl && (MCP_PROVIDERS.has(agent.provider) || (agent.provider === 'mock' && current.commands === 'ask'))) {
           turnToken = this.issueTurnToken(agent.id, room.id);
         }
         ctx = {
@@ -2951,7 +2969,7 @@ export class Hub extends EventEmitter {
           const more = await f.beforeTurn?.(turnCtx);
           if (more?.prompt) extraPrompt.push(...more.prompt);
           // Only these three, whatever a feature returns.
-          if (more?.input?.askOwner) extraInput.askOwner = true;
+          if (more?.input?.askOwner) extraInput.askOwner = more.input.askOwner;
           if (more?.input?.readDirs) extraInput.readDirs = [...(extraInput.readDirs ?? []), ...more.input.readDirs];
           if (more?.input?.images) extraInput.images = [...(extraInput.images ?? []), ...more.input.images];
         }

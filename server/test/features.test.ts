@@ -84,11 +84,12 @@ describe('feature seams', () => {
     let seen!: TurnInput;
     const log: string[] = [];
     let ctx!: TurnContext;
+    const askOwner = { waiting: () => false };
     await start(
       () => ({
         beforeTurn(turn) {
           ctx = turn;
-          return { prompt: ['EXTRA RULE'], input: { askOwner: true, readDirs: ['/a'], images: ['/i'], access: 'edit', cwd: '/evil', allowedCommands: ['rm'], reviewHold: false } } as TurnAdditions;
+          return { prompt: ['EXTRA RULE'], input: { askOwner, readDirs: ['/a'], images: ['/i'], access: 'edit', cwd: '/evil', allowedCommands: ['rm'], reviewHold: false } } as TurnAdditions;
         },
         onActivity: (_turn, u) => void log.push(u.key),
         afterTurn(_turn, final) {
@@ -102,7 +103,7 @@ describe('feature seams', () => {
     const room = await createRoom(t!, { agentIds: ['gpt'] });
     await t!.api('POST', `/api/rooms/${room.id}/messages`, { text: 'go' });
     await idle(t!, room.id);
-    expect(seen).toMatchObject({ askOwner: true, readDirs: ['/a'], images: ['/i'], allowedCommands: [], reviewHold: false, cwd: ctx.cwd });
+    expect(seen).toMatchObject({ askOwner, readDirs: ['/a'], images: ['/i'], allowedCommands: [], reviewHold: false, cwd: ctx.cwd });
     expect(seen.cwd).not.toBe('/evil');
     expect(seen.prompt).toContain('EXTRA RULE');
     expect(ctx).toMatchObject({ roomId: room.id, agentId: 'gpt', afk: false, secrets: [seen.mcp!.token] });

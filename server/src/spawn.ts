@@ -139,6 +139,8 @@ export interface RunOptions {
   onStdout: (chunk: string) => void;
   /** Kill if the process runs longer than this. */
   timeoutMs?: number;
+  /** While this returns true, the time does not count toward `timeoutMs`. */
+  paused?: () => boolean;
 }
 
 export interface RunResult {
@@ -181,12 +183,23 @@ export function runProcess(opts: RunOptions): Promise<RunResult> {
       stopping ??= stopTree(child);
     };
     opts.signal.addEventListener('abort', onAbort, { once: true });
-    const timer = opts.timeoutMs
-      ? setTimeout(() => {
-          timedOut = true;
-          stopping ??= stopTree(child);
-        }, opts.timeoutMs)
-      : null;
+    const tooLong = () => {
+      timedOut = true;
+      stopping ??= stopTree(child);
+    };
+    let timer: NodeJS.Timeout | null = null;
+    if (opts.timeoutMs && opts.paused) {
+      const { paused } = opts;
+      const step = Math.max(10, Math.min(5_000, opts.timeoutMs / 20));
+      let left = opts.timeoutMs;
+      timer = setInterval(() => {
+        if (paused()) return;
+        left -= step;
+        if (left > 0) return;
+        clearInterval(timer!);
+        tooLong();
+      }, step);
+    } else if (opts.timeoutMs) timer = setTimeout(tooLong, opts.timeoutMs);
     child.stdout!.setEncoding('utf8');
     child.stdout!.on('data', (d: string) => opts.onStdout(d));
     child.stderr!.setEncoding('utf8');

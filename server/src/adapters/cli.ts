@@ -38,6 +38,7 @@ export async function runCliTurn(opts: {
       signal: opts.input.signal,
       onStdout: (d) => splitter.push(d),
       timeoutMs: opts.timeoutMs ?? 30 * 60_000,
+      paused: opts.input.askOwner && (() => opts.input.askOwner!.waiting()),
     });
   } catch (err) {
     throw new AdapterError(`Could not start ${opts.vendor}: ${(err as Error).message}`);

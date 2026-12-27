@@ -222,6 +222,21 @@ describe('vendor adapters with fake CLIs', () => {
     expect(edit.args).toContain('acceptEdits');
     expect(edit.args.slice(-2)).toEqual(['--model', 'opus']);
     expect(edit.args.join(' ')).not.toMatch(/bypass|dangerously|yolo/i);
+    // Asking the owner: only with edit access, through the hub's own server, with a limit above 24 hours.
+    const mcp = { url: 'http://127.0.0.1:1/mcp', token: 'turn-token' };
+    const askOwner = { waiting: () => false };
+    const argsOf = async (over: Parameters<typeof turn>[0]) => {
+      await a.run(turn({ mcp, ...over }));
+      return logLines().filter((l) => l.name === 'claude' && l.stdin !== undefined).at(-1)!.args;
+    };
+    const asks = await argsOf({ access: 'edit', askOwner });
+    expect(asks[asks.indexOf('--permission-prompt-tool') + 1]).toBe('mcp__hub-turn__ask_owner');
+    expect(JSON.parse(asks[asks.indexOf('--mcp-config') + 1]!).mcpServers['hub-turn'].timeout).toBeGreaterThan(24 * 60 * 60_000);
+    for (const over of [{ access: 'edit' }, { access: 'read', askOwner }] as const) {
+      const args = await argsOf(over);
+      expect(args).not.toContain('--permission-prompt-tool');
+      expect(args[args.indexOf('--mcp-config') + 1]).not.toContain('timeout');
+    }
   });
 
   it('gemini: available only when its settings show "Sign in with Google", checked in the room folder too', async () => {

@@ -1,7 +1,10 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { ASK_TOOL, ASK_WAIT_MS } from '../features/commands/ask.js';
 import type { ActivityUpdate, Detection, Driver, TurnInput, TurnResult } from './types.js';
 import { AdapterError, abortError } from './types.js';
 
-const DIRECTIVE = /\[mock:(?:say ([^\]]*)|(loop)|(slow)|(fail)|limit((?: [a-z]+=[^\s\]]+)*)|(steps)(?: (\d{1,4}))?)\]/;
+const DIRECTIVE = /\[mock:(?:say ([^\]]*)|(loop)|(slow)|(fail)|limit((?: [a-z]+=[^\s\]]+)*)|(steps)(?: (\d{1,4}))?|ask ([^\]]+))\]/;
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -74,6 +77,10 @@ export class MockDriver implements Driver {
       input.onDelta('steps done');
       return { inputTokens: null, outputTokens: null };
     }
+    if (m?.[8] !== undefined) {
+      input.onDelta(await this.ask(input, m[8].trim()));
+      return { inputTokens: null, outputTokens: null };
+    }
     let reply: string;
     if (m?.[1] !== undefined) reply = m[1];
     else if (m?.[2]) reply = `@${input.agentId === 'mock-a' ? 'mock-b' : 'mock-a'} [mock:loop]`;
@@ -83,6 +90,30 @@ export class MockDriver implements Driver {
       input.onDelta(part);
     }
     return { inputTokens: null, outputTokens: null };
+  }
+
+  /** [mock:ask <command>]: asks as Claude Code does, through the hub's MCP tool. Runs nothing. */
+  private async ask(input: TurnInput, command: string): Promise<string> {
+    if (!input.askOwner || !input.mcp) return 'denied: not available';
+    const client = new Client({ name: 'mock', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(input.mcp.url), { requestInit: { headers: { Authorization: `Bearer ${input.mcp.token}` } } }));
+    input.onActivity?.({ key: 'ask', kind: 'command', status: 'running', detail: command });
+    try {
+      const res = await client.callTool(
+        { name: ASK_TOOL, arguments: { tool_name: 'Bash', input: { command, description: 'A mock command' } } },
+        undefined,
+        { signal: input.signal, timeout: ASK_WAIT_MS + 60_000, onprogress: () => {} },
+      );
+      const answer = JSON.parse((res.content as { text: string }[])[0]!.text) as { behavior: string; message?: string; updatedInput?: { command?: string } };
+      const ok = answer.behavior === 'allow';
+      input.onActivity?.({ key: 'ask', status: ok ? 'done' : 'refused' });
+      return ok ? `allowed: ${answer.updatedInput?.command}` : `denied: ${answer.message}`;
+    } catch (err) {
+      if (input.signal.aborted) throw abortError();
+      throw err;
+    } finally {
+      await client.close().catch(() => {});
+    }
   }
 
   /** [mock:steps] and [mock:steps N]; see docs/contract/activity.md. */

@@ -184,6 +184,7 @@ export function registerTools(server: McpServer, backend: McpBackend, caller: Ca
 
   for (const tool of extraTools) {
     if (tool.for !== 'everyone' && caller.kind !== 'agent') continue;
+    if (tool.when && !tool.when(caller)) continue;
     server.registerTool(
       tool.name,
       { title: tool.title, description: tool.description, inputSchema: tool.inputSchema, annotations: tool.annotations },
