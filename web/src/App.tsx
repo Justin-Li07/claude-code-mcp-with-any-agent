@@ -8,6 +8,7 @@ import { ConnectedAgentsScreen } from './features/agents';
 import { RoomForm } from './features/rooms';
 import { ApprovalsBar, ApprovalsScreen } from './features/approvals';
 import { NoticeToasts } from './features/notices';
+import { useDesktopNotifications } from './features/notifications';
 import { SignedOutScreen, SigningInScreen, signInFailedText } from './features/signin';
 import { pendingApprovals } from './state/appController';
 import { go, useAppState, useRoute, useServices } from './state/hooks';
@@ -21,6 +22,8 @@ export function App() {
   const route = useRoute();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [navOpen, setNavOpen] = useState(false);
+
+  useDesktopNotifications();
 
   const pending = pendingApprovals(app);
   // Stable, so the memoised room view does not re-render for every app-wide change.

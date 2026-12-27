@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Notice } from '../../api/types';
 import { Modal } from '../../components/Modal';
 import { SystemText } from '../../components/SystemText';
+import { NotificationSettings } from '../notifications';
 import './notices.css';
 
 const SEEN_KEY = 'tessera.noticesSeenAt';
@@ -70,6 +71,7 @@ export function NoticesButton({ notices }: { notices: Notice[] }) {
       </button>
       {open && (
         <Modal title="Notices" onClose={() => setOpen(false)}>
+          <NotificationSettings />
           <NoticeList notices={notices} />
         </Modal>
       )}

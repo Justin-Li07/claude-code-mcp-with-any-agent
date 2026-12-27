@@ -1,0 +1,12 @@
+.notify-settings {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--t-space-2);
+  padding-bottom: var(--t-space-3);
+  margin-bottom: var(--t-space-3);
+  border-bottom: 1px solid var(--t-border);
+}
+.notify-settings p {
+  margin: 0;
+}
