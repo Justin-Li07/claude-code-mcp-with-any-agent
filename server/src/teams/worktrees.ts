@@ -541,30 +541,74 @@ const UNSAFE_CONFIG_KEYS =
 export interface UnsafeSetting {
   scope: string;
   key: string;
+  /** Why: set in the repository's own config, or a program given as a relative path (any level). */
+  reason: 'repository_config' | 'relative_program';
+}
+
+/** Program settings Git runs on file contents during status, add, checkout, diff and merge. */
+const PROGRAM_KEYS = '^(filter\\..*\\.(clean|smudge|process)|diff\\.external|diff\\..*\\.(command|textconv)|merge\\..*\\.driver)$';
+
+/**
+ * True if a program command names a relative path in any word (`./x.sh`, `tools/x`, `sh ..\x`),
+ * which Git would resolve from the worktree, where an agent can write. Absolute paths, `~/`
+ * paths, bare names found on PATH, options and Git placeholders such as `%f` are fine.
+ */
+export function namesRelativePath(command: string): boolean {
+  const words = command.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+  for (const raw of words) {
+    const word = raw.replace(/^["']|["']$/g, '');
+    if (word === '' || word.startsWith('-') || word.startsWith('%')) continue;
+    if (!/[\\/]/.test(word) && word !== '.' && word !== '..') continue;
+    if (word.startsWith('/') || word.startsWith('~/') || word.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(word)) continue;
+    return true;
+  }
+  return false;
 }
 
 /**
- * Settings from the repository's own config (including the worktree's config and included
- * files) that would let a hub Git command run a program or send data elsewhere.
+ * Settings that would let a hub Git command run a program or send data elsewhere: any listed
+ * setting from the repository's own config (including the worktree's config and included files),
+ * and, from any level, a filter, diff or merge program given as a relative path.
  */
 export async function findUnsafeGitConfig(cwd: string, target?: GitTarget): Promise<UnsafeSetting[]> {
-  const result = await runGit(cwd, ['config', '--show-scope', '--get-regexp', UNSAFE_CONFIG_KEYS], target);
-  if (result.code !== 0 && result.code !== 1) {
-    throw new TeamWorktreeError('git_failed', `git config failed: ${result.stderr.trim()}`);
-  }
+  const read = async (pattern: string): Promise<string[]> => {
+    const result = await runGit(cwd, ['config', '--show-scope', '--get-regexp', pattern], target);
+    if (result.code !== 0 && result.code !== 1) {
+      throw new TeamWorktreeError('git_failed', `git config failed: ${result.stderr.trim()}`);
+    }
+    return result.stdout.split(/\r?\n/);
+  };
   const found: UnsafeSetting[] = [];
-  for (const line of result.stdout.split(/\r?\n/)) {
+  for (const line of await read(UNSAFE_CONFIG_KEYS)) {
     const m = /^(\S+)\s+(\S+)/.exec(line);
     if (!m) continue;
     const [, scope, key] = m;
-    if (scope === 'local' || scope === 'worktree') found.push({ scope: scope!, key: key! });
+    if (scope === 'local' || scope === 'worktree') found.push({ scope: scope!, key: key!, reason: 'repository_config' });
+  }
+  for (const line of await read(PROGRAM_KEYS)) {
+    const m = /^(\S+)\s+(\S+)(?: (.*))?$/.exec(line);
+    if (!m) continue;
+    const [, scope, key, value] = m;
+    if (scope === 'command') continue;
+    if (namesRelativePath(value ?? '') && !found.some((f) => f.key === key)) found.push({ scope: scope!, key: key!, reason: 'relative_program' });
   }
   return found;
 }
 
 export function unsafeConfigMessage(found: UnsafeSetting[]): string {
-  const keys = [...new Set(found.map((f) => f.key))].join(', ');
-  return `The project's own Git config sets ${keys}, which could make the hub's Git commands run a program or send data elsewhere, so the hub will not run Git for this team. Remove ${found.length === 1 ? 'it' : 'them'} from the project's .git/config (or the worktree's config); global settings are fine.`;
+  const parts: string[] = [];
+  const own = [...new Set(found.filter((f) => f.reason === 'repository_config').map((f) => f.key))];
+  if (own.length) {
+    parts.push(
+      `The project's own Git config sets ${own.join(', ')}, which could make the hub's Git commands run a program or send data elsewhere. Remove ${own.length === 1 ? 'it' : 'them'} from the project's .git/config (or the worktree's config); global settings are fine.`,
+    );
+  }
+  const rel = found.filter((f) => f.reason === 'relative_program');
+  if (rel.length) {
+    const list = rel.map((f) => `${f.key} (${f.scope})`).join(', ');
+    parts.push(`Git config names a program by a relative path in ${list}, which could resolve to a file an agent wrote in the worktree. Use the program's full path or a bare name found on PATH.`);
+  }
+  return `${parts.join(' ')} The hub will not run Git for this team until then.`;
 }
 
 /**
