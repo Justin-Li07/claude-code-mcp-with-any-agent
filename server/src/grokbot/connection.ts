@@ -11,6 +11,7 @@ import type { SecretStore } from '../secrets.js';
 import type { GrokBotConnection, GrokBotConnectionError } from '../types.js';
 import { HubError } from '../types.js';
 import { startGateway, PROBE_HEADER, type GatewayHandle, type GatewayOptions } from './gateway.js';
+import { identify, stopLeftover, type NgrokRecord } from './ngrok-process.js';
 import { DEFAULT_API_PORTS, findNgrok, findTunnelTo, parseNgrokToken, readTunnels, startNgrok, type NgrokCommand, type NgrokFailure, type StartedNgrok } from './ngrok.js';
 
 /** Credential-store account for the connection password. Agent ids cannot contain `_`. */
@@ -19,6 +20,8 @@ export const CONNECTION_ACCOUNT = '__grokbot_gateway__';
 export const NGROK_TOKEN_ACCOUNT = '__ngrok_authtoken__';
 /** Key in the meta table. Holds no secret. */
 const META_KEY = 'grokbot_connection';
+/** The ngrok process the hub started, so a leftover of it can be told from any other ngrok. */
+const NGROK_KEY = 'grokbot_ngrok_process';
 
 interface Saved {
   autoStart: boolean;
@@ -47,6 +50,16 @@ export interface ConnectionOptions {
   selfCheck?: (host: string, nonce: string) => Promise<void>;
   startTimeoutMs?: number;
   watchMs?: number;
+}
+
+/** Whether a process with this number runs. */
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const MESSAGES: Record<GrokBotConnectionError, string> = {
@@ -158,6 +171,7 @@ export class GrokBotConnectionManager {
 
   /** Starts with the fixed settings, or turns on again if the owner chose that. Does not wait. */
   async init(): Promise<void> {
+    await this.stopLeftoverNgrok();
     const f = this.o.fixed;
     if (f && 'invalid' in f) {
       this.state = 'failed';
@@ -189,6 +203,31 @@ export class GrokBotConnectionManager {
     }
     this.o.onGateway(false, this.offReason());
     if (this.saved.autoStart) void this.turnOn(true);
+  }
+
+  /**
+   * An ngrok that a hub which is gone started and that is still running, for example because its
+   * keeper was killed too. Any other ngrok is left alone, and so is this one if the system cannot tell.
+   */
+  private async stopLeftoverNgrok(): Promise<void> {
+    let r: NgrokRecord | null = null;
+    try {
+      r = JSON.parse(this.o.store.getMeta(NGROK_KEY) ?? 'null') as NgrokRecord | null;
+    } catch {
+      // not readable: nothing can be proven
+    }
+    if (!r?.ngrok?.pid || !r.hub?.pid) return;
+    const found = await stopLeftover(r).catch(() => 'unknown' as const);
+    if ((found === 'stopped' || found === 'gone') && !this.closed) this.o.store.setMeta(NGROK_KEY, 'null');
+  }
+
+  /** Writes down which process the hub started. Until then the keeper alone stops it. */
+  private async recordNgrok(n: StartedNgrok): Promise<void> {
+    if (n.pid === null) return;
+    const ids = await identify([n.pid, process.pid]).catch(() => null);
+    const ngrok = ids?.find((p) => p.pid === n.pid);
+    const hub = ids?.find((p) => p.pid === process.pid);
+    if (ngrok && hub && this.ngrok === n && !this.closed) this.o.store.setMeta(NGROK_KEY, JSON.stringify({ ngrok, hub } satisfies NgrokRecord));
   }
 
   private listen(port: number, token: string, host: string): Promise<GatewayHandle> {
@@ -371,6 +410,7 @@ export class GrokBotConnectionManager {
         return failed('port_busy');
       }
       const child = this.ngrok.child;
+      void this.recordNgrok(this.ngrok);
       child.once('exit', () => {
         if (this.ngrok?.child === child) void this.lost();
       });
@@ -447,8 +487,13 @@ export class GrokBotConnectionManager {
     this.gateway = null;
     const n = this.ngrok;
     this.ngrok = null;
-    if (n) n.stop();
     if (g) await g.close();
+    if (n) {
+      await n.stop();
+      // Normally gone by now. If only the keeper was killed, its ngrok still runs.
+      if (n.pid !== null && running(n.pid)) await this.stopLeftoverNgrok();
+      else this.o.store.setMeta(NGROK_KEY, 'null');
+    }
     this.tunnel = null;
     this.ownerApiPort = null;
     this.host = null;

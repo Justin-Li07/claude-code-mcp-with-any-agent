@@ -6,16 +6,19 @@
  * never shows ngrok's own output: some ngrok errors repeat the authtoken, so only the error code is
  * kept.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { spawnKept } from './ngrok-process.js';
 
 /** How to run ngrok, without a shell. `pre` comes before ngrok's own arguments (tests). */
 export interface NgrokCommand {
   file: string;
   pre?: string[];
+  /** Tests: ngrok leaves the hub's job on Windows, as the Microsoft Store's ngrok does. */
+  detached?: boolean;
 }
 
 export interface NgrokTunnel {
@@ -142,10 +145,14 @@ export function classifyNgrokCode(code: string): NgrokProblem {
 const NETWORK = /failed to dial|no such host|dial tcp|i\/o timeout|connection refused|tls handshake|network is unreachable|failed to reconnect session|connectex/i;
 
 export interface StartedNgrok {
+  /** The keeper that runs ngrok; it exits with it. */
   child: ChildProcess;
+  /** ngrok's own process number. */
+  pid: number | null;
   /** Port of this agent's local API. */
   apiPort: number;
-  stop(): void;
+  /** Stops ngrok and waits until it is gone, at most a few seconds. */
+  stop(): Promise<void>;
 }
 
 /**
@@ -159,7 +166,8 @@ export function startNgrok(cmd: NgrokCommand, port: number, timeoutMs: number, a
     try {
       // A token pasted in the app reaches ngrok only through its environment, never its arguments.
       const env = authtoken ? { ...process.env, NGROK_AUTHTOKEN: authtoken } : process.env;
-      child = spawn(cmd.file, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false, env });
+      // Under a keeper, so ngrok ends with the hub however the hub ends.
+      child = spawnKept(cmd.file, args, env, cmd.detached);
     } catch {
       reject({ code: 'ngrok_failed', ngrokCode: null } satisfies NgrokFailure);
       return;
@@ -169,21 +177,34 @@ export function startNgrok(cmd: NgrokCommand, port: number, timeoutMs: number, a
     let tunnelSeen = false;
     let network = false;
     let ngrokCode: string | null = null;
-    const stop = () => {
-      if (child.exitCode === null && !child.killed) child.kill();
+    let pid: number | null = null;
+    child.on('message', (m: { pid?: unknown }) => {
+      if (typeof m?.pid === 'number') pid = m.pid;
+      succeed();
+    });
+    const exited = new Promise<void>((r) => {
+      child.once('exit', () => r());
+      child.once('error', () => r());
+    });
+    const stop = async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      // The closed pipe makes the keeper stop ngrok and then end itself.
+      if (child.connected) child.disconnect();
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([exited, new Promise<void>((r) => (timer = setTimeout(r, 5000)))]);
+      clearTimeout(timer);
     };
     const fail = (f: NgrokFailure) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      stop();
-      reject(f);
+      void stop().then(() => reject(f));
     };
     const succeed = () => {
-      if (done || apiPort === null || !tunnelSeen) return;
+      if (done || apiPort === null || !tunnelSeen || pid === null) return;
       done = true;
       clearTimeout(timer);
-      resolve({ child, apiPort, stop });
+      resolve({ child, pid, apiPort, stop });
     };
     const onLine = (line: string) => {
       if (done) return;

@@ -496,7 +496,7 @@ describe('ngrok sign-in in the app', () => {
       expect(res.status).toBe(401);
     }
     const { subscriptionEnv } = await import('../src/adapters/billing.js');
-    expect(subscriptionEnv({ NGROK_AUTHTOKEN: 'x', ngrok_authtoken: 'y', PATH: 'p' })).toEqual({ PATH: 'p' });
+    expect(subscriptionEnv({ NGROK_AUTHTOKEN: 'x', ngrok_authtoken: 'y', PATH: 'p' })).toEqual({ PATH: 'p', NoDefaultCurrentDirectoryInExePath: '1' });
   });
 });
 

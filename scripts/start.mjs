@@ -276,8 +276,8 @@ function stopChildren() {
     if (child.exitCode !== null || child.pid === undefined) continue;
     try {
       if (isWindows) {
-        // Ask politely first; the console closing also ends it.
-        child.kill('SIGINT');
+        // The whole tree at once. On Windows a kill() first would end only the child itself, and
+        // taskkill could then no longer find the programs it started.
         spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
       } else {
         child.kill('SIGTERM');
