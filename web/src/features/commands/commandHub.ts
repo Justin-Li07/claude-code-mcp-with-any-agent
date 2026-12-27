@@ -8,7 +8,7 @@ import { isolate } from '../../lib/safeText';
 import { Store } from '../../state/store';
 import type { AllowedCommand, CommandRequest, Decision } from './types';
 
-export const NOTE_MAX = 2000;
+export const NOTE_MAX = 1000;
 const RETRY_MS = [3_000, 10_000, 30_000];
 
 export interface Entry {

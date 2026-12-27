@@ -62,6 +62,9 @@ export function AllowedPanel({ part, agents }: { part: CommandsPart; room: Room;
         <p className="muted cmd-note">
           Each one covers only this exact text, in this folder, from this agent. All of them end when Tessera restarts, and none applies in away mode.
         </p>
+        <p className="cmd-note cmd-note-warn">
+          A command such as npm test runs files in the project. The agent can change those files, so it may do something else each time.
+        </p>
         {error && (
           <p className="error-text" role="alert">
             {error}{' '}
@@ -74,7 +77,7 @@ export function AllowedPanel({ part, agents }: { part: CommandsPart; room: Room;
           {said}
         </p>
         {list === null && !error && <p className="muted">Loading…</p>}
-        {list?.length === 0 && <p>None. Every command that needs your answer shows a card.</p>}
+        {list?.length === 0 && <p>None.</p>}
         <ul className="cmd-allowed">
           {list?.map((c, i) => (
             <li key={c.id}>
@@ -95,7 +98,7 @@ export function AllowedPanel({ part, agents }: { part: CommandsPart; room: Room;
         <p className="muted cmd-note">Taking one back does not stop a command that already runs. To stop the agent, press Stop.</p>
       </section>
       <section>
-        <h3 className="cmd-title">What does not show a card</h3>
+        <h3 className="cmd-title">What runs without a card</h3>
         <NoCardNotes />
       </section>
     </div>

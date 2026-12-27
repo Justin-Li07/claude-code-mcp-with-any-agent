@@ -3,7 +3,7 @@ import { AllowedPanel } from './AllowedPanel';
 import { commandHub } from './commandHub';
 import { CommandsAbove, WaitingAgent, WaitingMessage, WaitingRoom, type CommandsPart } from './Commands';
 
-/** Commands that ask the owner first (docs/ROADMAP.md, feature 2). */
+/** Commands that ask the owner first (docs/contract/commands.md). */
 export const commands = defineFeature<CommandsPart>({
   name: 'commands',
   open: ({ roomId, api }) => {

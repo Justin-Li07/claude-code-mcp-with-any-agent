@@ -1,4 +1,8 @@
-/** A command an agent wants to run, waiting for the owner (docs/ROADMAP.md, feature 2). */
+// docs/contract/commands.md (v1.36).
+
+export type CommandWarning = 'runs_project_file' | 'may_publish' | 'deletes' | 'installs' | 'uses_network' | 'outside_folder';
+
+/** A command an agent wants to run, waiting for the owner. */
 export interface CommandRequest {
   id: string;
   roomId: string;
@@ -11,7 +15,7 @@ export interface CommandRequest {
   /** The agent's description. Untrusted. */
   why: string | null;
   cwd: string;
-  warnings: ('may_publish' | 'deletes' | 'installs' | 'uses_network' | 'outside_folder')[];
+  warnings: CommandWarning[];
   status: 'pending' | 'allowed' | 'denied' | 'expired';
   scope: 'once' | 'room' | null;
   note: string | null;
@@ -20,12 +24,12 @@ export interface CommandRequest {
   decidedAt: string | null;
 }
 
-/** On the room's socket and the app-wide one. (contract, slice 1A). */
+/** On the room's socket and the app-wide one. */
 export type CommandsEvent = { type: 'command-request.updated'; request: CommandRequest };
 
 export type Decision = 'allow_once' | 'allow_room' | 'deny';
 
-/** One exact command allowed in a room. The roadmap names the route but not this shape: a guess until the contract says. */
+/** One exact command allowed in a room without asking. */
 export interface AllowedCommand {
   id: string;
   roomId: string;

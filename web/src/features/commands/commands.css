@@ -276,3 +276,24 @@
 .room-link:has(.cmd-mark-own) .room-busy {
   display: none;
 }
+
+.cmd-free {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+.cmd-blocks {
+  margin: 0;
+}
+
+/* On a narrow screen the sidebar and its marks are out of sight: the button that opens it carries a sign. */
+.shell:has(.cmd-mark) .nav-toggle::after {
+  content: '!';
+  content: '!' / ', a command waits for you';
+  min-width: 1.1rem;
+  border-radius: 999px;
+  background: var(--t-accent);
+  color: var(--t-text-on-accent);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-align: center;
+}

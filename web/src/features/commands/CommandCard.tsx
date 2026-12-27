@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import type { Agent } from '../../api/types';
 import { isolateName, Safe, SafeName } from '../../lib/safeText';
-import { formatElapsed } from '../../lib/time';
 import { useNow } from '../afk/parts';
 import { NOTE_MAX, signature, timeIsUp, type CommandHub, type Entry } from './commandHub';
 import { commandFacts, CommandText } from './CommandText';
 import type { Decision } from './types';
 import { useGuard } from './useGuard';
 import { useOutOfView } from './useOutOfView';
-import { warningText } from './words';
+import { timeLeft, warningText } from './words';
 
 /** An Allow is sent only after this long without a second click, so a double click allows nothing. */
 export const DOUBLE_CLICK_MS = 500;
@@ -33,6 +32,7 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
   const over = timeIsUp(r, now);
   const facts = commandFacts(r.command);
   const app = r.kind === 'app';
+  const runsFiles = r.warnings.includes('runs_project_file');
 
   const uid = useId();
   const root = useRef<HTMLElement>(null);
@@ -160,6 +160,7 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
   const moreId = `${uid}-more`;
   const reachId = `${uid}-reach`;
   const roomId = `${uid}-room`;
+  const filesId = `${uid}-files`;
   const status = over
     ? 'The time is up. Waiting for Tessera to confirm that it ended.'
     : held || (entry.sending && entry.sending !== 'deny')
@@ -178,11 +179,14 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
         </h3>
         {!Number.isNaN(left) && !over && (
           <span className={`cmd-left ${left < 60_000 ? 'cmd-left-soon' : ''}`} role="timer" aria-live="off">
-            {formatElapsed(left)} left
+            {timeLeft(left)} left
           </span>
         )}
       </header>
 
+      <p className="cmd-note">
+        <SafeName text={name} /> waits, and this room stays busy, until you answer or press Stop.
+      </p>
       <p className="cmd-label" id={`${uid}-cmd`}>
         {app ? 'Exactly what it wants to do' : 'The exact command'}
         <span className="muted">
@@ -254,6 +258,7 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
         className="textarea cmd-note-box"
         rows={1}
         maxLength={NOTE_MAX}
+        aria-describedby={`${uid}-note-left`}
         value={note}
         readOnly={busy}
         onChange={(e) => {
@@ -261,6 +266,10 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
           hub.drafts.set(r.id, e.target.value);
         }}
       />
+
+      <p className="cmd-note" id={`${uid}-note-left`}>
+        {note.length > NOTE_MAX - 150 && `${NOTE_MAX - note.length} of ${NOTE_MAX.toLocaleString('en')} characters left`}
+      </p>
 
       <div className="cmd-footer" ref={footer}>
         <div id={moreId}>
@@ -275,6 +284,11 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
             </p>
           )}
         </div>
+        {runsFiles && (
+          <p className="cmd-note cmd-note-warn" id={filesId}>
+            It may run files that <SafeName text={name} /> can change. Allowed in this room, it may also run whatever is written in them later, without asking you.
+          </p>
+        )}
         {entry.error && (
           <p className="error-text cmd-error" role="alert">
             {entry.error}
@@ -284,8 +298,8 @@ export function CommandCard({ entry, agent, hub }: { entry: Entry; agent: Agent 
           {status}
         </p>
         <div className="cmd-actions" ref={buttons}>
-          {button('allow_once', 'Allow once', `${moreId} ${reachId}`)}
-          {button('allow_room', 'Allow this exact command in this room', `${moreId} ${reachId} ${roomId}`)}
+          {button('allow_once', 'Allow once', `${moreId} ${reachId}${runsFiles ? ` ${filesId}` : ''}`)}
+          {button('allow_room', 'Allow this exact command in this room', `${moreId} ${reachId} ${roomId}${runsFiles ? ` ${filesId}` : ''}`)}
           {button('deny', 'No', moreId)}
         </div>
       </div>

@@ -7,6 +7,8 @@ import { ServicesContext, useStore } from '../../state/hooks';
 import { FakeWebSocket, agent, fakeApi, flush, msg, newHub, room } from '../../test/fakes';
 import { RoomForm } from '../rooms';
 import { DOUBLE_CLICK_MS } from './CommandCard';
+import { CommandBlocksAway } from './Commands';
+import { useWaitingAgents } from './hooks';
 import type { AllowedCommand, CommandRequest } from './types';
 import { request } from './testing';
 import { GUARD_MS } from './useGuard';
@@ -349,7 +351,7 @@ describe('the answer', () => {
     expect(srv.posts).toEqual([]);
     expect(card()).toHaveTextContent('The time is up');
     await emit(request({ status: 'expired' }));
-    expect(screen.getByTestId('command-result')).toHaveTextContent('No longer waiting. The time ran out, or the agent was stopped. The command was not allowed.');
+    expect(screen.getByTestId('command-result')).toHaveTextContent('No longer waiting. The time ran out, the agent was stopped, or this room’s settings changed. The command was not allowed.');
   });
 
   it('decided in another tab: before the click, and as already_decided', async () => {
@@ -451,6 +453,53 @@ describe('several at once, and who is waiting', () => {
   });
 });
 
+describe('contract v1.36', () => {
+  it('a command that runs project files: said as a warning and beside the button for the whole room', async () => {
+    await mount(server({ list: [request({ warnings: ['runs_project_file'] })] }));
+    expect(screen.getByRole('list', { name: 'Warnings from Tessera' })).toHaveTextContent('What it does can then change after you allowed it');
+    expect(btn(ROOM)).toHaveAccessibleDescription(/Allowed in this room, it may also run whatever is written in them later, without asking you\./);
+  });
+
+  it('shows hours while there are hours', async () => {
+    await mount(server({ list: [request({ expiresAt: new Date(T0 + 24 * 3600_000).toISOString() })] }));
+    const timer = within(card()).getByRole('timer');
+    expect(timer).toHaveTextContent('24h 00m left');
+    await wait(23 * 3600_000 + 30_000);
+    expect(timer).toHaveTextContent('59m 30s left');
+  });
+
+  it('limits the note to 1,000 characters and counts near the end', async () => {
+    await mount(server({ list: [request()] }));
+    const note = within(card()).getByRole('textbox');
+    expect(note).toHaveAttribute('maxlength', '1000');
+    fireEvent.change(note, { target: { value: 'x'.repeat(800) } });
+    expect(card()).not.toHaveTextContent('characters left');
+    fireEvent.change(note, { target: { value: 'x'.repeat(990) } });
+    expect(note).toHaveAccessibleDescription('10 of 1,000 characters left');
+  });
+
+  it('has a line for the away mode dialog, and tells which agents wait', async () => {
+    const hub = newHub();
+    hub.request = async () => [request()];
+    const api = fakeApi(hub);
+    const app = new AppController(api, 'ws://x/ws', FakeWebSocket as unknown as typeof WebSocket);
+    const onShow = vi.fn();
+    const Who = () => <i>{[...useWaitingAgents('r1')].join()}</i>;
+    render(
+      <ServicesContext.Provider value={{ api, app, roomDeps: { api, wsUrl: () => '' } }}>
+        <CommandBlocksAway roomId="r1" onShow={onShow} />
+        <CommandBlocksAway roomId="r2" onShow={onShow} />
+        <Who />
+      </ServicesContext.Provider>,
+    );
+    await wait(10);
+    expect(screen.getAllByText(/waits for your answer in this room/)).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Show it' }));
+    expect(onShow).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('claude')).toBeInTheDocument();
+  });
+});
+
 describe('commands allowed in the room', () => {
   it('lists them completely and takes one back', async () => {
     const rule = (id: string, command: string): AllowedCommand => ({ id, roomId: 'r1', agentId: 'claude', kind: 'command', command, cwd: 'C:\\code\\site', createdAt: '2026-12-27T08:00:00.000Z' });
@@ -470,7 +519,7 @@ describe('commands allowed in the room', () => {
 });
 
 describe('the room switch', () => {
-  async function form(missing: boolean, commands?: 'off' | 'ask', mode: 'create' | 'edit' = 'edit') {
+  async function form(missing: boolean, commands?: 'off' | 'ask', mode: 'create' | 'edit' = 'edit', access: 'read' | 'edit' = 'edit') {
     const hub = newHub();
     hub.request = async () => {
       if (missing) throw new ApiError(404, 'not_found', 'x');
@@ -481,7 +530,7 @@ describe('the room switch', () => {
     const shared = { agents: [claude], onSubmit };
     render(
       <ServicesContext.Provider value={{ api, app: {} as AppController, roomDeps: { api, wsUrl: () => '' } }}>
-        {mode === 'edit' ? <RoomForm mode="edit" room={{ ...rooms[0], commands }} {...shared} /> : <RoomForm mode="create" {...shared} />}
+        {mode === 'edit' ? <RoomForm mode="edit" room={{ ...rooms[0], projectPath: 'C:\\code\\site', access, commands }} {...shared} /> : <RoomForm mode="create" {...shared} />}
       </ServicesContext.Provider>,
     );
     await wait(10);
@@ -497,8 +546,10 @@ describe('the room switch', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /claude @claude/i }));
     fireEvent.click(screen.getByRole('radio', { name: /read and edit/i }));
     expect(box()).toBeChecked();
-    expect(box()!.closest('fieldset')).toHaveTextContent('Codex (GPT) runs commands in its own sandbox without asking you.');
-    expect(box()!.closest('fieldset')).toHaveTextContent('Your own Claude settings, or a skill you installed, may already allow some commands.');
+    const words = box()!.closest('fieldset')!;
+    expect(words).toHaveTextContent('Not every command asks. With Read and edit access, Claude can change, move and delete files inside the project folder without a card.');
+    expect(words).toHaveTextContent('Codex (GPT) runs them in its own sandbox and cannot ask you.');
+    expect(words).toHaveTextContent('Anything your own Claude settings, or a skill you installed, already allow.');
     expect(box()!.closest('fieldset')).toHaveTextContent('Away mode shows no cards.');
     fireEvent.click(screen.getByRole('button', { name: 'Create room' }));
     expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ access: 'edit', commands: 'ask' }));
@@ -519,6 +570,16 @@ describe('the room switch', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(onSubmit).toHaveBeenLastCalledWith({ commands: 'ask' });
     await wait(10);
+  });
+
+  it('says what turning it off ends, and that it needs edit access', async () => {
+    await form(false, 'ask');
+    expect(box()).toBeChecked();
+    fireEvent.click(box()!);
+    expect(box()!.closest('fieldset')).toHaveTextContent('commands that wait in this room end without running');
+    fireEvent.click(screen.getByRole('radio', { name: /read only/i }));
+    expect(box()).toBeNull();
+    expect(screen.getByText(/only with Read and edit access/)).toBeInTheDocument();
   });
 
   it('is not there with a hub that cannot ask', async () => {

@@ -166,6 +166,27 @@ export function WaitingMessage({ part, message }: { part: CommandsPart; message:
   return <p className="cmd-under">Waiting for you: answer the command above the message box.</p>;
 }
 
+/**
+ * For the away mode dialog: a session cannot start while a command waits in the room, and the card is
+ * behind the dialog. `onShow` closes the dialog. Not used yet: AfkStartDialog.tsx has to show it.
+ */
+export function CommandBlocksAway({ roomId, onShow }: { roomId: string; onShow: () => void }) {
+  const { s } = useCommands();
+  const n = waiting(s, roomId).length;
+  if (n === 0) return null;
+  return (
+    <p className="cmd-blocks">
+      <strong>
+        {commands(n)} {n === 1 ? 'waits' : 'wait'} for your answer in this room.
+      </strong>{' '}
+      Away mode can start after you answer, or stop the agent.{' '}
+      <button type="button" className="btn btn-sm" onClick={onShow}>
+        Show {n === 1 ? 'it' : 'them'}
+      </button>
+    </p>
+  );
+}
+
 /** Beside a room's name: its own waiting commands, and those of its teams, which may be folded away. */
 export function WaitingRoom({ room }: { room: Room }) {
   const { s } = useCommands();

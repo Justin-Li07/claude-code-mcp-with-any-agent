@@ -87,7 +87,8 @@ export function RoomForm(props: RoomFormProps) {
 
   const folder = room ? room.projectPath : projectPath.trim() || null;
   const choosable = props.agents.filter((a) => !isTeamHelper(a));
-  const showCommands = room ? commandSupport || room.commands === 'ask' : commandSupport && !!folder && access === 'edit';
+  // Contract v1.36: it has an effect only with edit access.
+  const showCommands = (commandSupport || room?.commands === 'ask') && !!folder && access === 'edit';
   const askCommands = commandsChoice ?? (room ? room.commands === 'ask' : true);
   const agentsChanged = room ? !sameList(agentIds, room.agentIds) : true;
   const isBot = (id: string) => props.agents.find((a) => a.id === id)?.provider === 'grokbot';
@@ -352,13 +353,24 @@ export function RoomForm(props: RoomFormProps) {
             </label>
             <div id={`${uid}-commands-help`} className="rf-access-help">
               <p className="tf-hint">
-                When this is on and Claude wants to run a command, a card shows you the exact command, and Claude waits for your answer. When it is off, no
-                cards appear here.
+                When this is on and a command needs your answer, a card shows it to you exactly, and Claude waits for up to a day. The room stays busy until
+                you answer. When it is off, Claude cannot run such a command here.
               </p>
               <p className="tf-warn">A command you allow runs with your own account and can reach your whole computer, not only the project folder.</p>
-              <NoCardNotes className="tf-hint" />
+              <NoCardNotes hint="tf-hint" warn="tf-warn" />
+              {room?.commands === 'ask' && !askCommands ? (
+                <p className="tf-warn" role="note">
+                  When you save, commands that wait in this room end without running, and the ones you allowed in this room are taken back.
+                </p>
+              ) : null}
             </div>
           </fieldset>
+        ) : null}
+
+        {room?.commands === 'ask' && !showCommands ? (
+          <p className="tf-hint" role="note">
+            Claude asks to run commands only with Read and edit access, so no cards appear without it.
+          </p>
         ) : null}
 
         <fieldset className="tf-fieldset rf-share">

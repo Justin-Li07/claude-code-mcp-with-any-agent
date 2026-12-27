@@ -11,7 +11,7 @@ describe('fake server: commands that ask first', () => {
   const decide = (id: string, decision: string, note?: string) => h.api.request<CommandRequest>('POST', `/command-requests/${id}`, { decision, note });
   const control = (name: string, body: object) => fetch(`${h.server.url}/__fake/${name}`, { method: 'POST', body: JSON.stringify(body) });
   async function newRoom(commands: 'off' | 'ask' = 'ask') {
-    const room = await h.api.createRoom({ name: 'New', agentIds: ['mock-a'], commands });
+    const room = await h.api.createRoom({ name: 'New', agentIds: ['mock-a'], commands, projectPath: 'C:\\code\\new', access: 'edit' });
     return room.id;
   }
   const last = async (id: string) => (await h.api.messages(id)).at(-1)!;
@@ -39,7 +39,7 @@ describe('fake server: commands that ask first', () => {
     expect((await last(id)).status).toBe('streaming');
     expect(await decide(r.id, 'allow_once', 'go')).toMatchObject({ status: 'allowed', scope: 'once', note: 'go' });
     await expect(decide(r.id, 'deny')).rejects.toMatchObject({ status: 409, code: 'already_decided' });
-    await reply(id, 'I ran it');
+    await reply(id, 'allowed: ');
     for (const ws of [roomWs, appWs]) {
       await waitFor(() => ws.events.filter((e) => e.type === 'command-request.updated').length === 2);
       ws.close();
@@ -49,12 +49,13 @@ describe('fake server: commands that ask first', () => {
   it('a room rule covers exactly that text, and can be taken back', async () => {
     const id = await newRoom();
     await decide((await ask(id, 'npm test')).id, 'allow_room');
-    await reply(id, 'I ran it');
+    await reply(id, 'allowed: ');
     await h.api.sendMessage(id, { text: '[mock:ask npm test]' });
-    await reply(id, 'without asking');
+    await waitForAsync(async () => (await h.api.messages(id)).filter((m) => m.text === 'allowed: npm test').length === 2);
+    expect(await pending()).toEqual([]);
     const spaced = await ask(id, 'npm  test');
     await decide(spaced.id, 'deny');
-    await reply(id, 'You did not allow it');
+    await reply(id, 'denied: you said no');
     const rules = await h.api.request<{ id: string; command: string }[]>('GET', `/rooms/${id}/allowed-commands`);
     expect(rules.map((x) => x.command)).toEqual(['npm test']);
     await h.api.request('DELETE', `/rooms/${id}/allowed-commands/${rules[0].id}`);
@@ -68,12 +69,18 @@ describe('fake server: commands that ask first', () => {
     expect(await pending()).toEqual([]);
     await control('command-request', { roomId: id, command: 'two', expiresInMs: 30 });
     await waitForAsync(async () => (await pending()).length === 0);
-    await ask(id, 'three');
+    await ask(id, 'npm run three');
+    expect((await pending())[0].warnings).toEqual(['runs_project_file']);
+    await h.api.updateRoom(id, { commands: 'off' });
+    expect(await pending()).toEqual([]);
+    await reply(id, 'denied: nobody answered');
+    await h.api.updateRoom(id, { commands: 'ask' });
+    await ask(id, 'four');
     await h.api.deleteRoom(id);
     expect(await pending()).toEqual([]);
     const off = await newRoom('off');
     await h.api.sendMessage(off, { text: '[mock:ask four]' });
-    await reply(off, 'Commands are off');
+    await reply(off, 'denied: not available');
   });
 
   it('only the signed-in browser can see or answer', async () => {

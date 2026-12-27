@@ -48,8 +48,9 @@ export function useGuard(buttons: RefObject<HTMLElement>, key: string) {
   useEffect(() => {
     const watch = setInterval(look, WATCH_MS);
     // The click that brings the window to the front was not aimed at a button.
-    const front = (e: Event) => {
-      if (e.target === window || e.target === document) movedAt.current = now();
+    // Focus inside the page does not bubble, so `focus` arrives here only for the window itself.
+    const front = () => {
+      movedAt.current = now();
     };
     window.addEventListener('focus', front);
     document.addEventListener('visibilitychange', front);
