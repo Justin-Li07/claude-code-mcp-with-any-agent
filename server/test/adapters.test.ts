@@ -192,8 +192,8 @@ describe('launching CLIs', () => {
 
   it('strips every billing variable and keeps the rest', () => {
     const out = subscriptionEnv({ ...BILLING, PATH: 'p', GOOGLE_CLOUD_PROJECT: 'proj', CLAUDE_CODE_OAUTH_TOKEN: 'sub', KEEP_ME: 'yes' });
-    expect(out).toEqual({ PATH: 'p', GOOGLE_CLOUD_PROJECT: 'proj', CLAUDE_CODE_OAUTH_TOKEN: 'sub', KEEP_ME: 'yes' });
-    for (const v of BILLING_VARS) expect(subscriptionEnv({ [v]: 'x' })).toEqual({});
+    expect(out).toEqual({ PATH: 'p', GOOGLE_CLOUD_PROJECT: 'proj', CLAUDE_CODE_OAUTH_TOKEN: 'sub', KEEP_ME: 'yes', NoDefaultCurrentDirectoryInExePath: '1' });
+    for (const v of BILLING_VARS) expect(subscriptionEnv({ [v]: 'x' })).toEqual({ NoDefaultCurrentDirectoryInExePath: '1' });
   });
 });
 

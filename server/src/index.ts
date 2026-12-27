@@ -5,6 +5,9 @@ import { createApp, SERVER_ROOT } from './app.js';
 import { openBrowser, signInUrl } from './auth.js';
 import { localWebhooksAllowed } from './webhook-url.js';
 
+// Programs are never looked up in the current folder, for the hub's own child processes too.
+process.env.NoDefaultCurrentDirectoryInExePath = '1';
+
 const port = process.env.PORT ? Number(process.env.PORT) : 4317;
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   console.error('PORT must be a port number');

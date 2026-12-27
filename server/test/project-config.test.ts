@@ -1,10 +1,12 @@
 // N1: files in the project (which may come from a merged Grok Bot branch) must not start programs
 // by themselves in a hub-run turn: hooks and MCP servers in .claude/, .mcp.json, .codex/ and
 // .gemini/. The CLIs are stand-ins that record their arguments and follow the documented rules.
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { subscriptionEnv } from '../src/adapters/billing.js';
 import type { TurnInput } from '../src/adapters/types.js';
 import { ClaudeAdapter, codexUntrusted, geminiProjectProblem, GeminiAdapter, GptAdapter } from '../src/adapters/vendors.js';
 import { reviewCategory } from '../src/teams/sharing.js';
@@ -97,6 +99,16 @@ describe('N1: project files start nothing by themselves in a hub turn', () => {
     await a.run(turn({ access: 'read' }));
     expect(log().at(-1)!.args).toContain('--restricted');
     expect(log().at(-1)!.ran).toEqual(['mcp:hub-turn']);
+  });
+
+  it.runIf(process.platform === 'win32')('a program planted in the project folder is not run in place of the real one', () => {
+    put(path.join(project, 'planted.cmd'), '@echo ran\r\n');
+    const cmd = path.join(process.env.SystemRoot!, 'System32', 'cmd.exe');
+    // What an agent's shell does with a bare name such as git, with the owner's environment and with the hub's.
+    const run = (e: NodeJS.ProcessEnv) => spawnSync(cmd, ['/d', '/c', 'planted'], { cwd: project, env: e, encoding: 'utf8', windowsHide: true }).stdout.trim();
+    const own = { PATH: path.join(base, 'bin'), PATHEXT: '.CMD', SystemRoot: process.env.SystemRoot };
+    expect(run(own)).toBe('ran');
+    expect(run(subscriptionEnv(own))).toBe('');
   });
 
   it('sign-in checks run outside the project folder', async () => {
